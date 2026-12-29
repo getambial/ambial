@@ -74,5 +74,8 @@ export function isCurrency(value: unknown): value is Currency {
 }
 
 export function currencyDecimals(currency: Currency): 0 | 2 | 3 {
+  if (!isCurrency(currency)) {
+    throw new TypeError(`Unsupported ISO 4217 currency: ${String(currency)}`);
+  }
   return ISO_CURRENCIES[currency].decimals;
 }

@@ -17,20 +17,38 @@ Represents signed amounts as exact `bigint` minor units across 49 ISO 4217 curre
 Includes `createMoney`, `zeroMoney`, `parseMoney`, `moneyDecimal`, `serializeMoney`, `deserializeMoney`, `addMoney`, `subtractMoney`, `negateMoney`, `absMoney`, `compareMoney`, `allocateMoney` (penny-exact distribution across integer ratios), and `multiplyMoney` (exact rational multiplication with explicit rounding modes: `half-away-from-zero`, `half-even`, `floor`, `ceil`, `trunc`).
 
 ```ts
-import { allocateMoney, moneyDecimal, parseMoney } from "@ambial/core/money";
+import {
+  addMoney,
+  allocateMoney,
+  moneyDecimal,
+  parseMoney,
+  serializeMoney,
+} from "@ambial/core/money";
 
 allocateMoney(parseMoney("100.00", "GBP"), [1, 1, 1]).map(moneyDecimal);
 // ["33.34", "33.33", "33.33"]
 
 moneyDecimal(parseMoney("1500", "JPY"));
 // "1500"
+
+serializeMoney(parseMoney("123.45", "GBP"));
+// { currency: 'GBP', minorUnits: '12345' }
+
+addMoney(parseMoney("200.00", "GBP"), parseMoney("-100.00", "GBP"));
+// { currency: 'GBP', minorUnits: 10000n }
 ```
+
+`addMoney` adds amounts of one currency exactly. It throws when currencies differ, because unlike currencies need an explicit valuation first.
+
+Decimal input accepts an optional minus sign, a whole part without leading zeroes, and up to the currency's ISO 4217 fractional digits (0 for currencies like `JPY`/`KRW`, 2 for `GBP`/`EUR`/`USD`, 3 for `KWD`/`BHD`). Currency codes are uppercase. Extra precision is rejected, never rounded.
+
+Use `moneyDecimal(amount)` for a signed, exact decimal string. Use the core currency catalogue (`currencies`, `currencySymbols`, `currencyDecimals`, `isCurrency`) for supported codes, symbols and decimal places.
 
 ## `@ambial/core/ledger`
 
 Country-agnostic double-entry accounting engine built directly on `@ambial/core/money`:
 
-- `createChartOfAccounts`: typed accounts (`asset`, `liability`, `equity`, `income`, `expense`), normal balances, currency constraints, and acyclic parent hierarchies.
+- `createChartOfAccounts`: typed accounts (`asset`, `liability`, `equity`, `income`, `expense`), optional contra-account `normalBalance` overrides, currency constraints, and acyclic parent hierarchies.
 - `createJournalEntry` & `reverseJournalEntry`: immutable journal entries enforcing `sum(debits) === sum(credits)` independently for every currency.
 - `accountLedger`, `trialBalance`, `incomeStatement`, `balanceSheet`, and `createClosingEntry`: derived financial statements and year-end retained earnings close per currency.
 
@@ -62,25 +80,7 @@ trialBalance(chart, [entry], "2026-04-30").byCurrency[0]?.balanced; // true
 balanceSheet(chart, [entry], "2026-04-30").byCurrency[0]?.balanced; // true
 ```
 
-```ts
-import { parseMoney, serializeMoney } from "@ambial/core/money";
-
-serializeMoney(parseMoney("123.45", "GBP"));
-// { currency: 'GBP', minorUnits: '12345' }
-```
-
-`addMoney` adds amounts of one currency exactly. It throws when currencies differ, because unlike currencies need an explicit valuation first.
-
-```ts
-import { addMoney, parseMoney } from "@ambial/core/money";
-
-addMoney(parseMoney("200.00", "GBP"), parseMoney("-100.00", "GBP"));
-// { currency: 'GBP', minorUnits: 10000n }
-```
-
-Decimal input accepts an optional minus sign, a whole part without leading zeroes, and up to two fractional digits. Currency codes are uppercase. Extra precision is rejected, never rounded.
-
-Use `moneyDecimal(amount)` for a signed, exact decimal string. The web app's `MoneyAmount` component handles UK display formatting. Use the core currency catalogue for supported codes and symbols.
+## `@ambial/core/invoices`
 
 `@ambial/core/invoices` owns line and section amounts, per-line rounding, issue validation and payment matching.
 

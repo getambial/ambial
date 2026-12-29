@@ -1,6 +1,7 @@
 import {
   type Currency,
   createMoney,
+  currencyDecimals,
   deserializeMoney,
   type SerializedMoney,
   serializeMoney,
@@ -127,13 +128,19 @@ function valueAmount(
     amount.currency === targetCurrency
       ? null
       : latestRate(rates.get(rateKey(amount.currency, targetCurrency)), day);
+  const decimalDiff = currencyDecimals(targetCurrency) - currencyDecimals(amount.currency);
+  const numeratorScale = decimalDiff > 0 ? 10n ** BigInt(decimalDiff) : 1n;
+  const denominatorScale = decimalDiff < 0 ? 10n ** BigInt(-decimalDiff) : 1n;
   const converted =
     amount.currency === targetCurrency
       ? serializeMoney(createMoney(amount.minorUnits, targetCurrency))
       : rate
         ? serializeMoney(
             createMoney(
-              roundRatio(amount.minorUnits * rate.numerator, rate.denominator),
+              roundRatio(
+                amount.minorUnits * rate.numerator * numeratorScale,
+                rate.denominator * denominatorScale,
+              ),
               targetCurrency,
             ),
           )

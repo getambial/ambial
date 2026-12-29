@@ -100,7 +100,7 @@ export function createJournalEntry(
     }
     if (line.direction !== "debit" && line.direction !== "credit") {
       throw new LedgerValidationError(
-        "unbalanced-entry",
+        "invalid-direction",
         `Invalid entry direction: ${String(line.direction)}`,
       );
     }
@@ -178,6 +178,7 @@ export function reverseJournalEntry(
       description: options.description ?? `Reversal of ${original.description}`,
       reference: options.reference ?? original.reference,
       reversesEntryId: original.id,
+      ...(original.isClosing ? { isClosing: true } : {}),
       metadata: options.metadata,
       lines: original.lines.map((line) => ({
         accountId: line.accountId,

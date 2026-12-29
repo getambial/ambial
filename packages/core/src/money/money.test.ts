@@ -41,6 +41,10 @@ describe("money", () => {
     expect(currencyDecimals("CAD")).toBe(2);
     expect(currencyDecimals("KWD")).toBe(3);
     expect(currencyDecimals("BHD")).toBe(3);
+    // @ts-expect-error testing runtime prototype/invalid currency guard
+    expect(() => currencyDecimals("toString")).toThrow(TypeError);
+    // @ts-expect-error testing runtime invalid currency guard
+    expect(() => currencyDecimals("ZZZ")).toThrow(TypeError);
   });
 
   it.each([
@@ -170,7 +174,44 @@ describe("money", () => {
     expect(multiplyMoney(one, "2.5", "trunc").minorUnits).toBe(2n);
     expect(multiplyMoney(createMoney(-1n, "GBP"), "2.5", "floor").minorUnits).toBe(-3n);
     expect(multiplyMoney(createMoney(-1n, "GBP"), "2.5", "ceil").minorUnits).toBe(-2n);
+    expect(multiplyMoney(createMoney(-1n, "GBP"), "2.5", "half-away-from-zero").minorUnits).toBe(
+      -3n,
+    );
+    expect(multiplyMoney(createMoney(-1n, "GBP"), "2.5", "half-even").minorUnits).toBe(-2n);
+    expect(multiplyMoney(createMoney(-1n, "GBP"), "2.5", "trunc").minorUnits).toBe(-2n);
     expect(multiplyMoney(parseMoney("100.00", "GBP"), "0.20").minorUnits).toBe(2000n);
+
+    // Negative multipliers, zero normalization, and 0/3-decimal currencies
+    expect(multiplyMoney(parseMoney("100.00", "GBP"), "-0.20").minorUnits).toBe(-2000n);
+    expect(multiplyMoney(parseMoney("-100.00", "GBP"), "-0.20").minorUnits).toBe(2000n);
+    expect(multiplyMoney(parseMoney("-100.00", "GBP"), "0").minorUnits).toBe(0n);
+    expect(multiplyMoney(parseMoney("100", "JPY"), "0.105", "half-away-from-zero").minorUnits).toBe(
+      11n,
+    );
+    expect(multiplyMoney(parseMoney("100", "JPY"), "0.105", "half-even").minorUnits).toBe(10n);
+    expect(
+      multiplyMoney(parseMoney("1.000", "KWD"), "0.1555", "half-away-from-zero").minorUnits,
+    ).toBe(156n);
+
+    for (const bad of ["", " ", "NaN", "1e2", "1.", ".5", "+1", "1,5"]) {
+      expect(() => multiplyMoney(one, bad)).toThrow(TypeError);
+    }
+
+    // Scientific-notation JS numbers work and invalid rounding modes always throw even when remainder is zero
+    expect(multiplyMoney(parseMoney("10000000", "VND"), 0.0000001).minorUnits).toBe(1n);
+    expect(multiplyMoney(parseMoney("9007199254740993.00", "GBP"), "2").minorUnits).toBe(
+      1801439850948198600n,
+    );
+    const largeSplit = allocateMoney(parseMoney("9007199254740993.01", "GBP"), [1, 1]);
+    expect(largeSplit.map(moneyDecimal)).toEqual(["4503599627370496.51", "4503599627370496.50"]);
+    expect(() =>
+      // @ts-expect-error testing runtime rounding mode validation when remainder === 0n
+      multiplyMoney(createMoney(2n, "GBP"), "2.5", "half-up"),
+    ).toThrow(/Unsupported rounding mode/);
+    expect(() =>
+      // @ts-expect-error testing runtime rounding mode validation when remainder !== 0n
+      multiplyMoney(createMoney(1n, "GBP"), "2.5", "half-up"),
+    ).toThrow(/Unsupported rounding mode/);
   });
 });
 

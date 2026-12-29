@@ -251,4 +251,50 @@ describe("valueCashBalances", () => {
     ]);
     expect(result.entries[1]?.rate).toEqual(rate("0.5"));
   });
+
+  it("scales minor units accurately when converting across currencies with different decimal places (JPY/KWD/GBP)", async () => {
+    const { valueCashBalances } = await import("./index.js");
+    // JPY 1000 (0 decimals) at 0.005 GBP/JPY = GBP 5.00 (500 minor units)
+    // KWD 1.000 (3 decimals) at 2.5 GBP/KWD = GBP 2.50 (250 minor units)
+    const toGbp = valueProfitAndLoss(
+      [entry("tokyo", "bank-expense", "1000", "JPY"), entry("kuwait", "invoice", "1000", "KWD")],
+      "GBP",
+      [
+        {
+          date: "2026-01-09",
+          currency: "JPY",
+          baseCurrency: "GBP",
+          baseUnitsPerUnit: "0.005",
+          sourceUrl: "https://example.test/jpy",
+        },
+        {
+          date: "2026-01-09",
+          currency: "KWD",
+          baseCurrency: "GBP",
+          baseUnitsPerUnit: "2.5",
+          sourceUrl: "https://example.test/kwd",
+        },
+      ],
+    );
+    expect(toGbp.expenses).toEqual({ currency: "GBP", minorUnits: "500" });
+    expect(toGbp.income).toEqual({ currency: "GBP", minorUnits: "250" });
+    expect(toGbp.profit).toEqual({ currency: "GBP", minorUnits: "-250" });
+
+    // GBP 5.00 (500 minor units) at 200 JPY/GBP = JPY 1000 (0 decimals)
+    const toJpy = valueCashBalances(
+      [{ id: "gbp", amount: { currency: "GBP", minorUnits: "500" } }],
+      "2026-01-11",
+      "JPY",
+      [
+        {
+          date: "2026-01-10",
+          currency: "GBP",
+          baseCurrency: "JPY",
+          baseUnitsPerUnit: "200",
+          sourceUrl: "https://example.test/gbp-jpy",
+        },
+      ],
+    );
+    expect(toJpy.total).toEqual({ currency: "JPY", minorUnits: "1000" });
+  });
 });

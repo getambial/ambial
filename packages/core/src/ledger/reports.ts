@@ -1,5 +1,5 @@
 import { type Currency, type Money, createMoney } from "../money/index.ts";
-import type { Account, ChartOfAccounts } from "./accounts.ts";
+import { type Account, type ChartOfAccounts, normalBalanceOf } from "./accounts.ts";
 import { LedgerValidationError } from "./errors.ts";
 import {
   type EntryDirection,
@@ -125,15 +125,27 @@ function normalSignedDelta(
   return account.normalBalance === direction ? minorUnits : -minorUnits;
 }
 
+/**
+ * Signed delta oriented to the financial statement section's natural balance
+ * (debit for asset/expense, credit for liability/equity/income), so contra-accounts
+ * automatically net against their section instead of adding to it.
+ */
+function sectionSignedDelta(
+  account: Account,
+  direction: EntryDirection,
+  minorUnits: bigint,
+): bigint {
+  return normalBalanceOf(account.type) === direction ? minorUnits : -minorUnits;
+}
+
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function sortEntriesDeterministically(entries: readonly JournalEntry[]): JournalEntry[] {
   return entries
     .map((entry, index) => ({ entry, index }))
-    .sort(
-      (a, b) =>
-        a.entry.date.localeCompare(b.entry.date) ||
-        a.index - b.index ||
-        a.entry.id.localeCompare(b.entry.id),
-    )
+    .sort((a, b) => compareAscii(a.entry.date, b.entry.date) || a.index - b.index)
     .map(({ entry }) => entry);
 }
 
@@ -147,9 +159,9 @@ export function accountLedger(
   if (!account) {
     throw new LedgerValidationError("unknown-account", `Unknown account: ${accountId}`);
   }
-  if (options.from) assertIsoCalendarDate(options.from, "From date");
-  if (options.to) assertIsoCalendarDate(options.to, "To date");
-  if (options.from && options.to && options.from > options.to) {
+  if (options.from !== undefined) assertIsoCalendarDate(options.from, "From date");
+  if (options.to !== undefined) assertIsoCalendarDate(options.to, "To date");
+  if (options.from !== undefined && options.to !== undefined && options.from > options.to) {
     throw new LedgerValidationError(
       "invalid-period",
       `Period start ${options.from} must be on or before ${options.to}`,
@@ -163,13 +175,13 @@ export function accountLedger(
   const movementsByCurrency = new Map<Currency, AccountMovement[]>();
 
   for (const entry of ordered) {
-    if (options.to && entry.date > options.to) continue;
+    if (options.to !== undefined && entry.date > options.to) continue;
     for (const line of entry.lines) {
       if (line.accountId !== account.id) continue;
       const currency = line.amount.currency;
       const delta = normalSignedDelta(account, line.direction, line.amount.minorUnits);
 
-      if (options.from && entry.date < options.from) {
+      if (options.from !== undefined && entry.date < options.from) {
         const next = (openingByCurrency.get(currency) ?? 0n) + delta;
         openingByCurrency.set(currency, next);
         runningByCurrency.set(currency, next);
@@ -318,7 +330,7 @@ export function incomeStatement(
         byAccount = new Map();
         balances.set(currency, byAccount);
       }
-      const delta = normalSignedDelta(account, line.direction, line.amount.minorUnits);
+      const delta = sectionSignedDelta(account, line.direction, line.amount.minorUnits);
       byAccount.set(account.id, (byAccount.get(account.id) ?? 0n) + delta);
     }
   }
@@ -382,7 +394,7 @@ export function balanceSheet(
         byAccount = new Map();
         balances.set(currency, byAccount);
       }
-      const delta = normalSignedDelta(account, line.direction, line.amount.minorUnits);
+      const delta = sectionSignedDelta(account, line.direction, line.amount.minorUnits);
       byAccount.set(account.id, (byAccount.get(account.id) ?? 0n) + delta);
     }
   }
@@ -447,10 +459,12 @@ export function balanceSheet(
 }
 
 /**
- * Generates an immutable period-closing journal entry that zeroes all unclosed income
- * and expense account balances through `to` (defaulting to `date`) and transfers the net
- * profit or loss into the specified equity (Retained Earnings) account per currency.
- * Returns null if all income and expense accounts are already zero.
+ * Generates an immutable period-closing journal entry dated on the closing period end
+ * that zeroes income and expense balances within `[from, to]` (defaulting to all entries
+ * through `date`) and transfers the net profit or loss per currency into the specified
+ * credit-normal equity (Retained Earnings) account.
+ * Returns null if all income and expense accounts in scope are already zero.
+ * For multi-currency ledgers, `retainedEarningsAccountId` must not be currency-restricted.
  */
 export function createClosingEntry(
   chart: ChartOfAccounts,
@@ -468,7 +482,13 @@ export function createClosingEntry(
   assertIsoCalendarDate(options.date, "Closing entry date");
   const to = options.to ?? options.date;
   assertIsoCalendarDate(to, "Closing period end");
-  if (options.from) {
+  if (options.date !== to) {
+    throw new LedgerValidationError(
+      "invalid-period",
+      `Closing entry date ${options.date} must equal closing period end ${to}`,
+    );
+  }
+  if (options.from !== undefined) {
     assertIsoCalendarDate(options.from, "Closing period start");
     if (options.from > to) {
       throw new LedgerValidationError(
@@ -478,18 +498,31 @@ export function createClosingEntry(
     }
   }
   const retainedEarnings = chart.get(options.retainedEarningsAccountId);
-  if (retainedEarnings?.type !== "equity") {
+  if (retainedEarnings?.type !== "equity" || retainedEarnings.normalBalance !== "credit") {
     throw new LedgerValidationError(
       "invalid-retained-earnings-account",
-      `Retained earnings account must be an equity account: ${options.retainedEarningsAccountId}`,
+      `Retained earnings account must be a credit-normal equity account: ${options.retainedEarningsAccountId}`,
+    );
+  }
+  if (retainedEarnings.archived) {
+    throw new LedgerValidationError(
+      "archived-account",
+      `Cannot close into archived retained earnings account: ${retainedEarnings.id}`,
     );
   }
   assertUniqueEntries(entries);
+  const closingId = typeof options.id === "string" ? options.id.trim() : "";
+  if (closingId && entries.some((entry) => entry.id === closingId)) {
+    throw new LedgerValidationError(
+      "duplicate-entry-id",
+      `Duplicate journal entry id: ${closingId}`,
+    );
+  }
 
   const balances = new Map<Currency, Map<string, bigint>>();
   for (const entry of entries) {
     if (entry.date > to) continue;
-    if (options.from && entry.date < options.from) continue;
+    if (options.from !== undefined && entry.date < options.from) continue;
     for (const line of entry.lines) {
       const account = chart.get(line.accountId);
       if (!account) {
@@ -502,7 +535,7 @@ export function createClosingEntry(
         byAccount = new Map();
         balances.set(currency, byAccount);
       }
-      const delta = normalSignedDelta(account, line.direction, line.amount.minorUnits);
+      const delta = sectionSignedDelta(account, line.direction, line.amount.minorUnits);
       byAccount.set(account.id, (byAccount.get(account.id) ?? 0n) + delta);
     }
   }

@@ -10,6 +10,7 @@ export type AccountInput = {
   code: string;
   name: string;
   type: AccountType;
+  normalBalance?: NormalBalance;
   currency?: Currency;
   parentId?: string;
   archived?: boolean;
@@ -63,6 +64,16 @@ export function createChartOfAccounts(inputs: readonly AccountInput[]): ChartOfA
         `Invalid account type: ${input.type}`,
       );
     }
+    if (
+      input.normalBalance !== undefined &&
+      input.normalBalance !== "debit" &&
+      input.normalBalance !== "credit"
+    ) {
+      throw new LedgerValidationError(
+        "invalid-normal-balance",
+        `Invalid normal balance on account ${id}: ${String(input.normalBalance)}`,
+      );
+    }
     if (input.currency !== undefined && !isCurrency(input.currency)) {
       throw new LedgerValidationError(
         "invalid-currency",
@@ -81,7 +92,7 @@ export function createChartOfAccounts(inputs: readonly AccountInput[]): ChartOfA
       code,
       name,
       type: input.type,
-      normalBalance: normalBalanceOf(input.type),
+      normalBalance: input.normalBalance ?? normalBalanceOf(input.type),
       ...(input.currency !== undefined ? { currency: input.currency } : {}),
       ...(parentId !== undefined ? { parentId } : {}),
       archived: Boolean(input.archived),
@@ -121,7 +132,11 @@ export function createChartOfAccounts(inputs: readonly AccountInput[]): ChartOfA
   }
 
   const frozenAccounts = Object.freeze(
-    [...accounts].sort((a, b) => a.code.localeCompare(b.code) || a.id.localeCompare(b.id)),
+    [...accounts].sort(
+      (a, b) =>
+        (a.code < b.code ? -1 : a.code > b.code ? 1 : 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    ),
   );
 
   return Object.freeze({

@@ -13,7 +13,9 @@ packages/core/dist/
 *.tgz
 docs/
 AGENTS.md
+GEMINI.md
 CLAUDE.md
+.agents/
 .claude/
 .cursor/
 .codex/
