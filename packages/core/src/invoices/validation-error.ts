@@ -6,6 +6,7 @@ export type InvoiceValidationCode =
   | "lines-required"
   | "line-description-required"
   | "line-unit-text"
+  | "line-tax-invalid"
   | "customer-name-required"
   | "description-required"
   | "currency-unsupported"

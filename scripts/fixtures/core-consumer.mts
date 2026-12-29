@@ -20,7 +20,14 @@ import {
   trialBalance,
 } from "@ambial/core/ledger";
 import { previewLoanRepayment } from "@ambial/core/loans";
-import { lineAmount } from "@ambial/core/invoices";
+import {
+  invoiceNetAmount,
+  invoiceTaxAmount,
+  invoiceTaxSummary,
+  invoiceTotals,
+  lineAmount,
+  validateInvoiceTerms,
+} from "@ambial/core/invoices";
 import {
   allocateMoney,
   moneyDecimal,
@@ -126,14 +133,63 @@ const balances = balanceSheet(
   [
     {
       kind: "invoice",
-      amount: serializeMoney(income),
+      amount: serializeMoney(parseMoney("72.00", "GBP")),
+      taxAmount: serializeMoney(parseMoney("12.00", "GBP")),
       source: { kind: "invoice", id: "consulting", label: "Consulting", date: "2026-12-01" },
     },
   ],
   "GBP",
 );
-if (balances.find((line) => line.account === "receivables")?.amount.minorUnits !== "6000")
-  throw new Error("Expected GBP 60.00 in receivables.");
+if (
+  balances.find((line) => line.account === "receivables")?.amount.minorUnits !== "7200" ||
+  balances.find((line) => line.account === "tax-payable")?.amount.minorUnits !== "1200" ||
+  balances.find((line) => line.account === "earnings")?.amount.minorUnits !== "6000"
+)
+  throw new Error("Expected GBP 72.00 receivable split into GBP 60.00 earnings and GBP 12.00 tax.");
+
+const taxedInvoice = validateInvoiceTerms({
+  customer: "Example Client",
+  description: "Consulting",
+  amount: "0.00",
+  currency: "GBP",
+  issueDate: "2026-12-01",
+  dueDate: "2026-12-15",
+  sections: [
+    {
+      id: "s1",
+      title: "Services",
+      lines: [
+        {
+          id: "consulting",
+          description: "Consulting",
+          quantity: "1.5",
+          unit: "hours",
+          rate: "40.00",
+          tax: {
+            rateId: "std-20",
+            code: "STD20",
+            name: "Standard 20%",
+            percentage: "20",
+            treatment: "standard",
+          },
+        },
+      ],
+    },
+  ],
+});
+if (
+  taxedInvoice.amount !== "72.00" ||
+  invoiceNetAmount(taxedInvoice).minorUnits !== 6000n ||
+  invoiceTaxAmount(taxedInvoice).minorUnits !== 1200n ||
+  invoiceTaxSummary(taxedInvoice)?.totalTax.minorUnits !== 1200n
+)
+  throw new Error("Expected taxed invoice to derive net, tax and gross totals.");
+const taxedTotals = invoiceTotals(
+  { ...taxedInvoice, issuedAt: "2026-12-01T10:00:00Z" },
+  "2026-12-05",
+);
+if (taxedTotals.issuedIncome.minorUnits !== 6000n || taxedTotals.outstanding.minorUnits !== 7200n)
+  throw new Error("Expected net issuedIncome and gross outstanding on taxed invoice.");
 
 const valuation = valueProfitAndLoss(
   [

@@ -29,6 +29,22 @@ import {
   type Money,
   parseMoney,
 } from "../money/index.ts";
+import {
+  type DocumentTaxResult,
+  type TaxRate,
+  type TaxTreatment,
+  TaxValidationError,
+  calculateDocumentTax,
+  createTaxRate,
+} from "../tax/index.ts";
+
+export type InvoiceLineTax = Readonly<{
+  rateId: string;
+  code: string;
+  name: string;
+  percentage: string;
+  treatment: TaxTreatment;
+}>;
 
 export type InvoiceLine = {
   id: string;
@@ -36,6 +52,7 @@ export type InvoiceLine = {
   quantity: string;
   unit: string;
   rate: string;
+  tax?: InvoiceLineTax;
 };
 
 export type InvoiceSection = {
@@ -50,6 +67,8 @@ export type InvoiceTerms = {
   seller?: BillingParty;
   description: string;
   amount: string;
+  netAmount?: string;
+  taxAmount?: string;
   currency?: Currency;
   issueDate: string;
   dueDate: string;
@@ -121,23 +140,121 @@ export function sectionAmount(section: InvoiceSection, currency: Currency = "GBP
   );
 }
 
+function validateLineTax(tax: unknown): { normalized: InvoiceLineTax; rate: TaxRate } {
+  if (typeof tax !== "object" || tax === null) {
+    throw new InvoiceValidationError("line-tax-invalid", "Choose a valid tax rate.");
+  }
+  const candidate = tax as Record<string, unknown>;
+  try {
+    const rate = createTaxRate({
+      id: candidate.rateId as string,
+      code: candidate.code as string,
+      name: candidate.name as string,
+      percentage: candidate.percentage as string,
+      treatment: candidate.treatment as TaxTreatment,
+    });
+    return {
+      rate,
+      normalized: Object.freeze({
+        rateId: rate.id,
+        code: rate.code,
+        name: rate.name,
+        percentage: rate.percentage,
+        treatment: rate.treatment,
+      }),
+    };
+  } catch (error) {
+    if (error instanceof TaxValidationError) {
+      throw new InvoiceValidationError("line-tax-invalid", error.message);
+    }
+    throw error;
+  }
+}
+
+export function invoiceTaxSummary(terms: InvoiceTerms): DocumentTaxResult | null {
+  if (terms.currency !== undefined && !isCurrency(terms.currency)) {
+    throw new InvoiceValidationError("currency-unsupported", "Choose GBP, EUR or USD.");
+  }
+  if (terms.sections === undefined) return null;
+  if (!Array.isArray(terms.sections)) {
+    throw new InvoiceValidationError("sections-required", "Add at least one invoice section.");
+  }
+  const currency = invoiceCurrency(terms);
+  const allLines: InvoiceLine[] = [];
+  for (const section of terms.sections) {
+    if (typeof section !== "object" || section === null || !Array.isArray(section.lines)) {
+      throw new InvoiceValidationError("lines-required", "Add at least one line to each section.");
+    }
+    for (const line of section.lines) {
+      if (typeof line !== "object" || line === null) {
+        throw new Error("Each invoice line must have a unique ID.");
+      }
+      allLines.push(line);
+    }
+  }
+  const taxedCount = allLines.filter((line) => line.tax !== undefined).length;
+  if (taxedCount === 0) return null;
+  if (taxedCount !== allLines.length) {
+    throw new InvoiceValidationError(
+      "line-tax-invalid",
+      "Choose a tax rate for every invoice line.",
+    );
+  }
+  try {
+    return calculateDocumentTax({
+      currency,
+      mode: "exclusive",
+      roundingStrategy: "per-rate",
+      rounding: "half-away-from-zero",
+      lines: allLines.map((line) => ({
+        id: line.id,
+        amount: lineAmount(line, currency),
+        rate: validateLineTax(line.tax).rate,
+      })),
+    });
+  } catch (error) {
+    if (error instanceof TaxValidationError) {
+      if (error.code === "empty-entry-id" || error.code === "duplicate-entry-id") {
+        throw new Error("Each invoice line must have a unique ID.");
+      }
+      throw new InvoiceValidationError("line-tax-invalid", error.message);
+    }
+    throw error;
+  }
+}
+
+/** Parses the stored net amount (derived by `validateInvoiceTerms`), falling back to `amount` on untaxed invoices. */
+export function invoiceNetAmount(
+  terms: Pick<InvoiceTerms, "amount" | "netAmount" | "currency">,
+): Money {
+  return parseMoney(terms.netAmount ?? terms.amount, invoiceCurrency(terms));
+}
+
+/** Parses the stored tax amount (derived by `validateInvoiceTerms`), returning zero on untaxed invoices. */
+export function invoiceTaxAmount(terms: Pick<InvoiceTerms, "taxAmount" | "currency">): Money {
+  const currency = invoiceCurrency(terms);
+  return terms.taxAmount !== undefined
+    ? parseMoney(terms.taxAmount, currency)
+    : createMoney(0n, currency);
+}
+
 function validatedSections(sections: InvoiceSection[], currency: Currency): InvoiceSection[] {
   if (!Array.isArray(sections) || sections.length === 0) {
     throw new InvoiceValidationError("sections-required", "Add at least one invoice section.");
   }
   const sectionIds = new Set<string>();
   const lineIds = new Set<string>();
+  let taxedLines = 0;
+  let totalLines = 0;
   const result = sections.map((section) => {
-    if (
-      typeof section !== "object" ||
-      section === null ||
-      typeof section.id !== "string" ||
-      !section.id.trim() ||
-      sectionIds.has(section.id)
-    ) {
+    const sectionId =
+      typeof section === "object" && section !== null && typeof section.id === "string"
+        ? section.id.trim()
+        : "";
+    if (!sectionId || sectionIds.has(sectionId)) {
       throw new Error("Each section must have a unique ID.");
     }
-    sectionIds.add(section.id);
+    sectionIds.add(sectionId);
     if (typeof section.title !== "string" || !section.title.trim()) {
       throw new InvoiceValidationError("section-title-required", "Enter a section title.");
     }
@@ -145,16 +262,14 @@ function validatedSections(sections: InvoiceSection[], currency: Currency): Invo
       throw new InvoiceValidationError("lines-required", "Add at least one line to each section.");
     }
     const lines = section.lines.map((line: InvoiceLine) => {
-      if (
-        typeof line !== "object" ||
-        line === null ||
-        typeof line.id !== "string" ||
-        !line.id.trim() ||
-        lineIds.has(line.id)
-      ) {
+      const lineId =
+        typeof line === "object" && line !== null && typeof line.id === "string"
+          ? line.id.trim()
+          : "";
+      if (!lineId || lineIds.has(lineId)) {
         throw new Error("Each invoice line must have a unique ID.");
       }
-      lineIds.add(line.id);
+      lineIds.add(lineId);
       if (typeof line.description !== "string" || !line.description.trim()) {
         throw new InvoiceValidationError("line-description-required", "Enter a line description.");
       }
@@ -162,17 +277,27 @@ function validatedSections(sections: InvoiceSection[], currency: Currency): Invo
         throw new InvoiceValidationError("line-unit-text", "Enter the unit as text.");
       }
       lineAmount(line, currency);
+      totalLines += 1;
+      const tax = line.tax === undefined ? undefined : validateLineTax(line.tax).normalized;
+      if (tax !== undefined) taxedLines += 1;
       return Object.freeze({
-        id: line.id,
+        id: lineId,
         description: line.description.trim(),
         quantity: line.quantity,
         unit: line.unit.trim(),
         rate: line.rate,
+        ...(tax ? { tax } : {}),
       });
     });
     Object.freeze(lines);
-    return Object.freeze({ id: section.id, title: section.title.trim(), lines });
+    return Object.freeze({ id: sectionId, title: section.title.trim(), lines });
   });
+  if (taxedLines > 0 && taxedLines !== totalLines) {
+    throw new InvoiceValidationError(
+      "line-tax-invalid",
+      "Choose a tax rate for every invoice line.",
+    );
+  }
   Object.freeze(result);
   return result;
 }
@@ -204,15 +329,24 @@ export function validateInvoiceTerms(terms: InvoiceTerms): InvoiceTerms {
   const currency = invoiceCurrency(terms);
   const sections =
     terms.sections === undefined ? undefined : validatedSections(terms.sections, currency);
-  const amount = sections
-    ? createMoney(
-        sections.reduce(
-          (total, section) => total + sectionAmount(section, currency).minorUnits,
-          0n,
-        ),
-        currency,
-      )
-    : parseMoney(terms.amount, currency);
+  if (sections === undefined && (terms.netAmount !== undefined || terms.taxAmount !== undefined)) {
+    throw new InvoiceValidationError(
+      "line-tax-invalid",
+      "Invoice tax totals require invoice lines.",
+    );
+  }
+  const taxSummary = sections ? invoiceTaxSummary({ ...terms, currency, sections }) : null;
+  const amount = taxSummary
+    ? taxSummary.totalGross
+    : sections
+      ? createMoney(
+          sections.reduce(
+            (total, section) => total + sectionAmount(section, currency).minorUnits,
+            0n,
+          ),
+          currency,
+        )
+      : parseMoney(terms.amount, currency);
   if (amount.minorUnits <= 0n) {
     throw new InvoiceValidationError(
       "amount-nonpositive",
@@ -234,6 +368,12 @@ export function validateInvoiceTerms(terms: InvoiceTerms): InvoiceTerms {
     ...(seller ? { seller } : {}),
     description: terms.description.trim(),
     amount: sections ? moneyDecimal(amount) : terms.amount,
+    ...(taxSummary
+      ? {
+          netAmount: moneyDecimal(taxSummary.totalNet),
+          taxAmount: moneyDecimal(taxSummary.totalTax),
+        }
+      : {}),
     ...(terms.currency !== undefined ? { currency } : {}),
     issueDate: terms.issueDate,
     dueDate: terms.dueDate,
@@ -255,10 +395,26 @@ export function sameInvoiceTerms(first: InvoiceTerms, second: InvoiceTerms): boo
     sameBillingParty(first.seller, second.seller) &&
     first.description === second.description &&
     first.amount === second.amount &&
+    first.netAmount === second.netAmount &&
+    first.taxAmount === second.taxAmount &&
     invoiceCurrency(first) === invoiceCurrency(second) &&
     first.issueDate === second.issueDate &&
     first.dueDate === second.dueDate &&
     sameSections(first.sections, second.sections)
+  );
+}
+
+function sameLineTax(
+  first: InvoiceLineTax | undefined,
+  second: InvoiceLineTax | undefined,
+): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.rateId === second.rateId &&
+    first.code === second.code &&
+    first.name === second.name &&
+    first.percentage === second.percentage &&
+    first.treatment === second.treatment
   );
 }
 
@@ -281,7 +437,8 @@ function sameSections(first: InvoiceSection[] | undefined, second: InvoiceSectio
             line.description === otherLine.description &&
             line.quantity === otherLine.quantity &&
             line.unit === otherLine.unit &&
-            line.rate === otherLine.rate
+            line.rate === otherLine.rate &&
+            sameLineTax(line.tax, otherLine.tax)
           );
         })
       );
@@ -298,6 +455,16 @@ export function issueInvoice(invoice: Invoice, expected: InvoiceTerms, now: Date
   }
   if (invoice.issuedAt) return invoice;
   const terms = validateInvoiceForIssue(invoice);
+  if (
+    terms.amount !== expected.amount ||
+    terms.netAmount !== expected.netAmount ||
+    terms.taxAmount !== expected.taxAmount
+  ) {
+    throw new InvoiceValidationError(
+      "invoice-changed",
+      "The invoice changed. Review its terms before issuing it.",
+    );
+  }
   return Object.freeze({ ...terms, issuedAt: now.toISOString() });
 }
 
@@ -327,8 +494,9 @@ export function invoiceTotals(
 } {
   const currency = invoiceCurrency(invoice);
   const zero = createMoney(0n, currency);
-  const issuedIncome = invoice.issuedAt ? parseMoney(invoice.amount, currency) : zero;
-  const outstanding = invoice.payment ? zero : issuedIncome;
+  const issuedGross = invoice.issuedAt ? parseMoney(invoice.amount, currency) : zero;
+  const issuedIncome = invoice.issuedAt ? invoiceNetAmount(invoice) : zero;
+  const outstanding = invoice.payment ? zero : issuedGross;
   const overdue = invoice.dueDate < asOf ? outstanding : zero;
   const status = !invoice.issuedAt
     ? "draft"

@@ -269,4 +269,207 @@ describe("balanceSheet", () => {
     expect(lines.find((l) => l.account === "director-receivable")?.amount.minorUnits).toBe("80000");
     expect(lines.find((l) => l.account === "earnings")?.amount.minorUnits).toBe("120000");
   });
+
+  it("posts indirect tax to tax-payable/tax-receivable while preserving Assets === Liabilities + Equity", () => {
+    const assertBalanced = (events: BalanceEvent[]) => {
+      const lines = balanceSheet(events, "GBP");
+      const byAccount = new Map(lines.map((l) => [l.account, BigInt(l.amount.minorUnits)]));
+      const assets =
+        (byAccount.get("cash") ?? 0n) +
+        (byAccount.get("receivables") ?? 0n) +
+        (byAccount.get("director-receivable") ?? 0n) +
+        (byAccount.get("tax-receivable") ?? 0n);
+      const liabilitiesAndEquity =
+        (byAccount.get("director-payable") ?? 0n) +
+        (byAccount.get("tax-payable") ?? 0n) +
+        (byAccount.get("overdraft") ?? 0n) +
+        (byAccount.get("earnings") ?? 0n);
+      expect(assets).toBe(liabilitiesAndEquity);
+      return totals(events);
+    };
+
+    const gbp = (minorUnits: string) => ({ currency: "GBP" as const, minorUnits });
+    const inv: BalanceEvent = { ...event("invoice", "120000", "inv-1"), taxAmount: gbp("20000") };
+    expect(assertBalanced([inv])).toEqual({
+      receivables: "120000",
+      "tax-payable": "20000",
+      earnings: "100000",
+    });
+
+    const paid = event("invoice-payment", "120000", "pay-1");
+    const bankExp: BalanceEvent = {
+      ...event("bank-expense", "12000", "exp-1"),
+      taxAmount: gbp("2000"),
+    };
+    const personalExp: BalanceEvent = {
+      ...event("personal-expense", "6000", "pers-1", { payerId: "founder" }),
+      taxAmount: gbp("1000"),
+    };
+    const refund: BalanceEvent = {
+      ...event("expense-refund", "2400", "ref-1"),
+      taxAmount: gbp("400"),
+    };
+    expect(assertBalanced([inv, paid, bankExp, personalExp, refund])).toEqual({
+      cash: "110400",
+      receivables: "0",
+      "director-payable": "6000",
+      "tax-payable": "17400",
+      earnings: "87000",
+    });
+
+    const settlement = event("tax-control-payment", "17400", "hmrc-pay");
+    expect(assertBalanced([inv, paid, bankExp, personalExp, refund, settlement])).toEqual({
+      cash: "93000",
+      receivables: "0",
+      "director-payable": "6000",
+      "tax-payable": "0",
+      earnings: "87000",
+    });
+  });
+
+  it("moves net reclaimable indirect tax to tax-receivable and clears it on tax-control-refund", () => {
+    const gbp = (minorUnits: string) => ({ currency: "GBP" as const, minorUnits });
+    const advance = event("advance", "20000", "adv-1");
+    const inv: BalanceEvent = { ...event("invoice", "6000", "inv-1"), taxAmount: gbp("1000") };
+    const exp: BalanceEvent = {
+      ...event("bank-expense", "18000", "exp-1"),
+      taxAmount: gbp("3000"),
+    };
+    // Net tax control = +1000 - 3000 = -2000 -> flipped to tax-receivable +2000 with entries [-1000, +3000]
+    expect(totals([advance, inv, exp])).toEqual({
+      cash: "2000",
+      receivables: "6000",
+      "tax-receivable": "2000",
+      "director-payable": "20000",
+      earnings: "-10000",
+    });
+    expect(
+      balanceSheet([advance, inv, exp], "GBP")
+        .find((line) => line.account === "tax-receivable")
+        ?.entries.map((entry) => [entry.source.id, entry.amount.minorUnits]),
+    ).toEqual([
+      ["inv-1", "-1000"],
+      ["exp-1", "3000"],
+    ]);
+
+    const hmrcRefund = event("tax-control-refund", "2000", "hmrc-ref");
+    expect(totals([advance, inv, exp, hmrcRefund])).toEqual({
+      cash: "4000",
+      receivables: "6000",
+      "director-payable": "20000",
+      "tax-payable": "0",
+      earnings: "-10000",
+    });
+
+    // Overpayment to tax authority flips tax-payable to tax-receivable while remaining balanced
+    const overpay = event("tax-control-payment", "500", "overpay");
+    expect(totals([advance, inv, exp, hmrcRefund, overpay])).toEqual({
+      cash: "3500",
+      receivables: "6000",
+      "tax-receivable": "500",
+      "director-payable": "20000",
+      earnings: "-10000",
+    });
+  });
+
+  it("handles tax-only bills, 0/3-decimal and large bigint tax amounts, and rejects invalid taxAmount inputs", () => {
+    const gbp = (minorUnits: string) => ({ currency: "GBP" as const, minorUnits });
+    expect(
+      totals([
+        event("advance", "5000", "adv"),
+        { ...event("bank-expense", "5000", "import-vat"), taxAmount: gbp("5000") },
+      ]),
+    ).toEqual({
+      cash: "0",
+      "tax-receivable": "5000",
+      "director-payable": "5000",
+    });
+    expect(
+      totals([{ ...event("invoice", "5000", "tax-only-inv"), taxAmount: gbp("5000") }]),
+    ).toEqual({
+      receivables: "5000",
+      "tax-payable": "5000",
+    });
+
+    expect(totals([{ ...event("invoice", "10000", "zero-vat"), taxAmount: gbp("0") }])).toEqual({
+      receivables: "10000",
+      earnings: "10000",
+    });
+
+    // 0-decimal JPY, 3-decimal KWD, and > MAX_SAFE_INTEGER GBP
+    const jpyLines = balanceSheet(
+      [
+        {
+          kind: "invoice",
+          amount: { currency: "JPY", minorUnits: "1100" },
+          taxAmount: { currency: "JPY", minorUnits: "100" },
+          source: { kind: "invoice", id: "jpy-1", label: "JPY inv", date: "2026-01-01" },
+        },
+      ],
+      "JPY",
+    );
+    expect(Object.fromEntries(jpyLines.map((l) => [l.account, l.amount.minorUnits]))).toEqual({
+      receivables: "1100",
+      "tax-payable": "100",
+      earnings: "1000",
+    });
+
+    const kwdLines = balanceSheet(
+      [
+        {
+          kind: "invoice",
+          amount: { currency: "KWD", minorUnits: "10500" },
+          taxAmount: { currency: "KWD", minorUnits: "500" },
+          source: { kind: "invoice", id: "kwd-1", label: "KWD inv", date: "2026-01-01" },
+        },
+      ],
+      "KWD",
+    );
+    expect(Object.fromEntries(kwdLines.map((l) => [l.account, l.amount.minorUnits]))).toEqual({
+      receivables: "10500",
+      "tax-payable": "500",
+      earnings: "10000",
+    });
+
+    expect(
+      totals([
+        {
+          ...event("invoice", "1080863910568919160", "huge"),
+          taxAmount: gbp("180143985094819860"),
+        },
+      ]),
+    ).toEqual({
+      receivables: "1080863910568919160",
+      "tax-payable": "180143985094819860",
+      earnings: "900719925474099300",
+    });
+
+    for (const kind of [
+      "advance",
+      "invoice-payment",
+      "tax-control-payment",
+      "tax-payment",
+    ] as const) {
+      expect(() =>
+        balanceSheet([{ ...event(kind, "1000", "bad"), taxAmount: gbp("0") }], "GBP"),
+      ).toThrow(/only supported/);
+    }
+    expect(() =>
+      balanceSheet(
+        [
+          {
+            ...event("invoice", "1000", "bad-curr"),
+            taxAmount: { currency: "EUR", minorUnits: "200" },
+          },
+        ],
+        "GBP",
+      ),
+    ).toThrow(/requested currency/);
+    expect(() =>
+      balanceSheet([{ ...event("invoice", "1000", "neg"), taxAmount: gbp("-1") }], "GBP"),
+    ).toThrow(/between zero and the event amount/);
+    expect(() =>
+      balanceSheet([{ ...event("invoice", "1000", "too-big"), taxAmount: gbp("1001") }], "GBP"),
+    ).toThrow(/between zero and the event amount/);
+  });
 });
