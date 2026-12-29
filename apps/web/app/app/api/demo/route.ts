@@ -4,7 +4,7 @@ import { getDatabase } from "@/server/database";
 import { DEMO_EMAIL, demoPassword, ensureDemoWorkspace, isDemoEnabled } from "@/server/demo";
 
 function isTrustedDemoOrigin(request: Request): boolean {
-  const baseURL = process.env.BETTER_AUTH_URL;
+  const baseURL = process.env.AMBIAL_URL;
   if (!baseURL) return false;
   const trusted = new Set<string>([
     new URL(baseURL).origin,

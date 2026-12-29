@@ -18,14 +18,17 @@ const authErrors = new Map<string, MessageKey>([
   ["PASSWORD_TOO_LONG", "auth.passwordTooLong"],
   ["USER_ALREADY_EXISTS", "auth.existingUser"],
   ["USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL", "auth.existingEmail"],
+  ["SIGNUP_DISABLED", "auth.signupDisabled"],
 ]);
 
 export function AuthForm({
   mode,
   demoEnabled = false,
+  signUpOpen = true,
 }: {
   mode: "login" | "signup";
   demoEnabled?: boolean;
+  signUpOpen?: boolean;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -117,15 +120,17 @@ export function AuthForm({
           </Button>
         </form>
       ) : null}
-      <p className="text-center text-muted-foreground">
-        {signup ? t("auth.alreadyHaveAnAccount") : t("auth.newToAmbial")}
-        <Link
-          className="font-medium text-foreground underline underline-offset-4"
-          href={signup ? "/app/login" : "/app/signup"}
-        >
-          {signup ? t("auth.signIn") : t("auth.createAnAccount")}
-        </Link>
-      </p>
+      {signup || signUpOpen ? (
+        <p className="text-center text-muted-foreground">
+          {signup ? t("auth.alreadyHaveAnAccount") : t("auth.newToAmbial")}
+          <Link
+            className="font-medium text-foreground underline underline-offset-4"
+            href={signup ? "/app/login" : "/app/signup"}
+          >
+            {signup ? t("auth.signIn") : t("auth.createAnAccount")}
+          </Link>
+        </p>
+      ) : null}
     </div>
   );
 }

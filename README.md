@@ -31,31 +31,31 @@ Run Ambial and PostgreSQL together using [`compose.prod.yaml`](compose.prod.yaml
 ```sh
 cat <<EOF > .env
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
-BETTER_AUTH_SECRET=$(openssl rand -hex 32)
-BETTER_AUTH_URL=http://localhost:3000
+AMBIAL_SECRET=$(openssl rand -hex 32)
+AMBIAL_URL=http://localhost:3000
 EOF
 docker compose -f compose.prod.yaml up -d
 ```
 
-Open [http://localhost:3000](http://localhost:3000) to create your account and first company. Once your account is created, set `AMBIAL_DISABLE_SIGNUP=true` in `.env` and restart the container to close public registration.
+Open [http://localhost:3000](http://localhost:3000) to create your owner account and first company. Public registration closes automatically once the first account is created; set `AMBIAL_ALLOW_SIGNUP=true` only if you want open multi-user registration.
 
 ### Environment variables
 
-| Variable                      | Default                 | Purpose                                                                                        |
-| ----------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                | Required                | PostgreSQL connection string (set automatically by `compose.prod.yaml`)                        |
-| `BETTER_AUTH_SECRET`          | Required                | Random 32+ byte secret (`openssl rand -hex 32`)                                                |
-| `BETTER_AUTH_URL`             | `http://localhost:3000` | Public origin where Ambial is served                                                           |
-| `AMBIAL_DISABLE_SIGNUP`       | `false`                 | Set `true` to disable new user registration                                                    |
-| `AMBIAL_TRUSTED_ORIGINS`      | Empty                   | Optional comma-separated extra allowed origins                                                 |
-| `AMBIAL_DEMO_ENABLED`         | `false`                 | Set `true` only on public sandbox instances for a one-click seeded demo                        |
-| `AMBIAL_AUTO_MIGRATE`         | `true`                  | Set `false` in Docker if running migrations separately                                         |
-| `AMBIAL_S3_BUCKET`            | Empty                   | Optional S3 or Cloudflare R2 bucket for receipt files (PostgreSQL `BYTEA` fallback when unset) |
-| `AMBIAL_S3_ACCESS_KEY_ID`     | Empty                   | Required when `AMBIAL_S3_BUCKET` is set                                                        |
-| `AMBIAL_S3_SECRET_ACCESS_KEY` | Empty                   | Required when `AMBIAL_S3_BUCKET` is set                                                        |
-| `AMBIAL_S3_ENDPOINT`          | Empty                   | Custom S3 endpoint (for example `https://<account>.r2.cloudflarestorage.com`)                  |
-| `AMBIAL_S3_REGION`            | `auto` / `us-east-1`    | Defaults to `auto` with a custom endpoint, `us-east-1` on AWS S3                               |
-| `AMBIAL_S3_PREFIX`            | `receipts`              | Object key prefix inside the bucket                                                            |
+| Variable                      | Default                 | Purpose                                                                                                                            |
+| ----------------------------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                | Required                | PostgreSQL connection string (set automatically by `compose.prod.yaml`)                                                            |
+| `AMBIAL_SECRET`               | Required                | Random 32+ character secret (`openssl rand -hex 32`)                                                                               |
+| `AMBIAL_URL`                  | `http://localhost:3000` | Public origin where Ambial is served                                                                                               |
+| `AMBIAL_ALLOW_SIGNUP`         | `false`                 | Allows creating the first owner account on an empty database, then closes registration automatically. Set `true` for open sign-ups |
+| `AMBIAL_TRUSTED_ORIGINS`      | Empty                   | Optional comma-separated extra allowed origins                                                                                     |
+| `AMBIAL_DEMO_ENABLED`         | `false`                 | Set `true` only on public sandbox instances for a one-click seeded demo                                                            |
+| `AMBIAL_AUTO_MIGRATE`         | `true`                  | Set `false` in Docker if running migrations separately                                                                             |
+| `AMBIAL_S3_BUCKET`            | Empty                   | Optional S3 or Cloudflare R2 bucket for receipt files (PostgreSQL `BYTEA` fallback when unset)                                     |
+| `AMBIAL_S3_ACCESS_KEY_ID`     | Empty                   | Required when `AMBIAL_S3_BUCKET` is set                                                                                            |
+| `AMBIAL_S3_SECRET_ACCESS_KEY` | Empty                   | Required when `AMBIAL_S3_BUCKET` is set                                                                                            |
+| `AMBIAL_S3_ENDPOINT`          | Empty                   | Custom S3 endpoint (for example `https://<account>.r2.cloudflarestorage.com`)                                                      |
+| `AMBIAL_S3_REGION`            | `auto` / `us-east-1`    | Defaults to `auto` with a custom endpoint, `us-east-1` on AWS S3                                                                   |
+| `AMBIAL_S3_PREFIX`            | `receipts`              | Object key prefix inside the bucket                                                                                                |
 
 Existing PostgreSQL-stored receipts remain readable if you enable S3 or Cloudflare R2 later.
 
@@ -69,7 +69,7 @@ docker compose up -d --wait
 cp -n apps/web/.env.example apps/web/.env.local
 ```
 
-Set `BETTER_AUTH_SECRET` in `apps/web/.env.local` to the output of `openssl rand -hex 32`, then migrate and start the dev server:
+Set `AMBIAL_SECRET` in `apps/web/.env.local` to the output of `openssl rand -hex 32`, then migrate and start the dev server:
 
 ```sh
 pnpm db:migrate
