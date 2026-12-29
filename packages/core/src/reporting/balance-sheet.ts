@@ -17,6 +17,8 @@ export type BalanceEvent = {
     | "expense-refund"
     | "other-income"
     | "dividend"
+    | "owner-capital"
+    | "owner-drawings"
     | "tax-payment"
     | "tax-control-payment"
     | "tax-control-refund"
@@ -42,6 +44,11 @@ export type BalanceEvent = {
   };
 };
 
+/**
+ * Single-currency balance sheet account line with signed contributing source entries.
+ * Note: `owner-drawings` carries negative contra-equity amounts so total equity sums
+ * `owner-capital + owner-drawings + earnings` directly without extra negation.
+ */
 export type BalanceLine = {
   account:
     | "cash"
@@ -50,6 +57,8 @@ export type BalanceLine = {
     | "tax-receivable"
     | "director-payable"
     | "tax-payable"
+    | "owner-capital"
+    | "owner-drawings"
     | "earnings"
     | "overdraft";
   amount: SerializedMoney;
@@ -72,6 +81,8 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
   const directors = new Map<string | undefined, Balance>();
   const receivables = emptyBalance();
   const taxControl = emptyBalance();
+  const ownerCapital = emptyBalance();
+  const ownerDrawings = emptyBalance();
   const earnings = emptyBalance();
 
   for (const event of events) {
@@ -147,6 +158,14 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
         add(groupBalance(wallets, event.walletId), -1n);
         add(earnings, -1n);
         break;
+      case "owner-capital":
+        add(groupBalance(wallets, event.walletId));
+        add(ownerCapital);
+        break;
+      case "owner-drawings":
+        add(groupBalance(wallets, event.walletId), -1n);
+        add(ownerDrawings, -1n);
+        break;
       case "tax-control-payment":
         add(groupBalance(wallets, event.walletId), -1n);
         add(taxControl, -1n);
@@ -201,6 +220,8 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
     ["tax-receivable", taxReceivable],
     ["director-payable", directorPayable],
     ["tax-payable", taxPayable],
+    ["owner-capital", ownerCapital],
+    ["owner-drawings", ownerDrawings],
     ["earnings", earnings],
     ["overdraft", overdraft],
   ];

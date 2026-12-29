@@ -449,6 +449,8 @@ describe("balanceSheet", () => {
       "invoice-payment",
       "tax-control-payment",
       "tax-payment",
+      "owner-capital",
+      "owner-drawings",
     ] as const) {
       expect(() =>
         balanceSheet([{ ...event(kind, "1000", "bad"), taxAmount: gbp("0") }], "GBP"),
@@ -471,5 +473,190 @@ describe("balanceSheet", () => {
     expect(() =>
       balanceSheet([{ ...event("invoice", "1000", "too-big"), taxAmount: gbp("1001") }], "GBP"),
     ).toThrow(/between zero and the event amount/);
+  });
+
+  it("tracks sole trader owner-capital and owner-drawings separately from earnings across currencies, wallets, VAT and boundaries", () => {
+    const assertBalanceEquation = (
+      events: BalanceEvent[],
+      currency: "GBP" | "JPY" | "KWD" = "GBP",
+    ) => {
+      const lines = balanceSheet(events, currency);
+      for (const line of lines) {
+        expect(line.amount.currency).toBe(currency);
+        expect(
+          line.entries.reduce((total, entry) => total + BigInt(entry.amount.minorUnits), 0n),
+        ).toBe(BigInt(line.amount.minorUnits));
+      }
+      const byAccount = new Map(lines.map((l) => [l.account, BigInt(l.amount.minorUnits)]));
+      const assets =
+        (byAccount.get("cash") ?? 0n) +
+        (byAccount.get("receivables") ?? 0n) +
+        (byAccount.get("director-receivable") ?? 0n) +
+        (byAccount.get("tax-receivable") ?? 0n);
+      const liabilitiesAndEquity =
+        (byAccount.get("director-payable") ?? 0n) +
+        (byAccount.get("tax-payable") ?? 0n) +
+        (byAccount.get("overdraft") ?? 0n) +
+        (byAccount.get("owner-capital") ?? 0n) +
+        (byAccount.get("owner-drawings") ?? 0n) +
+        (byAccount.get("earnings") ?? 0n);
+      expect(assets).toBe(liabilitiesAndEquity);
+      return Object.fromEntries(lines.map((line) => [line.account, line.amount.minorUnits]));
+    };
+
+    // Multiple capital/drawings events + VAT-split invoice & expense + opening cash
+    const fullScenario: BalanceEvent[] = [
+      {
+        kind: "opening-cash",
+        amount: { currency: "GBP", minorUnits: "20000" },
+        walletId: "main",
+        source: { kind: "opening-balance", id: "ob-1", label: "Opening", date: "2026-03-31" },
+      },
+      event("owner-capital", "60000", "cap-1", { walletId: "main" }),
+      event("owner-capital", "40000", "cap-2", { walletId: "main" }),
+      {
+        ...event("invoice", "60000", "inv-1"),
+        taxAmount: { currency: "GBP", minorUnits: "10000" },
+      },
+      event("invoice-payment", "60000", "pay-1", { walletId: "main" }),
+      {
+        ...event("bank-expense", "12000", "exp-1", { walletId: "main" }),
+        taxAmount: { currency: "GBP", minorUnits: "2000" },
+      },
+      event("owner-drawings", "20000", "draw-1", { walletId: "main" }),
+      event("owner-drawings", "10000", "draw-2", { walletId: "main" }),
+    ];
+    expect(assertBalanceEquation(fullScenario)).toEqual({
+      cash: "138000",
+      receivables: "0",
+      "tax-payable": "8000",
+      "owner-capital": "100000",
+      "owner-drawings": "-30000",
+      earnings: "60000",
+    });
+
+    const fullLines = balanceSheet(fullScenario, "GBP");
+    expect(
+      fullLines
+        .find((l) => l.account === "owner-capital")
+        ?.entries.map((e) => [e.source.id, e.amount.minorUnits]),
+    ).toEqual([
+      ["cap-1", "60000"],
+      ["cap-2", "40000"],
+    ]);
+    expect(
+      fullLines
+        .find((l) => l.account === "owner-drawings")
+        ?.entries.map((e) => [e.source.id, e.amount.minorUnits]),
+    ).toEqual([
+      ["draw-1", "-20000"],
+      ["draw-2", "-10000"],
+    ]);
+
+    // Multi-wallet isolation: capital into wallet A, drawings exceeding wallet B -> separate cash & overdraft
+    expect(
+      assertBalanceEquation([
+        event("owner-capital", "50000", "cap-a", { walletId: "wallet-a" }),
+        event("owner-drawings", "25000", "draw-b", { walletId: "wallet-b" }),
+      ]),
+    ).toEqual({
+      cash: "50000",
+      "owner-capital": "50000",
+      "owner-drawings": "-25000",
+      overdraft: "25000",
+    });
+
+    // Equal capital + drawings in one wallet retains zero-balance cash with both entries
+    const zeroCashEvents = [
+      event("owner-capital", "15000", "cap-z", { walletId: "main" }),
+      event("owner-drawings", "15000", "draw-z", { walletId: "main" }),
+    ];
+    expect(assertBalanceEquation(zeroCashEvents)).toEqual({
+      cash: "0",
+      "owner-capital": "15000",
+      "owner-drawings": "-15000",
+    });
+    expect(
+      balanceSheet(zeroCashEvents, "GBP").find((l) => l.account === "cash")?.entries,
+    ).toHaveLength(2);
+
+    // Drawings exceeding prior capital flip wallet entries into overdraft while remaining balanced
+    const overdrawnEvents = [
+      event("owner-capital", "10000", "cap-small", { walletId: "main" }),
+      event("owner-drawings", "25000", "draw-big", { walletId: "main" }),
+    ];
+    expect(assertBalanceEquation(overdrawnEvents)).toEqual({
+      "owner-capital": "10000",
+      "owner-drawings": "-25000",
+      overdraft: "15000",
+    });
+    expect(
+      balanceSheet(overdrawnEvents, "GBP")
+        .find((l) => l.account === "overdraft")
+        ?.entries.map((e) => [e.source.id, e.amount.minorUnits]),
+    ).toEqual([
+      ["cap-small", "-10000"],
+      ["draw-big", "25000"],
+    ]);
+
+    // 0-decimal JPY, 3-decimal KWD, and > MAX_SAFE_INTEGER bigint values
+    expect(
+      assertBalanceEquation(
+        [
+          {
+            kind: "owner-capital",
+            amount: { currency: "JPY", minorUnits: "100000" },
+            source: { kind: "transaction", id: "jpy-cap", label: "JPY cap", date: "2026-01-01" },
+          },
+          {
+            kind: "owner-drawings",
+            amount: { currency: "JPY", minorUnits: "35000" },
+            source: { kind: "transaction", id: "jpy-draw", label: "JPY draw", date: "2026-01-02" },
+          },
+        ],
+        "JPY",
+      ),
+    ).toEqual({ cash: "65000", "owner-capital": "100000", "owner-drawings": "-35000" });
+
+    expect(
+      assertBalanceEquation(
+        [
+          {
+            kind: "owner-capital",
+            amount: { currency: "KWD", minorUnits: "50000" },
+            source: { kind: "transaction", id: "kwd-cap", label: "KWD cap", date: "2026-01-01" },
+          },
+          {
+            kind: "owner-drawings",
+            amount: { currency: "KWD", minorUnits: "12500" },
+            source: { kind: "transaction", id: "kwd-draw", label: "KWD draw", date: "2026-01-02" },
+          },
+        ],
+        "KWD",
+      ),
+    ).toEqual({ cash: "37500", "owner-capital": "50000", "owner-drawings": "-12500" });
+
+    expect(
+      assertBalanceEquation([
+        event("owner-capital", "900719925474099300", "big-cap"),
+        event("owner-drawings", "1", "big-draw"),
+      ]),
+    ).toEqual({
+      cash: "900719925474099299",
+      "owner-capital": "900719925474099300",
+      "owner-drawings": "-1",
+    });
+
+    // Rejects non-positive and mismatched-currency owner equity events
+    for (const kind of ["owner-capital", "owner-drawings"] as const) {
+      expect(() => balanceSheet([event(kind, "0", "zero")], "GBP")).toThrow(/positive/);
+      expect(() => balanceSheet([event(kind, "-100", "neg")], "GBP")).toThrow(/positive/);
+      expect(() =>
+        balanceSheet(
+          [{ ...event(kind, "100", "eur"), amount: { currency: "EUR", minorUnits: "100" } }],
+          "GBP",
+        ),
+      ).toThrow(/requested currency/);
+    }
   });
 });

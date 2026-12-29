@@ -23,7 +23,7 @@ import {
   TextField,
 } from "@/components/ui";
 import { useShell } from "@/features/shell/shell-context";
-import { supportsDirectorLoan } from "@/lib/business-profile";
+import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PaymentCandidate } from "@/lib/payments";
@@ -77,12 +77,13 @@ export function ImportedPaymentDetail({
   const defaultSource = row.type === "CARD_REFUND" || row.type === "REFUND" ? "expense-refund" : "";
   const [source, setSource] = useState(defaultSource);
   const canRecordLoan = supportsDirectorLoan(company.businessProfile);
+  const soleTrader = supportsOwnerEquity(company.businessProfile);
   const [state, setState] = useState<CandidatesState>({ status: "loading" });
   const [invoiceId, setInvoiceId] = useState("");
   const [refundCategoryId, setRefundCategoryId] = useState("");
   const [note, setNote] = useState("");
   const [treatmentConfirmation, setTreatmentConfirmation] = useState<
-    "expense-refund" | "other-income" | null
+    "expense-refund" | "other-income" | "owner-capital" | null
   >(null);
   const [reversing, setReversing] = useState(false);
   const [confirmation, setConfirmation] = useState<PaymentCandidate | null>(null);
@@ -96,6 +97,7 @@ export function ImportedPaymentDetail({
   const needsTreatment = !matched && !directorLoan && !activeTreatment && !matchedStripe;
   const canRefund = Boolean(row.eligibleTreatments?.includes("expense-refund"));
   const canOtherIncome = Boolean(row.eligibleTreatments?.includes("other-income"));
+  const canOwnerCapital = Boolean(soleTrader && row.eligibleTreatments?.includes("owner-capital"));
   const canStripePayout = Boolean(row.paymentEligible || canOtherIncome);
   const selectedRefundCategory = categories.find((item) => item.id === refundCategoryId);
   const [stripeState, setStripeState] = useState<StripeCandidatesState>({ status: "loading" });
@@ -243,6 +245,10 @@ export function ImportedPaymentDetail({
             <Button variant="primary" onClick={() => setTreatmentConfirmation("other-income")}>
               {t("transactions.reviewOtherIncome")}
             </Button>
+          ) : needsTreatment && source === "owner-capital" && canOwnerCapital ? (
+            <Button variant="primary" onClick={() => setTreatmentConfirmation("owner-capital")}>
+              {t("transactions.reviewOwnerCapital")}
+            </Button>
           ) : undefined
         }
       >
@@ -260,8 +266,13 @@ export function ImportedPaymentDetail({
               {row.paymentEligible && (
                 <>
                   <option value="customer">{t("transactions.aCustomer")}</option>
-                  <option value="personal">{t("transactions.myPersonalFunds")}</option>
+                  {!soleTrader && (
+                    <option value="personal">{t("transactions.myPersonalFunds")}</option>
+                  )}
                 </>
+              )}
+              {canOwnerCapital && (
+                <option value="owner-capital">{t("transactions.ownerCapitalOption")}</option>
               )}
               {canStripePayout && (
                 <option value="stripe-payout">{t("transactions.aStripePayout")}</option>
@@ -496,6 +507,18 @@ export function ImportedPaymentDetail({
         ) : source === "other-income" && canOtherIncome ? (
           <DetailSection title={t("transactions.otherIncome")}>
             <p className="text-body text-muted-foreground">{t("transactions.otherIncomeHelp")}</p>
+            <TextField
+              id={`${id}-note`}
+              label={t("transactions.noteOptional")}
+              placeholder={t("transactions.notePlaceholder")}
+              maxLength={MAX_TREATMENT_NOTE_LENGTH}
+              value={note}
+              onChange={(event) => setNote(event.currentTarget.value)}
+            />
+          </DetailSection>
+        ) : source === "owner-capital" && canOwnerCapital ? (
+          <DetailSection title={t("transactions.ownerCapital")}>
+            <p className="text-body text-muted-foreground">{t("transactions.ownerCapitalHelp")}</p>
             <TextField
               id={`${id}-note`}
               label={t("transactions.noteOptional")}

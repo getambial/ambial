@@ -29,6 +29,8 @@ const treatmentKindLabels: Record<BankTreatmentKind, Parameters<typeof t>[0]> = 
   "other-income": "transactions.otherIncome",
   "expense-refund": "transactions.expenseRefund",
   dividend: "transactions.dividend",
+  "owner-drawings": "transactions.ownerDrawings",
+  "owner-capital": "transactions.ownerCapital",
   "tax-payment": "transactions.taxPayment",
 };
 
@@ -77,11 +79,15 @@ export function BankTreatmentDialog({
   const title =
     kind === "dividend"
       ? t("transactions.recordDividendTitle", { companyName })
-      : kind === "tax-payment"
-        ? t("transactions.recordTaxPaymentTitle", { companyName })
-        : kind === "expense-refund"
-          ? t("transactions.recordExpenseRefundTitle", { companyName })
-          : t("transactions.recordOtherIncomeTitle", { companyName });
+      : kind === "owner-drawings"
+        ? t("transactions.recordOwnerDrawingsTitle", { companyName })
+        : kind === "owner-capital"
+          ? t("transactions.recordOwnerCapitalTitle", { companyName })
+          : kind === "tax-payment"
+            ? t("transactions.recordTaxPaymentTitle", { companyName })
+            : kind === "expense-refund"
+              ? t("transactions.recordExpenseRefundTitle", { companyName })
+              : t("transactions.recordOtherIncomeTitle", { companyName });
 
   const effect =
     kind === "dividend"
@@ -89,21 +95,31 @@ export function BankTreatmentDialog({
           amount: <MoneyAmount value={amount} />,
           companyName,
         })
-      : kind === "tax-payment"
-        ? rich("transactions.recordTaxPaymentEffect", {
+      : kind === "owner-drawings"
+        ? rich("transactions.recordOwnerDrawingsEffect", {
             amount: <MoneyAmount value={amount} />,
             companyName,
           })
-        : kind === "expense-refund"
-          ? rich("transactions.recordExpenseRefundEffect", {
+        : kind === "owner-capital"
+          ? rich("transactions.recordOwnerCapitalEffect", {
               amount: <MoneyAmount value={amount} />,
-              category: category?.name ?? "",
               companyName,
             })
-          : rich("transactions.recordOtherIncomeEffect", {
-              amount: <MoneyAmount value={amount} />,
-              companyName,
-            });
+          : kind === "tax-payment"
+            ? rich("transactions.recordTaxPaymentEffect", {
+                amount: <MoneyAmount value={amount} />,
+                companyName,
+              })
+            : kind === "expense-refund"
+              ? rich("transactions.recordExpenseRefundEffect", {
+                  amount: <MoneyAmount value={amount} />,
+                  category: category?.name ?? "",
+                  companyName,
+                })
+              : rich("transactions.recordOtherIncomeEffect", {
+                  amount: <MoneyAmount value={amount} />,
+                  companyName,
+                });
 
   async function confirm() {
     if (pending || !confirmed || stale) return;

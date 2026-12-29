@@ -86,6 +86,8 @@ export default {
   taxReceivable: "VAT reclaimable",
   directorPayable: "Amounts owed to directors",
   taxPayable: "VAT payable",
+  ownerCapital: "Owner’s capital introduced",
+  ownerDrawings: "Owner’s drawings",
   earnings: "Retained profit / loss",
   overdraft: "Bank overdraft",
   balanceSheetAmount: "Balance",

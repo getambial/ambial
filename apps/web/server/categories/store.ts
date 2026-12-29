@@ -89,6 +89,40 @@ export function categoryStore(database: Pool) {
         if (input.businessProfile !== undefined) {
           if (!isBusinessProfile(input.businessProfile))
             throw new CategoryStoreError("validation", t("server.businessProfileUnsupported"));
+          const currentProfile = await client.query<{ business_type: string | null }>(
+            "SELECT business_type FROM company WHERE id = $1 FOR UPDATE",
+            [companyId],
+          );
+          const previousType = currentProfile.rows[0]?.business_type ?? null;
+          if (previousType && previousType !== input.businessProfile.businessType) {
+            if (previousType === "limited-company") {
+              const ltdRecords = await client.query<{ has_records: boolean }>(
+                `SELECT (
+                  EXISTS (SELECT 1 FROM active_director_loan_advance WHERE company_id = $1)
+                  OR EXISTS (SELECT 1 FROM active_director_loan_repayment WHERE company_id = $1)
+                  OR EXISTS (SELECT 1 FROM personal_expense p WHERE p.company_id = $1
+                    AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id))
+                  OR EXISTS (SELECT 1 FROM company_opening_balance WHERE company_id = $1 AND account_kind = 'director-loan')
+                  OR EXISTS (SELECT 1 FROM active_statement_treatment WHERE company_id = $1 AND kind = 'dividend')
+                ) AS has_records`,
+                [companyId],
+              );
+              if (ltdRecords.rows[0]?.has_records) {
+                throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
+              }
+            } else if (previousType === "sole-trader") {
+              const soleRecords = await client.query<{ has_records: boolean }>(
+                `SELECT EXISTS (
+                  SELECT 1 FROM active_statement_treatment
+                  WHERE company_id = $1 AND kind IN ('owner-drawings', 'owner-capital')
+                ) AS has_records`,
+                [companyId],
+              );
+              if (soleRecords.rows[0]?.has_records) {
+                throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
+              }
+            }
+          }
           await client.query(
             "UPDATE company SET country_code = $2, business_type = $3 WHERE id = $1",
             [companyId, input.businessProfile.countryCode, input.businessProfile.businessType],

@@ -27,10 +27,10 @@ export function eligibleBankTreatments(
   if (movement === 0n) return [];
   if (provider === "csv") {
     if (movement > 0n && row.type === "CREDIT" && isFeeFreeWalletCredit(row)) {
-      return ["other-income", "expense-refund"];
+      return ["other-income", "expense-refund", "owner-capital"];
     }
     if (movement < 0n && row.type === "DEBIT" && isFeeFreeWalletDebit(row)) {
-      return ["dividend", "tax-payment"];
+      return ["dividend", "owner-drawings", "tax-payment"];
     }
     return [];
   }
@@ -40,22 +40,22 @@ export function eligibleBankTreatments(
       return ["expense-refund", "other-income"];
     }
     if (row.type === "TOPUP" || row.type === "TRANSFER") {
-      return ["other-income", "expense-refund"];
+      return ["other-income", "expense-refund", "owner-capital"];
     }
     return [];
   }
   if (row.exchangeRate !== null || !isFeeFreeWalletDebit(row)) return [];
   if (row.type === "TRANSFER") {
-    return ["dividend", "tax-payment"];
+    return ["dividend", "owner-drawings", "tax-payment"];
   }
   if (row.type === "CARD_PAYMENT") {
-    return ["tax-payment"];
+    return ["owner-drawings", "tax-payment"];
   }
   return [];
 }
 
 export function isIncomingCreditMovement(provider: string, row: MovementEvidence): boolean {
   return eligibleBankTreatments(provider, row).some(
-    (kind) => kind === "other-income" || kind === "expense-refund",
+    (kind) => kind === "other-income" || kind === "expense-refund" || kind === "owner-capital",
   );
 }

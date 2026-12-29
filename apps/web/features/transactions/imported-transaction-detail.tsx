@@ -17,7 +17,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
-import { supportsDirectorLoan } from "@/lib/business-profile";
+import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
@@ -67,9 +67,10 @@ export function ImportedTransactionDetail(
     props.row.directorLoan ||
     props.row.treatment?.kind === "other-income" ||
     props.row.treatment?.kind === "expense-refund" ||
+    props.row.treatment?.kind === "owner-capital" ||
     Boolean(
       props.row.eligibleTreatments?.some(
-        (kind) => kind === "other-income" || kind === "expense-refund",
+        (kind) => kind === "other-income" || kind === "expense-refund" || kind === "owner-capital",
       ),
     );
   if (isIncoming)
@@ -116,7 +117,7 @@ function ImportedOtherTransactionDetail({
   const [treatment, setTreatment] = useState("expense");
   const [treatmentNote, setTreatmentNote] = useState("");
   const [treatmentConfirmation, setTreatmentConfirmation] = useState<
-    "dividend" | "tax-payment" | null
+    "dividend" | "owner-drawings" | "tax-payment" | null
   >(null);
   const [reversing, setReversing] = useState(false);
   const [repaymentConfirmation, setRepaymentConfirmation] = useState(false);
@@ -124,11 +125,18 @@ function ImportedOtherTransactionDetail({
   const repayment = row.directorLoanRepayment || localRepayment;
   const activeTreatment = row.treatment ?? null;
   const ukLtd = supportsDirectorLoan(company.businessProfile);
+  const soleTrader = supportsOwnerEquity(company.businessProfile);
   const canRepay = Boolean(
     row.repaymentEligible && ukLtd && !repayment && !row.expenseCategory && !activeTreatment,
   );
   const canDividend = Boolean(
-    !activeTreatment && !repayment && row.eligibleTreatments?.includes("dividend"),
+    !soleTrader && !activeTreatment && !repayment && row.eligibleTreatments?.includes("dividend"),
+  );
+  const canOwnerDrawings = Boolean(
+    soleTrader &&
+      !activeTreatment &&
+      !repayment &&
+      row.eligibleTreatments?.includes("owner-drawings"),
   );
   const canTaxPayment = Boolean(
     !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
@@ -153,9 +161,10 @@ function ImportedOtherTransactionDetail({
     !activeTreatment &&
     !repayment &&
     !row.expenseCategory &&
-    (canRepay || canDividend || canTaxPayment);
+    (canRepay || canDividend || canOwnerDrawings || canTaxPayment);
   const reviewingRepayment = canRepay && treatment === "repayment";
   const reviewingDividend = canDividend && treatment === "dividend";
+  const reviewingOwnerDrawings = canOwnerDrawings && treatment === "owner-drawings";
   const reviewingTaxPayment = canTaxPayment && treatment === "tax-payment";
 
   return (
@@ -215,6 +224,10 @@ function ImportedOtherTransactionDetail({
             <Button variant="primary" onClick={() => setTreatmentConfirmation("dividend")}>
               {t("transactions.reviewDividend")}
             </Button>
+          ) : reviewingOwnerDrawings ? (
+            <Button variant="primary" onClick={() => setTreatmentConfirmation("owner-drawings")}>
+              {t("transactions.reviewOwnerDrawings")}
+            </Button>
           ) : reviewingTaxPayment ? (
             <Button variant="primary" onClick={() => setTreatmentConfirmation("tax-payment")}>
               {t("transactions.reviewTaxPayment")}
@@ -252,6 +265,9 @@ function ImportedOtherTransactionDetail({
                   <option value="repayment">{t("transactions.theCompanyPaidMeBack")}</option>
                 )}
                 {canDividend && <option value="dividend">{t("transactions.aDividend")}</option>}
+                {canOwnerDrawings && (
+                  <option value="owner-drawings">{t("transactions.anOwnerDrawing")}</option>
+                )}
                 {canTaxPayment && (
                   <option value="tax-payment">{t("transactions.aTaxPayment")}</option>
                 )}
@@ -308,6 +324,21 @@ function ImportedOtherTransactionDetail({
                 </ButtonLink>
               </div>
             ))}
+          {reviewingOwnerDrawings && (
+            <div className="grid gap-4">
+              <p className="text-body text-muted-foreground">
+                {t("transactions.ownerDrawingsHelp")}
+              </p>
+              <TextField
+                id={`${id}-note`}
+                label={t("transactions.noteOptional")}
+                placeholder={t("transactions.notePlaceholder")}
+                maxLength={MAX_TREATMENT_NOTE_LENGTH}
+                value={treatmentNote}
+                onChange={(event) => setTreatmentNote(event.currentTarget.value)}
+              />
+            </div>
+          )}
           {reviewingTaxPayment && (
             <div className="grid gap-4">
               <p className="text-body text-muted-foreground">{t("transactions.taxPaymentHelp")}</p>
@@ -321,24 +352,30 @@ function ImportedOtherTransactionDetail({
               />
             </div>
           )}
-          {canApprove && !reviewingRepayment && !reviewingDividend && !reviewingTaxPayment && (
-            <ExpenseReviewFields
-              categories={categories}
-              category={category}
-              onCategoryChange={setCategory}
-              suggestionHint={
-                suggestedCategory && category === suggestedCategory.categoryId
-                  ? t("transactions.suggestedFromHistory", { count: suggestedCategory.matchCount })
-                  : undefined
-              }
-              description={expenseDescription}
-              onDescriptionChange={setExpenseDescription}
-              vatRates={vatRates}
-              vatRateId={vatRateId}
-              onVatRateChange={setVatRateId}
-              amount={expense}
-            />
-          )}
+          {canApprove &&
+            !reviewingRepayment &&
+            !reviewingDividend &&
+            !reviewingOwnerDrawings &&
+            !reviewingTaxPayment && (
+              <ExpenseReviewFields
+                categories={categories}
+                category={category}
+                onCategoryChange={setCategory}
+                suggestionHint={
+                  suggestedCategory && category === suggestedCategory.categoryId
+                    ? t("transactions.suggestedFromHistory", {
+                        count: suggestedCategory.matchCount,
+                      })
+                    : undefined
+                }
+                description={expenseDescription}
+                onDescriptionChange={setExpenseDescription}
+                vatRates={vatRates}
+                vatRateId={vatRateId}
+                onVatRateChange={setVatRateId}
+                amount={expense}
+              />
+            )}
           {row.expenseCategory ? (
             <SummaryList
               items={[

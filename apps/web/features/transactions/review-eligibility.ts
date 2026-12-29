@@ -9,7 +9,9 @@ export function needsTransactionReview(row: ImportedStatementRow): boolean {
     canReviewExpense(row) ||
     row.paymentEligible === true ||
     Boolean(
-      row.eligibleTreatments?.some((kind) => kind === "other-income" || kind === "expense-refund"),
+      row.eligibleTreatments?.some(
+        (kind) => kind === "other-income" || kind === "expense-refund" || kind === "owner-capital",
+      ),
     )
   );
 }

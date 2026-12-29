@@ -1,6 +1,12 @@
 import type { SerializedMoney } from "@ambial/core/money";
 
-export type BankTreatmentKind = "other-income" | "expense-refund" | "dividend" | "tax-payment";
+export type BankTreatmentKind =
+  | "other-income"
+  | "expense-refund"
+  | "dividend"
+  | "tax-payment"
+  | "owner-drawings"
+  | "owner-capital";
 
 export const MAX_TREATMENT_NOTE_LENGTH = 500;
 export const MAX_REVERSAL_REASON_LENGTH = 500;

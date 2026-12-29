@@ -29,12 +29,15 @@ describe("eligibleBankTreatments", () => {
     expect(eligibleBankTreatments("revolut", row("TOPUP", "10000"))).toEqual([
       "other-income",
       "expense-refund",
+      "owner-capital",
     ]);
     expect(eligibleBankTreatments("revolut", row("TRANSFER", "-50000"))).toEqual([
       "dividend",
+      "owner-drawings",
       "tax-payment",
     ]);
     expect(eligibleBankTreatments("revolut", row("CARD_PAYMENT", "-12000"))).toEqual([
+      "owner-drawings",
       "tax-payment",
     ]);
     expect(isIncomingCreditMovement("revolut", row("CARD_REFUND", "2500"))).toBe(true);
@@ -62,9 +65,11 @@ describe("eligibleBankTreatments", () => {
     expect(eligibleBankTreatments("csv", row("CREDIT", "5000"))).toEqual([
       "other-income",
       "expense-refund",
+      "owner-capital",
     ]);
     expect(eligibleBankTreatments("csv", row("DEBIT", "-5000"))).toEqual([
       "dividend",
+      "owner-drawings",
       "tax-payment",
     ]);
     expect(eligibleBankTreatments("csv", row("ZERO", "0"))).toEqual([]);

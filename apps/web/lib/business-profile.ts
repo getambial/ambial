@@ -7,7 +7,10 @@ export const businessCountries = [
   {
     code: "GB",
     name: gbPack?.name ?? t("controls.unitedKingdom"),
-    businessTypes: [{ value: "limited-company", label: t("controls.limitedCompany") }],
+    businessTypes: [
+      { value: "limited-company", label: t("controls.limitedCompany") },
+      { value: "sole-trader", label: t("controls.soleTrader") },
+    ],
   },
 ] as const;
 
@@ -35,4 +38,12 @@ export function isBusinessProfile(value: unknown): value is BusinessProfile {
 
 export function supportsDirectorLoan(profile: BusinessProfile | null | undefined): boolean {
   return profile?.countryCode === "GB" && profile.businessType === "limited-company";
+}
+
+export function supportsOwnerEquity(profile: BusinessProfile | null | undefined): boolean {
+  return profile?.countryCode === "GB" && profile.businessType === "sole-trader";
+}
+
+export function isSoleTrader(profile: BusinessProfile | null | undefined): boolean {
+  return profile?.businessType === "sole-trader";
 }
