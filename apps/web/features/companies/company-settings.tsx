@@ -5,6 +5,7 @@ import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
 import { t } from "@/i18n";
 
 import { validateBillingParty, type BillingParty } from "@ambial/core/invoices";
+import { validateSellerLogo } from "@/lib/company-logo";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   Button,
@@ -99,7 +100,10 @@ export function CompanySettings({
         }
         changes.businessProfile = profileDraft;
       }
-      if (sellerDirty) changes.seller = validateBillingParty(draft);
+      if (sellerDirty) {
+        validateSellerLogo(draft);
+        changes.seller = validateBillingParty(draft);
+      }
       if (categoriesDirty) changes.categories = categoryDraft;
       const result = await save(changes);
       if ("error" in result) setError(result.error);

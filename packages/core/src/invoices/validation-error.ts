@@ -19,8 +19,6 @@ export type InvoiceValidationCode =
   | "company-details-text"
   | "payment-terms-invalid"
   | "customer-required"
-  | "logo-format"
-  | "logo-size"
   | "rate-negative"
   | "amount-nonpositive"
   | "billing-party-required"

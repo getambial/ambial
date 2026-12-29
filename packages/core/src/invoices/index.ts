@@ -1,6 +1,6 @@
 export { InvoiceValidationError, type InvoiceValidationCode } from "./validation-error.ts";
 import { InvoiceValidationError } from "./validation-error.ts";
-export { MAX_COMPANY_LOGO_BYTES, validateCompanyLogo, invoiceDueDate } from "./company-profile.ts";
+export { invoiceDueDate } from "./due-date.ts";
 
 import {
   sameBillingParty,
@@ -15,7 +15,6 @@ export {
   type BillingParty,
   isBillingCustomer,
   isBillingParty,
-  missingBillingAddressField,
   sameBillingParty,
   validateBillingCustomer,
   validateBillingParty,

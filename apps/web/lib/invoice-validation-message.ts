@@ -2,6 +2,7 @@ import { InvoiceValidationError, type InvoiceValidationCode } from "@ambial/core
 import { createMoney, isCurrency, MoneyInputError } from "@ambial/core/money";
 import { formatMoney } from "@/components/money/format-money";
 import { t, type MessageKey } from "@/i18n";
+import { CompanyLogoError } from "@/lib/company-logo";
 
 const validationMessages = {
   "quantity-decimal": "invoices.validationQuantityDecimal",
@@ -24,8 +25,6 @@ const validationMessages = {
   "company-details-text": "invoices.validationCompanyDetailsText",
   "payment-terms-invalid": "invoices.validationPaymentTermsInvalid",
   "customer-required": "invoices.validationCustomerRequired",
-  "logo-format": "invoices.validationLogoFormat",
-  "logo-size": "invoices.validationLogoSize",
   "rate-negative": "invoices.validationRateNegative",
   "amount-nonpositive": "invoices.validationAmountNonpositive",
   "billing-party-required": "invoices.validationBillingPartyRequired",
@@ -34,6 +33,10 @@ const validationMessages = {
 } satisfies Record<InvoiceValidationCode, MessageKey>;
 
 export function invoiceValidationMessage(error: unknown, fallback: string): string {
+  if (error instanceof CompanyLogoError)
+    return t(
+      error.code === "logo-size" ? "invoices.validationLogoSize" : "invoices.validationLogoFormat",
+    );
   if (error instanceof MoneyInputError)
     return t(
       error.code === "decimal-type"

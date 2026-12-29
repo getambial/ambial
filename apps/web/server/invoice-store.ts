@@ -1,3 +1,4 @@
+import { validateSellerLogo } from "@/lib/company-logo";
 import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
 import { t } from "@/i18n/server";
 import "server-only";
@@ -102,7 +103,10 @@ export async function persistSeller(
   companyId: string,
   seller: BillingParty,
 ): Promise<BillingParty> {
-  const details = validated(() => validateBillingParty(seller));
+  const details = validated(() => {
+    validateSellerLogo(seller);
+    return validateBillingParty(seller);
+  });
   await client.query(
     "INSERT INTO company_billing (company_id, details) VALUES ($1, $2) ON CONFLICT (company_id) DO UPDATE SET details = EXCLUDED.details",
     [companyId, JSON.stringify(details)],
@@ -200,7 +204,10 @@ export function invoiceStore(database: Pool) {
       draftId: string = randomUUID(),
     ): Promise<InvoiceRecord> {
       return scoped(userId, companyId, async (client) => {
-        const draft = validated(() => validateInvoiceTerms(terms));
+        const draft = validated(() => {
+          validateSellerLogo(terms.seller);
+          return validateInvoiceTerms(terms);
+        });
         if (!/^[a-f0-9-]{36}$/.test(draftId))
           throw new InvoiceStoreError("validation", t("server.invoiceDraftIdentityInvalid"));
         const result = await client.query<InvoiceRow>(
@@ -227,7 +234,10 @@ export function invoiceStore(database: Pool) {
         const row = await locked(client, companyId, id);
         if (row.number || row.version !== version)
           throw new InvoiceStoreError("conflict", t("server.invoiceSaveChanged"));
-        const draft = validated(() => validateInvoiceTerms(terms));
+        const draft = validated(() => {
+          validateSellerLogo(terms.seller);
+          return validateInvoiceTerms(terms);
+        });
         const result = await client.query<InvoiceRow>(
           "UPDATE invoice SET terms = $1, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *",
           [JSON.stringify(draft), id],

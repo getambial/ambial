@@ -12,7 +12,6 @@ import {
   invoiceCurrency,
   invoiceDueDate,
   invoiceSections,
-  missingBillingAddressField,
   sameBillingParty,
   validateInvoiceForIssue,
   validateInvoiceTerms,
@@ -29,6 +28,7 @@ import { Feedback } from "@/components/ui/feedback";
 import { NativeSelect } from "@/components/ui/native-select";
 import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
+import { missingBillingAddressField } from "@/lib/billing-address";
 import { formatDate } from "@/lib/format";
 import type { InvoiceRecord } from "@/lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";

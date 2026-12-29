@@ -2,13 +2,10 @@
 
 import { t } from "@/i18n";
 
-import {
-  missingBillingAddressField,
-  type BillingCustomer,
-  type BillingParty,
-} from "@ambial/core/invoices";
+import type { BillingCustomer, BillingParty } from "@ambial/core/invoices";
 import { Check, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
+import { missingBillingAddressField } from "@/lib/billing-address";
 
 import {
   Button,

@@ -1,5 +1,4 @@
 import { InvoiceValidationError } from "./validation-error.ts";
-import { validateCompanyLogo } from "./company-profile.ts";
 
 export type BillingParty = {
   name: string;
@@ -84,7 +83,10 @@ export function validateBillingParty(party: BillingParty): BillingParty {
     if (value?.trim()) profile[field] = value.trim();
   }
   if (party.logoDataUrl !== undefined) {
-    const logo = validateCompanyLogo(party.logoDataUrl);
+    if (typeof party.logoDataUrl !== "string") {
+      throw new InvoiceValidationError("company-details-text", "Enter company details as text.");
+    }
+    const logo = party.logoDataUrl.trim();
     if (logo) profile.logoDataUrl = logo;
   }
   if (party.paymentTermsDays !== undefined) {
@@ -126,7 +128,7 @@ export function sameBillingParty(
   );
 }
 
-export function missingBillingAddressField(party: BillingParty) {
+function missingBillingAddressField(party: BillingParty) {
   for (const [field, description] of [
     ["addressLine1", "address"],
     ["city", "city"],

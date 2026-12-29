@@ -4,7 +4,7 @@ import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
 
 import { t } from "@/i18n";
 
-import { validateCompanyLogo } from "@ambial/core/invoices";
+import { validateCompanyLogo } from "@/lib/company-logo";
 import NextImage from "next/image";
 import { ImageIcon, Upload } from "lucide-react";
 import { useId, useRef, useState } from "react";
