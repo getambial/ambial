@@ -53,7 +53,8 @@ function parseRawRows(input: string): string[][] {
     }) as string[][];
   } catch (error) {
     if (error instanceof CsvError) {
-      throw new Error(t("server.genericCsvMalformed", { line: error.lines }));
+      const line = typeof error.lines === "number" ? error.lines : String(error.lines ?? "");
+      throw new Error(t("server.genericCsvMalformed", { line }));
     }
     throw error;
   }
