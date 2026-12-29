@@ -159,9 +159,16 @@ export function bankEvent(
     issues.add(treatments.length ? "unsupported" : "unreviewed");
     return null;
   }
+  const taxAmount =
+    kind === "bank-expense" &&
+    row.expense?.vat_minor_units &&
+    BigInt(row.expense.vat_minor_units) > 0n
+      ? { currency: amount.currency, minorUnits: row.expense.vat_minor_units }
+      : undefined;
   return {
     kind,
     amount,
+    ...(taxAmount ? { taxAmount } : {}),
     payerId,
     walletId: walletId(row),
     source: {

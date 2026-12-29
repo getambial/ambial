@@ -9,10 +9,11 @@ import { useState } from "react";
 import { approveExpensesAction } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, SummaryList } from "@/components/ui";
-import { useCompany } from "@/features/shell/shell-context";
+import { useCompany, useShell } from "@/features/shell/shell-context";
 import type { ExpenseCategoryChoice, RecordExpensesInput } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { ImportedStatementRow } from "@/lib/statement-import";
+import { getCountryVatRates } from "@/lib/vat";
 
 import { ExpenseReviewFields } from "./expense-review-fields";
 
@@ -32,14 +33,20 @@ export function BulkExpenseReview({
   onBack: () => void;
 }) {
   const { companyId, companyName } = useCompany();
+  const { company } = useShell();
   const router = useRouter();
   const [categoryId, setCategoryId] = useState("");
+  const [vatRateId, setVatRateId] = useState("");
   const [description, setDescription] = useState("");
   const [review, setReview] = useState<Review | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const category = categories.find((item) => item.id === categoryId);
+  const vatRates = company.vatSettings?.registered
+    ? getCountryVatRates(company.businessProfile?.countryCode)
+    : [];
+  const selectedVatRate = vatRates.find((rate) => rate.id === vatRateId);
 
   const totals = selectionTotals(rows);
   function openReview() {
@@ -54,6 +61,7 @@ export function BulkExpenseReview({
         category: category.id,
         categoryName: category.name,
         expenseDescription: description.trim() || undefined,
+        ...(selectedVatRate ? { vatRateId: selectedVatRate.id } : {}),
         transactions: rows.map((row) => ({
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
@@ -106,6 +114,9 @@ export function BulkExpenseReview({
             onCategoryChange={setCategoryId}
             description={description}
             onDescriptionChange={setDescription}
+            vatRates={vatRates}
+            vatRateId={vatRateId}
+            onVatRateChange={setVatRateId}
           />
           {!totals && <Feedback tone="danger" title={t("transactions.selectionStale")} />}
           <SummaryList
@@ -126,9 +137,14 @@ export function BulkExpenseReview({
         >
           <div className="grid gap-4 p-6">
             <p>
-              {rich("transactions.bulkExpenseEffect", {
-                category: <strong>{review.input.categoryName}</strong>,
-              })}
+              {selectedVatRate
+                ? rich("transactions.bulkExpenseVatEffect", {
+                    category: <strong>{review.input.categoryName}</strong>,
+                    vatRate: <strong>{selectedVatRate.name}</strong>,
+                  })
+                : rich("transactions.bulkExpenseEffect", {
+                    category: <strong>{review.input.categoryName}</strong>,
+                  })}
             </p>
             {review.input.expenseDescription && <p>{review.input.expenseDescription}</p>}
             <section

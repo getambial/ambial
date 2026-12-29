@@ -17,6 +17,7 @@ import {
   validateInvoiceTerms,
 } from "@ambial/core/invoices";
 import { type Currency, parseMoney } from "@ambial/core/money";
+import type { TaxRate } from "@ambial/core/tax";
 import { Ban, Copy, ExternalLink, Pencil, Send } from "lucide-react";
 import { type MouseEvent, useId, useState } from "react";
 
@@ -33,12 +34,13 @@ import { appCurrencies } from "@/lib/currencies";
 import { formatDate } from "@/lib/format";
 import type { InvoiceRecord } from "@/lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";
+import { toInvoiceLineTax } from "@/lib/vat";
 import { BuyerPicker, PartyDetails, SellerEditor } from "./billing-parties";
 import { InvoicePaymentInstructions, SellerDetails } from "./billing-party-details";
 import type { InvoiceActions } from "./invoice-actions";
 import { InvoiceConfirmation } from "./invoice-confirmation";
 import { InvoiceLinesEditor } from "./invoice-lines-editor";
-import { InvoiceLinesSummary } from "./invoice-lines-summary";
+import { InvoiceLinesSummary, InvoiceTotalsBreakdown } from "./invoice-lines-summary";
 import { InvoiceStatus } from "./invoice-status";
 
 const EDIT_FORM_ID = "invoice-edit-form";
@@ -48,6 +50,7 @@ export function InvoiceDetail({
   companyName,
   customers,
   seller,
+  vatRates = [],
   actions,
   onSaved,
   onCustomerSaved,
@@ -57,12 +60,14 @@ export function InvoiceDetail({
   companyName: string;
   customers: BillingCustomer[];
   seller: BillingParty;
+  vatRates?: readonly TaxRate[];
   actions: InvoiceActions;
   onSaved: (record: InvoiceRecord) => void;
   onCustomerSaved: (customer: BillingCustomer) => void;
   onCancelNew: () => void;
 }) {
-  const invoice: Invoice = record?.invoice ?? emptyInvoice(seller);
+  const defaultVatRate = vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0];
+  const invoice: Invoice = record?.invoice ?? emptyInvoice(seller, defaultVatRate);
   const voided = record?.voided ?? null;
   const status = voided ? "void" : invoice.payment ? "paid" : invoice.issuedAt ? "issued" : "draft";
   const shareToken = status === "draft" || status === "void" ? null : record?.shareToken;
@@ -227,6 +232,7 @@ export function InvoiceDetail({
             <InvoiceLinesEditor
               currency={draftCurrency}
               sections={invoiceSections(terms)}
+              vatRates={vatRates}
               onChange={(sections) => update({ sections })}
             />
 
@@ -382,14 +388,7 @@ export function InvoiceDetail({
             </div>
 
             <div className="flex flex-wrap items-baseline justify-end gap-4 border-t border-border bg-subtle/40 px-6 py-4">
-              <div className="flex items-baseline gap-4">
-                <span className="text-body font-medium text-muted-foreground">
-                  {t("invoices.total")}
-                </span>
-                <span className="text-title font-medium tracking-[-0.02em] tabular-nums">
-                  <MoneyAmount value={amount} />
-                </span>
-              </div>
+              <InvoiceTotalsBreakdown terms={invoice} />
             </div>
           </Card>
 
@@ -542,7 +541,7 @@ export function InvoiceDetail({
   );
 }
 
-function emptyInvoice(seller: BillingParty): InvoiceTerms {
+function emptyInvoice(seller: BillingParty, defaultVatRate?: TaxRate): InvoiceTerms {
   const date = new Date().toISOString().slice(0, 10);
   return {
     customer: "",
@@ -556,7 +555,16 @@ function emptyInvoice(seller: BillingParty): InvoiceTerms {
       {
         id: "new-section",
         title: t("invoices.services"),
-        lines: [{ id: "new-line", description: "", quantity: "1", rate: "0.00", unit: "" }],
+        lines: [
+          {
+            id: "new-line",
+            description: "",
+            quantity: "1",
+            rate: "0.00",
+            unit: "",
+            ...(defaultVatRate ? { tax: toInvoiceLineTax(defaultVatRate) } : {}),
+          },
+        ],
       },
     ],
   };

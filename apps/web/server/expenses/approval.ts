@@ -2,7 +2,7 @@ import { t } from "@/i18n/server";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { serializeMoney } from "@ambial/core/money";
+import { type Money, serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import {
   type ApprovedExpense,
@@ -10,6 +10,7 @@ import {
   type RecordExpenseInput,
 } from "../../lib/expenses";
 import type { SerializedStatementRow } from "../../lib/statement-import";
+import { computeExpenseVat, type ExpenseVatBreakdown, getCountryVatRate } from "../../lib/vat";
 import { statementExpenseAmount } from "../imports/expense-amount";
 
 import { StoreError } from "@/server/store-error";
@@ -54,6 +55,29 @@ export async function activeExpenseCategory(
   return selectedCategory.name;
 }
 
+export async function resolveExpenseVat(
+  client: PoolClient,
+  companyId: string,
+  gross: Money,
+  vatRateId: string | undefined,
+): Promise<ExpenseVatBreakdown | null> {
+  if (vatRateId === undefined) return null;
+  if (typeof vatRateId !== "string") {
+    throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
+  }
+  const trimmed = vatRateId.trim();
+  if (!trimmed) return null;
+  const companyRow = await client.query<{ country_code: string | null }>(
+    "SELECT country_code FROM company WHERE id = $1",
+    [companyId],
+  );
+  const rate = getCountryVatRate(companyRow.rows[0]?.country_code ?? null, trimmed);
+  if (!rate) {
+    throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
+  }
+  return computeExpenseVat(gross, rate);
+}
+
 export async function insertExpense(
   client: PoolClient,
   userId: string,
@@ -65,6 +89,7 @@ export async function insertExpense(
 ): Promise<ApprovedExpense> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
+  const vat = await resolveExpenseVat(client, companyId, amount, input.vatRateId);
   const serialized = serializeMoney(amount);
   const previous = await client.query<{ active: boolean; category: string }>(
     "SELECT active, category FROM statement_expense WHERE company_id = $1 AND transaction_id = $2 FOR UPDATE",
@@ -84,9 +109,21 @@ export async function insertExpense(
     if (latest) {
       await client.query(
         `UPDATE statement_expense
-         SET active = true, evidence_hash = $3, approved_by = $4, approved_at = CURRENT_TIMESTAMP, expense_description = $5
+         SET active = true, evidence_hash = $3, approved_by = $4, approved_at = CURRENT_TIMESTAMP,
+             expense_description = $5, vat_rate_id = $6, net_minor_units = $7, vat_minor_units = $8,
+             reverse_charge_vat_minor_units = $9
          WHERE company_id = $1 AND transaction_id = $2`,
-        [companyId, input.transactionId, input.evidenceHash, userId, expenseDescription],
+        [
+          companyId,
+          input.transactionId,
+          input.evidenceHash,
+          userId,
+          expenseDescription,
+          vat?.vatRateId ?? null,
+          vat?.netMinorUnits ?? null,
+          vat?.vatMinorUnits ?? null,
+          vat?.reverseChargeVatMinorUnits ?? null,
+        ],
       );
       if (latest.to_category !== input.category) {
         const approvalId = `reactivate-${randomUUID()}`;
@@ -127,7 +164,9 @@ export async function insertExpense(
       await client.query(
         `UPDATE statement_expense
          SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
-             approved_at = CURRENT_TIMESTAMP, expense_description = $6
+             approved_at = CURRENT_TIMESTAMP, expense_description = $6,
+             vat_rate_id = $7, net_minor_units = $8, vat_minor_units = $9,
+             reverse_charge_vat_minor_units = $10
          WHERE company_id = $1 AND transaction_id = $2`,
         [
           companyId,
@@ -136,12 +175,20 @@ export async function insertExpense(
           input.category,
           userId,
           expenseDescription,
+          vat?.vatRateId ?? null,
+          vat?.netMinorUnits ?? null,
+          vat?.vatMinorUnits ?? null,
+          vat?.reverseChargeVatMinorUnits ?? null,
         ],
       );
     }
   } else {
     await client.query(
-      "INSERT INTO statement_expense (transaction_id, company_id, evidence_hash, category, currency, minor_units, expense_date, description, approved_by, expense_description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      `INSERT INTO statement_expense (
+         transaction_id, company_id, evidence_hash, category, currency, minor_units,
+         expense_date, description, approved_by, expense_description,
+         vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [
         input.transactionId,
         companyId,
@@ -153,6 +200,10 @@ export async function insertExpense(
         row.evidence.description,
         userId,
         expenseDescription,
+        vat?.vatRateId ?? null,
+        vat?.netMinorUnits ?? null,
+        vat?.vatMinorUnits ?? null,
+        vat?.reverseChargeVatMinorUnits ?? null,
       ],
     );
   }
@@ -164,5 +215,6 @@ export async function insertExpense(
     category: input.category,
     categoryName,
     amount: serialized,
+    ...(vat ? { vatRateId: vat.vatRateId } : {}),
   };
 }

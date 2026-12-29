@@ -8,7 +8,8 @@ import { isIncomingCreditMovement } from "../imports/statement-treatment";
 
 export const economicExpenses = `WITH expenses AS (
   SELECT e.transaction_id, NULL::text AS personal_expense_id, e.description, e.expense_description,
-    e.expense_date AS date, e.category, c.name AS category_name, e.currency, e.minor_units::numeric AS minor_units
+    e.expense_date AS date, e.category, c.name AS category_name, e.currency,
+    coalesce(e.net_minor_units, e.minor_units)::numeric AS minor_units
   FROM current_statement_expense e
   JOIN statement_transaction t ON t.company_id = e.company_id AND t.id = e.transaction_id
   JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
@@ -17,7 +18,8 @@ export const economicExpenses = `WITH expenses AS (
     AND NOT EXISTS (SELECT 1 FROM active_director_loan_advance a WHERE a.company_id = e.company_id AND a.transaction_id = e.transaction_id)
     AND NOT EXISTS (SELECT 1 FROM active_invoice_payment_match m WHERE m.company_id = e.company_id AND m.transaction_id = e.transaction_id)
   UNION ALL
-  SELECT p.id, p.id, p.supplier, p.purpose, p.expense_date, p.category, c.name, p.currency, p.minor_units
+  SELECT p.id, p.id, p.supplier, p.purpose, p.expense_date, p.category, c.name, p.currency,
+    coalesce(p.net_minor_units, p.minor_units)
   FROM personal_expense p
   JOIN company_expense_category c ON c.company_id = p.company_id AND c.id = p.category
   WHERE p.company_id = $1 AND p.expense_date BETWEEN $2::date AND $3::date
@@ -70,7 +72,7 @@ export async function monthlySales(client: PoolClient, companyId: string, period
   const result = await client.query<SalesMonth>(
     `WITH income AS (
        SELECT left(terms->>'issueDate', 7) AS month, coalesce(terms->>'currency', 'GBP') AS currency,
-         (terms->>'amount')::numeric AS amount
+         coalesce(terms->>'netAmount', terms->>'amount')::numeric AS amount
        FROM invoice i WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
          AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
        UNION ALL

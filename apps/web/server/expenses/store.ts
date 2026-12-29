@@ -38,6 +38,7 @@ type ExpenseRow = {
   currency: Currency;
   minor_units: string;
   evidence_hash: string;
+  vat_rate_id?: string | null;
 };
 function approved(row: ExpenseRow): ApprovedExpense {
   return {
@@ -48,6 +49,7 @@ function approved(row: ExpenseRow): ApprovedExpense {
     category: row.category,
     categoryName: row.category_name ?? "Category unavailable",
     amount: { currency: row.currency, minorUnits: row.minor_units },
+    ...(row.vat_rate_id ? { vatRateId: row.vat_rate_id } : {}),
   };
 }
 function validDate(value: string) {
@@ -89,15 +91,17 @@ export function expenseStore(database: Pool) {
         if (row.evidence_hash !== input.evidenceHash)
           throw new ExpenseStoreError("conflict", t("server.transactionEvidenceChanged"));
         const existing = await client.query<ExpenseRow & { original_category: string }>(
-          "SELECT e.transaction_id, e.description, e.expense_description, e.expense_date::text, e.category, e.original_category, c.name AS category_name, e.currency, e.minor_units, e.evidence_hash FROM current_statement_expense e LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category WHERE e.transaction_id = $1 AND e.company_id = $2",
+          "SELECT e.transaction_id, e.description, e.expense_description, e.expense_date::text, e.category, e.original_category, c.name AS category_name, e.currency, e.minor_units, e.evidence_hash, e.vat_rate_id FROM current_statement_expense e LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category WHERE e.transaction_id = $1 AND e.company_id = $2",
           [input.transactionId, companyId],
         );
         const saved = existing.rows[0];
         if (saved) {
+          const requestedVatRateId = input.vatRateId?.trim() || null;
           if (
             saved.original_category !== input.category ||
             saved.evidence_hash !== input.evidenceHash ||
-            saved.expense_description !== expenseDescription
+            saved.expense_description !== expenseDescription ||
+            (saved.vat_rate_id ?? null) !== requestedVatRateId
           )
             throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
           return approved(saved);

@@ -28,7 +28,8 @@ export async function queryProfitAndLossSnapshot(
   period: ReportPeriod,
 ): Promise<Omit<ProfitAndLossReport, "valuation">> {
   const invoices = await client.query<InvoiceSource>(
-    `SELECT i.id, i.number, i.terms->>'issueDate' AS date, coalesce(i.terms->>'currency', 'GBP') AS currency, i.terms->>'amount' AS amount
+    `SELECT i.id, i.number, i.terms->>'issueDate' AS date, coalesce(i.terms->>'currency', 'GBP') AS currency,
+       coalesce(i.terms->>'netAmount', i.terms->>'amount') AS amount
      FROM invoice i WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
        AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
      ORDER BY 3 DESC, i.id`,

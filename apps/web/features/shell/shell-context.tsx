@@ -3,8 +3,14 @@
 import { createContext, type ReactNode, useCallback, useContext } from "react";
 
 import type { BusinessProfile } from "@/lib/business-profile";
+import type { VatSettings } from "@/lib/vat";
 
-export type ShellCompany = { id: string; name: string; businessProfile?: BusinessProfile | null };
+export type ShellCompany = {
+  id: string;
+  name: string;
+  businessProfile?: BusinessProfile | null;
+  vatSettings?: VatSettings;
+};
 
 type ShellValue = {
   company: ShellCompany;
@@ -18,6 +24,10 @@ const ShellContext = createContext<ShellValue | null>(null);
 /** Account and company details the sidebar needs, on desktop and in the mobile drawer. */
 export function ShellProvider({ value, children }: { value: ShellValue; children: ReactNode }) {
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
+}
+
+export function useOptionalShell() {
+  return useContext(ShellContext);
 }
 
 export function useShell() {

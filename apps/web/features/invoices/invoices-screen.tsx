@@ -23,9 +23,11 @@ import {
   TableRowLink,
 } from "@/components/ui";
 import { CompanyPage } from "@/features/shell/company-page";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import type { InvoiceEditorDefaults, InvoiceRecord, InvoiceSummary } from "@/lib/invoices";
+import { getCountryVatRates } from "@/lib/vat";
 import type { InvoiceActions } from "./invoice-actions";
 import { InvoiceDetail } from "./invoice-detail";
 import { InvoiceStatus } from "./invoice-status";
@@ -57,7 +59,10 @@ export function InvoicesScreen({
   actions: InvoiceActions;
 }) {
   const router = useRouter();
+  const shell = useOptionalShell();
   const base = `/app/companies/${companyId}/invoices`;
+  const companyVatRates = getCountryVatRates(shell?.company.businessProfile?.countryCode);
+  const vatRates = shell?.company.vatSettings?.registered ? companyVatRates : [];
   const [savedInvoice, setSavedInvoice] = useState<InvoiceRecord | null>(null);
   const [customers, setCustomers] = useState(defaults?.customers ?? []);
   const [query, setQuery] = useState("");
@@ -121,6 +126,14 @@ export function InvoicesScreen({
               companyName={companyName}
               customers={customers}
               seller={seller}
+              vatRates={
+                vatRates.length > 0 ||
+                record?.invoice.sections?.some((section) =>
+                  section.lines.some((line) => Boolean(line.tax)),
+                )
+                  ? companyVatRates
+                  : []
+              }
               actions={actions}
               onSaved={saved}
               onCustomerSaved={customerSaved}

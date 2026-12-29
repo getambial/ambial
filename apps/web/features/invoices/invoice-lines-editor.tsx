@@ -2,8 +2,9 @@
 
 import { t } from "@/i18n";
 
-import { type InvoiceSection, sectionAmount } from "@ambial/core/invoices";
+import { type InvoiceSection, invoiceTaxSummary, sectionAmount } from "@ambial/core/invoices";
 import { addMoney, createMoney, currencySymbols, type Currency } from "@ambial/core/money";
+import type { TaxRate } from "@ambial/core/tax";
 import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -11,11 +12,13 @@ import { MoneyAmount } from "@/components/money/money-amount";
 import { Button } from "@/components/ui/button";
 import { Card, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { toInvoiceLineTax } from "@/lib/vat";
 import { InvoiceEditorActions, InvoiceEditorLine } from "./invoice-lines-editor-row";
 
 export type InvoiceLinesEditorProps = {
   currency?: Currency;
   sections: InvoiceSection[];
+  vatRates?: readonly TaxRate[];
   onChange: (sections: InvoiceSection[]) => void;
 };
 
@@ -40,15 +43,35 @@ function totalFor(section: InvoiceSection, currency: Currency) {
 export function InvoiceLinesEditor({
   currency = "GBP",
   sections,
+  vatRates = [],
   onChange,
 }: InvoiceLinesEditorProps) {
   const root = useRef<HTMLDivElement>(null);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const showVat = vatRates.length > 0;
+  const defaultRate = vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0];
   const totals = sections.map((section) => totalFor(section, currency));
-  const total = totals.every((amount) => amount !== null)
+  const netTotal = totals.every((amount) => amount !== null)
     ? addMoney(createMoney(0n, currency), ...totals)
     : null;
+  let taxSummary = null;
+  if (netTotal && showVat) {
+    try {
+      taxSummary = invoiceTaxSummary({
+        customer: "",
+        description: "",
+        amount: "0.00",
+        currency,
+        issueDate: "2026-01-01",
+        dueDate: "2026-01-01",
+        sections,
+      });
+    } catch {
+      taxSummary = null;
+    }
+  }
+  const total = taxSummary ? taxSummary.totalGross : netTotal;
 
   useEffect(() => {
     if (!focusTarget) return;
@@ -84,6 +107,7 @@ export function InvoiceLinesEditor({
       quantity: "1",
       unit: "",
       rate: "",
+      ...(defaultRate ? { tax: toInvoiceLineTax(defaultRate) } : {}),
     };
     patchSection(section.id, { lines: [...section.lines, line] });
     setFocusTarget(`line-${line.id}`);
@@ -149,7 +173,11 @@ export function InvoiceLinesEditor({
                 />
               </div>
               <div
-                className="hidden grid-cols-[minmax(0,1fr)_144px_108px_128px_40px] gap-3 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[760px]/invoice-lines:grid"
+                className={
+                  showVat
+                    ? "hidden grid-cols-[minmax(0,1fr)_128px_96px_156px_112px_40px] gap-3 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[760px]/invoice-lines:grid"
+                    : "hidden grid-cols-[minmax(0,1fr)_144px_108px_128px_40px] gap-3 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[760px]/invoice-lines:grid"
+                }
                 aria-hidden="true"
               >
                 <span>{t("invoices.description")}</span>
@@ -157,6 +185,7 @@ export function InvoiceLinesEditor({
                 <span className="text-right">
                   {t("invoices.rateCurrency", { symbol: currencySymbols[currency] })}
                 </span>
+                {showVat ? <span>{t("invoices.vatRate")}</span> : null}
                 <span className="text-right">{t("invoices.amount")}</span>
                 <span />
               </div>
@@ -170,6 +199,7 @@ export function InvoiceLinesEditor({
                     sectionName={name}
                     first={lineIndex === 0}
                     last={lineIndex === section.lines.length - 1}
+                    vatRates={vatRates}
                     onChange={(patch) =>
                       patchSection(section.id, {
                         lines: section.lines.map((item) =>
@@ -238,16 +268,51 @@ export function InvoiceLinesEditor({
           >
             {t("invoices.addSection")}
           </Button>
-          <div className="flex items-baseline gap-4">
-            <span className="text-body font-medium text-muted-foreground">
-              {t("invoices.invoiceTotal")}
-            </span>
-            <output
-              aria-label={t("invoices.invoiceTotal")}
-              className="text-title font-medium tracking-[-0.02em] text-foreground tabular-nums"
-            >
-              {total ? <MoneyAmount value={total} /> : t("invoices.incomplete")}
-            </output>
+          <div className="grid justify-items-end gap-1">
+            {taxSummary ? (
+              <>
+                <div className="flex items-baseline gap-4 text-caption text-muted-foreground tabular-nums">
+                  <span>{t("invoices.subtotalExVat")}</span>
+                  <span className="font-medium text-foreground">
+                    <MoneyAmount value={taxSummary.totalNet} />
+                  </span>
+                </div>
+                {taxSummary.byRate
+                  .filter((group) => group.tax.minorUnits > 0n)
+                  .map((group) => (
+                    <div
+                      key={group.rate.id}
+                      className="flex items-baseline gap-4 text-caption text-muted-foreground tabular-nums"
+                    >
+                      <span>
+                        {t("invoices.vatTotal")} · {group.rate.name}
+                      </span>
+                      <span className="font-medium text-foreground">
+                        <MoneyAmount value={group.tax} />
+                      </span>
+                    </div>
+                  ))}
+                {taxSummary.totalTax.minorUnits === 0n ? (
+                  <div className="flex items-baseline gap-4 text-caption text-muted-foreground tabular-nums">
+                    <span>{t("invoices.vatTotal")}</span>
+                    <span className="font-medium text-foreground">
+                      <MoneyAmount value={taxSummary.totalTax} />
+                    </span>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+            <div className="flex items-baseline gap-4">
+              <span className="text-body font-medium text-muted-foreground">
+                {taxSummary ? t("invoices.totalIncVat") : t("invoices.invoiceTotal")}
+              </span>
+              <output
+                aria-label={t("invoices.invoiceTotal")}
+                className="text-title font-medium tracking-[-0.02em] text-foreground tabular-nums"
+              >
+                {total ? <MoneyAmount value={total} /> : t("invoices.incomplete")}
+              </output>
+            </div>
           </div>
         </CardFooter>
         {!total ? (

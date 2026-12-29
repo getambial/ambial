@@ -23,6 +23,7 @@ import { formatDate } from "@/lib/format";
 import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { MAX_TREATMENT_NOTE_LENGTH } from "@/lib/treatments";
+import { getCountryVatRates } from "@/lib/vat";
 
 import {
   BankTreatmentDialog,
@@ -131,9 +132,14 @@ function ImportedOtherTransactionDetail({
   );
   const [expenseDescription, setExpenseDescription] = useState("");
   const [category, setCategory] = useState<string>("");
+  const [vatRateId, setVatRateId] = useState<string>("");
   const [confirmationCategory, setConfirmationCategory] = useState<ExpenseCategoryChoice | null>(
     null,
   );
+  const vatRates = company.vatSettings?.registered
+    ? getCountryVatRates(company.businessProfile?.countryCode)
+    : [];
+  const selectedVatRate = vatRates.find((rate) => rate.id === vatRateId);
   const expense = row.expenseAmount ? deserializeMoney(row.expenseAmount) : null;
   const selectedCategory = categories.find((item) => item.id === category);
   const canApprove =
@@ -317,6 +323,10 @@ function ImportedOtherTransactionDetail({
               onCategoryChange={setCategory}
               description={expenseDescription}
               onDescriptionChange={setExpenseDescription}
+              vatRates={vatRates}
+              vatRateId={vatRateId}
+              onVatRateChange={setVatRateId}
+              amount={expense}
             />
           )}
           {row.expenseCategory ? (
@@ -473,6 +483,7 @@ function ImportedOtherTransactionDetail({
           category={confirmationCategory}
           expenseDescription={expenseDescription.trim()}
           amount={expense}
+          vatRate={selectedVatRate}
           onClose={() => setConfirmationCategory(null)}
           onApproved={() => {
             setConfirmationCategory(null);

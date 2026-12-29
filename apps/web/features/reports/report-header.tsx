@@ -2,12 +2,12 @@
 import { Download } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { buttonVariants, PageTabs } from "@/components/ui";
-import { useCompany } from "@/features/shell/shell-context";
+import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import type { ReportPeriod } from "@/lib/reports";
 import { cn } from "@/lib/utils";
 
-const pages = [
+const basePages = [
   ["", "company.overview"],
   ["/profit-and-loss", "reports.profitAndLoss"],
   ["/balance-sheet", "reports.balanceSheet"],
@@ -27,7 +27,20 @@ export function ReportHeader({
   asOf?: string;
 }) {
   const { path } = useCompany();
+  const { company } = useShell();
   const pathname = usePathname();
+  const showVatReturn =
+    company.businessProfile?.countryCode === "GB" || Boolean(company.vatSettings?.registered);
+  const pages = showVatReturn
+    ? ([
+        basePages[0],
+        basePages[1],
+        basePages[2],
+        ["/vat-return", "reports.vatReturn"] as const,
+        basePages[3],
+        basePages[4],
+      ] as const)
+    : basePages;
   const exportQuery = new URLSearchParams({ from: period.from, to: period.to });
   const exportHref = path(`/reports/export?${exportQuery}`);
   return (

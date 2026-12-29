@@ -4,6 +4,7 @@ import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 
 import type { Money } from "@ambial/core/money";
+import type { TaxRate } from "@ambial/core/tax";
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
 
@@ -13,6 +14,7 @@ import { Button, Dialog, Feedback, SummaryList } from "@/components/ui";
 import { formatDate } from "@/lib/format";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import type { ImportedStatementRow } from "@/lib/statement-import";
+import { computeExpenseVat } from "@/lib/vat";
 
 export function ImportedExpenseDialog({
   companyId,
@@ -21,6 +23,7 @@ export function ImportedExpenseDialog({
   amount,
   expenseDescription,
   category,
+  vatRate,
   onClose,
   onApproved,
 }: {
@@ -30,6 +33,7 @@ export function ImportedExpenseDialog({
   amount: Money;
   expenseDescription: string;
   category: ExpenseCategoryChoice;
+  vatRate?: TaxRate;
   onClose: () => void;
   onApproved: () => void;
 }) {
@@ -37,6 +41,7 @@ export function ImportedExpenseDialog({
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const vatBreakdown = vatRate ? computeExpenseVat(amount, vatRate) : null;
 
   async function approve() {
     if (pending || !confirmed) return;
@@ -49,6 +54,7 @@ export function ImportedExpenseDialog({
         category: category.id,
         categoryName: category.name,
         expenseDescription,
+        ...(vatRate ? { vatRateId: vatRate.id } : {}),
       });
       if ("error" in result) setError(result.error);
       else onApproved();
@@ -69,11 +75,18 @@ export function ImportedExpenseDialog({
     >
       <div className="grid gap-5 p-6">
         <p>
-          {rich("transactions.approveExpenseEffect", {
-            amount: <MoneyAmount value={amount} />,
-            category: category.name,
-            companyName,
-          })}
+          {vatRate
+            ? rich("transactions.approveExpenseVatEffect", {
+                amount: <MoneyAmount value={amount} />,
+                category: category.name,
+                companyName,
+                vatRate: vatRate.name,
+              })
+            : rich("transactions.approveExpenseEffect", {
+                amount: <MoneyAmount value={amount} />,
+                category: category.name,
+                companyName,
+              })}
         </p>
         <SummaryList
           items={[
@@ -86,6 +99,40 @@ export function ImportedExpenseDialog({
             { label: t("transactions.wallet"), value: `${row.account} · ${row.amount.currency}` },
             { label: t("transactions.expenseAmount"), value: <MoneyAmount value={amount} /> },
             { label: t("transactions.category"), value: category.name },
+            ...(vatRate && vatBreakdown
+              ? [
+                  { label: t("transactions.vatRate"), value: vatRate.name },
+                  {
+                    label: t("transactions.vatNetAmount"),
+                    value: (
+                      <MoneyAmount
+                        value={{
+                          currency: amount.currency,
+                          minorUnits: BigInt(vatBreakdown.netMinorUnits),
+                        }}
+                      />
+                    ),
+                  },
+                  {
+                    label:
+                      vatRate.treatment === "reverse-charge"
+                        ? t("transactions.vatReverseCharge")
+                        : t("transactions.vatAmount"),
+                    value: (
+                      <MoneyAmount
+                        value={{
+                          currency: amount.currency,
+                          minorUnits: BigInt(
+                            vatRate.treatment === "reverse-charge"
+                              ? vatBreakdown.reverseChargeVatMinorUnits
+                              : vatBreakdown.vatMinorUnits,
+                          ),
+                        }}
+                      />
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
         <label htmlFor={id} className="flex items-start gap-2 text-body">

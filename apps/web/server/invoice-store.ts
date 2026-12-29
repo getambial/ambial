@@ -3,6 +3,7 @@ import {
   validateAndNormalizePartyAddress,
   validateAndNormalizeSellerByCountry,
 } from "@/lib/country-packs";
+import { getCountryTaxSchedule } from "@/lib/vat";
 import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
 import { t } from "@/i18n/server";
 import "server-only";
@@ -82,7 +83,8 @@ async function invoiceSummaries(client: PoolClient, companyId: string): Promise<
   const result = await client.query<InvoiceSummary & { voided: InvoiceVoidInfo | null }>(
     `SELECT i.id, i.number, ${voidProjection} AS voided, jsonb_strip_nulls(jsonb_build_object(
        'customer', terms->'customer', 'description', terms->'description',
-       'amount', terms->'amount', 'currency', terms->'currency',
+       'amount', terms->'amount', 'netAmount', terms->'netAmount', 'taxAmount', terms->'taxAmount',
+       'currency', terms->'currency',
        'issueDate', terms->'issueDate', 'dueDate', terms->'dueDate',
        'issuedAt', terms->'issuedAt', 'payment', coalesce(${paymentProjection}, terms->'payment')
      )) AS invoice FROM invoice i ${paymentJoin} ${voidJoin} WHERE i.company_id = $1 ORDER BY i.created_at DESC, i.id`,
@@ -99,6 +101,38 @@ function validated<T>(validate: () => T): T {
       "validation",
       invoiceValidationMessage(error, t("server.invoiceDetailsInvalid")),
     );
+  }
+}
+
+async function assertCompanyInvoiceTaxRates(
+  client: Pick<PoolClient, "query">,
+  companyId: string,
+  draft: InvoiceTerms,
+) {
+  const taxedLines = (draft.sections ?? [])
+    .flatMap((section) => section.lines)
+    .filter((line) => line.tax !== undefined);
+  if (!taxedLines.length) return;
+  const companyResult = await client.query<{ country_code: string | null }>(
+    "SELECT country_code FROM company WHERE id = $1",
+    [companyId],
+  );
+  const schedule = getCountryTaxSchedule(companyResult.rows[0]?.country_code ?? null);
+  if (!schedule) {
+    throw new InvoiceStoreError("validation", t("server.vatCountryRequired"));
+  }
+  for (const line of taxedLines) {
+    const rate = line.tax ? schedule.get(line.tax.rateId) : undefined;
+    if (
+      !rate ||
+      !line.tax ||
+      rate.code !== line.tax.code ||
+      rate.name !== line.tax.name ||
+      rate.percentage !== line.tax.percentage ||
+      rate.treatment !== line.tax.treatment
+    ) {
+      throw new InvoiceStoreError("validation", t("server.vatRateInvalid"));
+    }
   }
 }
 
@@ -147,7 +181,8 @@ export function invoiceStore(database: Pool) {
     ): Promise<SerializedMoney[]> {
       return scoped(userId, companyId, async (client) => {
         const { rows } = await client.query<{ currency: Currency; amount: string }>(
-          `SELECT coalesce(i.terms->>'currency', 'GBP') AS currency, sum((i.terms->>'amount')::numeric)::text AS amount
+          `SELECT coalesce(i.terms->>'currency', 'GBP') AS currency,
+             sum(coalesce(i.terms->>'netAmount', i.terms->>'amount')::numeric)::text AS amount
            FROM invoice i
            WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
              AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
@@ -217,6 +252,7 @@ export function invoiceStore(database: Pool) {
           validateSellerLogo(terms.seller);
           return validateInvoiceTerms(terms);
         });
+        await assertCompanyInvoiceTaxRates(client, companyId, draft);
         if (!/^[a-f0-9-]{36}$/.test(draftId))
           throw new InvoiceStoreError("validation", t("server.invoiceDraftIdentityInvalid"));
         const result = await client.query<InvoiceRow>(
@@ -247,6 +283,7 @@ export function invoiceStore(database: Pool) {
           validateSellerLogo(terms.seller);
           return validateInvoiceTerms(terms);
         });
+        await assertCompanyInvoiceTaxRates(client, companyId, draft);
         const result = await client.query<InvoiceRow>(
           "UPDATE invoice SET terms = $1, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *",
           [JSON.stringify(draft), id],
