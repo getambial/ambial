@@ -35,6 +35,19 @@ export async function queryProfitAndLossSnapshot(
      ORDER BY 3 DESC, i.id`,
     parameters(companyId, period),
   );
+  const creditNotes = await client.query<{
+    invoice_id: string;
+    number: string;
+    date: string;
+    currency: Currency;
+    net_minor_units: string;
+  }>(
+    `SELECT cn.invoice_id, cn.number, cn.issue_date::text AS date, cn.currency, cn.net_minor_units::text
+     FROM invoice_credit_note cn
+     WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
+     ORDER BY cn.issue_date DESC, cn.id`,
+    parameters(companyId, period),
+  );
   const directIncome = await client.query<{
     transaction_id: string;
     description: string;
@@ -66,12 +79,20 @@ export async function queryProfitAndLossSnapshot(
     "SELECT DISTINCT currency FROM statement_transaction WHERE company_id = $1 AND completed_date BETWEEN $2::date AND $3::date ORDER BY currency",
     parameters(companyId, period),
   );
-  const issuedInvoices = invoices.rows.map((row) => ({
-    id: row.id,
-    number: row.number,
-    date: row.date,
-    amount: serializeMoney(parseMoney(row.amount, row.currency)),
-  }));
+  const issuedInvoices = [
+    ...invoices.rows.map((row) => ({
+      id: row.id,
+      number: row.number,
+      date: row.date,
+      amount: serializeMoney(parseMoney(row.amount, row.currency)),
+    })),
+    ...creditNotes.rows.map((row) => ({
+      id: row.invoice_id,
+      number: row.number,
+      date: row.date,
+      amount: { currency: row.currency, minorUnits: (-BigInt(row.net_minor_units)).toString() },
+    })),
+  ].sort((a, b) => b.date.localeCompare(a.date) || a.number.localeCompare(b.number));
   const otherIncome = directIncome.rows.map((row) => ({
     id: row.transaction_id,
     description: row.description,

@@ -87,7 +87,9 @@ function sourceHref(
   kind: VatReturnAuditEntry["sourceKind"] | VatReturnUnratedItem["sourceKind"],
   id: string,
 ) {
-  if (kind === "invoice") return path(`/invoices?invoice=${encodeURIComponent(id)}`);
+  if (kind === "invoice" || kind === "credit-note") {
+    return path(`/invoices?invoice=${encodeURIComponent(id)}`);
+  }
   if (kind === "personal-expense") {
     return path(`/transactions?personalExpense=${encodeURIComponent(id)}`);
   }
@@ -306,10 +308,20 @@ export function VatReturn({ report }: { report: UkVatReturnView }) {
                       ) : null}
                     </TableCell>
                     <TableCell>
-                      <Badge tone={entry.direction === "sale" ? "success" : "neutral"}>
-                        {entry.direction === "sale"
-                          ? t("reports.vatReturnSale")
-                          : t("reports.vatReturnPurchase")}
+                      <Badge
+                        tone={
+                          entry.sourceKind === "credit-note"
+                            ? "accent"
+                            : entry.direction === "sale"
+                              ? "success"
+                              : "neutral"
+                        }
+                      >
+                        {entry.sourceKind === "credit-note"
+                          ? t("reports.vatReturnCreditNote")
+                          : entry.direction === "sale"
+                            ? t("reports.vatReturnSale")
+                            : t("reports.vatReturnPurchase")}
                       </Badge>
                     </TableCell>
                     <TableCell>

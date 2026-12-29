@@ -160,4 +160,12 @@ export default {
   invoiceVoidPaidConflict: "Cannot void a paid invoice. Reverse its matched bank payment first.",
   invoiceAlreadyVoided: "This invoice is already voided.",
   invoiceVoidedCannotMatch: "This invoice has been voided and cannot be matched to a payment.",
+  invoiceCreditedCannotMatch:
+    "This invoice has a credit note issued against it and cannot be matched to a payment.",
+  invoiceCreditedCannotVoid: "This invoice already has a credit note and cannot be voided.",
+  creditNoteReasonRequired: "Enter a reason between 1 and 500 characters for this credit note.",
+  creditNoteDateInvalid: "Choose a valid credit note date on or after the original invoice date.",
+  creditNoteOnlyIssued: "Credit notes can only be issued against issued invoices.",
+  creditNoteAlreadyIssued: "A credit note has already been issued for this invoice.",
+  creditNoteVoidedConflict: "Cannot issue a credit note for a voided invoice.",
 } as const;

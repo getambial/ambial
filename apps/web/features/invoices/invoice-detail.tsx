@@ -18,7 +18,7 @@ import {
 } from "@ambial/core/invoices";
 import { type Currency, parseMoney } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
-import { Ban, Copy, ExternalLink, Pencil, Send } from "lucide-react";
+import { Ban, Copy, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
 import { type MouseEvent, useId, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
@@ -69,11 +69,23 @@ export function InvoiceDetail({
   const defaultVatRate = vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0];
   const invoice: Invoice = record?.invoice ?? emptyInvoice(seller, defaultVatRate);
   const voided = record?.voided ?? null;
-  const status = voided ? "void" : invoice.payment ? "paid" : invoice.issuedAt ? "issued" : "draft";
+  const creditNote = record?.creditNote ?? null;
+  const status = voided
+    ? "void"
+    : creditNote
+      ? "credited"
+      : invoice.payment
+        ? "paid"
+        : invoice.issuedAt
+          ? "issued"
+          : "draft";
   const shareToken = status === "draft" || status === "void" ? null : record?.shareToken;
   const invoiceNumber =
     record?.number ?? (record ? t("invoices.draftInvoice") : t("invoices.newInvoice"));
   const voidReasonId = useId();
+  const creditNoteId = useId();
+  const today = new Date().toISOString().slice(0, 10);
+  const defaultCreditDate = today.localeCompare(invoice.issueDate) >= 0 ? today : invoice.issueDate;
   const [draftId] = useState(() => record?.id ?? crypto.randomUUID());
   const [terms, setTerms] = useState<InvoiceTerms>(invoice);
   const [openBuyerAddress, setOpenBuyerAddress] = useState(false);
@@ -87,6 +99,12 @@ export function InvoiceDetail({
   const [voidReason, setVoidReason] = useState("");
   const [voidError, setVoidError] = useState("");
   const [voidPending, setVoidPending] = useState(false);
+  const [crediting, setCrediting] = useState(false);
+  const [creditDate, setCreditDate] = useState(defaultCreditDate);
+  const [creditReason, setCreditReason] = useState("");
+  const [creditConfirmed, setCreditConfirmed] = useState(false);
+  const [creditError, setCreditError] = useState("");
+  const [creditPending, setCreditPending] = useState(false);
   const currency = invoiceCurrency(invoice);
   const draftCurrency = invoiceCurrency(terms);
   const amount = parseMoney(invoice.amount, currency);
@@ -216,6 +234,48 @@ export function InvoiceDetail({
               name: voided.voidedByName,
             })}
           </p>
+        </Feedback>
+      ) : null}
+      {creditNote ? (
+        <Feedback
+          title={t("invoices.creditNoteBannerTitle", { number: creditNote.number })}
+          tone="info"
+          className="mb-6"
+        >
+          <p>{creditNote.reason}</p>
+          <p className="mt-1 text-caption">
+            {t("invoices.creditNoteBannerMeta", {
+              date: formatDate(creditNote.issueDate),
+              name: creditNote.issuedByName,
+            })}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <ButtonLink
+              href={`/cn/${creditNote.shareToken}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              size="sm"
+              leadingIcon={<ExternalLink />}
+            >
+              {t("invoices.openCreditNote")}
+            </ButtonLink>
+            <Button
+              size="sm"
+              leadingIcon={<Copy />}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(
+                    new URL(`/cn/${creditNote.shareToken}`, location.origin).href,
+                  );
+                  setMessage(t("invoices.creditNoteLinkCopied"));
+                } catch {
+                  setError(t("invoices.copyLinkFailed"));
+                }
+              }}
+            >
+              {t("invoices.copyCreditNoteLink")}
+            </Button>
+          </div>
         </Feedback>
       ) : null}
 
@@ -423,21 +483,43 @@ export function InvoiceDetail({
                     {t("invoices.copyLink")}
                   </Button>
                   <p className="text-caption text-muted-foreground">{t("invoices.sharingHelp")} </p>
-                  {status === "issued" && record && actions.voidInvoice ? (
-                    <div className="border-t border-border pt-3">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        leadingIcon={<Ban />}
-                        className="w-full justify-start text-destructive hover:text-destructive"
-                        onClick={() => {
-                          setVoidReason("");
-                          setVoidError("");
-                          setVoiding(true);
-                        }}
-                      >
-                        {t("invoices.voidInvoice")}
-                      </Button>
+                  {!creditNote &&
+                  (status === "issued" || status === "paid") &&
+                  record &&
+                  (actions.issueCreditNote || (status === "issued" && actions.voidInvoice)) ? (
+                    <div className="grid gap-1 border-t border-border pt-3">
+                      {actions.issueCreditNote ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          leadingIcon={<FileMinus />}
+                          className="w-full justify-start"
+                          onClick={() => {
+                            setCreditDate(defaultCreditDate);
+                            setCreditReason("");
+                            setCreditConfirmed(false);
+                            setCreditError("");
+                            setCrediting(true);
+                          }}
+                        >
+                          {t("invoices.issueCreditNote")}
+                        </Button>
+                      ) : null}
+                      {status === "issued" && actions.voidInvoice ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          leadingIcon={<Ban />}
+                          className="w-full justify-start text-destructive hover:text-destructive"
+                          onClick={() => {
+                            setVoidReason("");
+                            setVoidError("");
+                            setVoiding(true);
+                          }}
+                        >
+                          {t("invoices.voidInvoice")}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                 </CardBody>
@@ -471,6 +553,105 @@ export function InvoiceDetail({
             onSaved(issued);
           }}
         />
+      ) : null}
+      {crediting && record && actions.issueCreditNote ? (
+        <Dialog
+          eyebrow={companyName}
+          title={t("invoices.issueCreditNoteTitle", { number: record.number ?? "" })}
+          onClose={() => {
+            if (!creditPending) setCrediting(false);
+          }}
+        >
+          <div className="grid gap-5 p-6">
+            <p className="text-body text-muted-foreground">{t("invoices.issueCreditNoteHelp")}</p>
+            <TextField
+              id={`${creditNoteId}-date`}
+              type="date"
+              label={t("invoices.creditNoteDate")}
+              min={invoice.issueDate}
+              required
+              disabled={creditPending}
+              value={creditDate}
+              onChange={(event) => {
+                setCreditDate(event.currentTarget.value);
+                setCreditError("");
+              }}
+            />
+            <div className="grid gap-1.5">
+              <label htmlFor={`${creditNoteId}-reason`} className="text-body font-medium">
+                {t("invoices.creditNoteReason")}
+              </label>
+              <Textarea
+                id={`${creditNoteId}-reason`}
+                required
+                maxLength={MAX_REVERSAL_REASON_LENGTH}
+                placeholder={t("invoices.creditNoteReasonPlaceholder")}
+                value={creditReason}
+                disabled={creditPending}
+                onChange={(event) => {
+                  setCreditReason(event.currentTarget.value);
+                  setCreditError("");
+                }}
+              />
+            </div>
+            <label htmlFor={`${creditNoteId}-confirm`} className="flex items-start gap-2 text-body">
+              <input
+                id={`${creditNoteId}-confirm`}
+                type="checkbox"
+                className="mt-1 accent-foreground"
+                checked={creditConfirmed}
+                disabled={creditPending}
+                onChange={(event) => setCreditConfirmed(event.currentTarget.checked)}
+              />
+              {t("invoices.creditNoteConsent", {
+                number: record.number ?? "",
+                companyName,
+              })}
+            </label>
+            {creditError ? (
+              <Feedback tone="danger" title={t("invoices.creditNoteFailed")}>
+                <p>{creditError}</p>
+              </Feedback>
+            ) : null}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={() => setCrediting(false)} disabled={creditPending}>
+                {t("invoices.cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                leadingIcon={<FileMinus />}
+                loading={creditPending}
+                disabled={!creditConfirmed || !creditReason.trim() || !creditDate}
+                onClick={async () => {
+                  const trimmed = creditReason.trim();
+                  if (!trimmed || !creditDate || !creditConfirmed || creditPending) return;
+                  if (!actions.issueCreditNote) return;
+                  setCreditPending(true);
+                  setCreditError("");
+                  try {
+                    const result = await actions.issueCreditNote(record.id, record.version, {
+                      issueDate: creditDate,
+                      reason: trimmed,
+                    });
+                    if ("error" in result) {
+                      setCreditError(result.error);
+                    } else {
+                      setCrediting(false);
+                      setMessage(t("invoices.creditNoteIssued"));
+                      onSaved(result.data);
+                    }
+                  } catch {
+                    setCreditError(t("invoices.creditNoteFailed"));
+                  } finally {
+                    setCreditPending(false);
+                  }
+                }}
+              >
+                {t("invoices.confirmCreditNote")}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
       ) : null}
       {voiding && record && actions.voidInvoice ? (
         <Dialog

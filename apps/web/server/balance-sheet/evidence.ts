@@ -71,6 +71,7 @@ export function bankEvent(
   row: BankRow,
   invoiceAmounts: Map<string, SerializedMoney>,
   issues: Set<BalanceSheetIssue>,
+  invoiceCustomers?: Map<string, string>,
 ): BalanceEvent | null {
   const evidence = row.evidence;
   const movement = BigInt(evidence.amount.minorUnits);
@@ -165,10 +166,15 @@ export function bankEvent(
     BigInt(row.expense.vat_minor_units) > 0n
       ? { currency: amount.currency, minorUnits: row.expense.vat_minor_units }
       : undefined;
+  const customerId =
+    kind === "invoice-payment" && row.payment
+      ? invoiceCustomers?.get(row.payment.invoice_id)
+      : undefined;
   return {
     kind,
     amount,
     ...(taxAmount ? { taxAmount } : {}),
+    ...(customerId ? { customerId } : {}),
     payerId,
     walletId: walletId(row),
     source: {

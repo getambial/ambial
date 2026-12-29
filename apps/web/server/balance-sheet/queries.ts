@@ -31,6 +31,16 @@ export type InvoiceRow = {
   terms: Invoice;
   transaction_id: string | null;
 };
+export type CreditNoteRow = {
+  id: string;
+  invoice_id: string;
+  customer: string;
+  number: string;
+  issue_date: string;
+  currency: Currency;
+  gross_minor_units: string;
+  tax_minor_units: string;
+};
 type PersonalRow = {
   id: string;
   paid_by: string;
@@ -80,6 +90,15 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
      ORDER BY i.terms->>'issueDate', i.id`,
     [companyId, asOf],
   );
+  const creditNotes = await client.query<CreditNoteRow>(
+    `SELECT cn.id, cn.invoice_id, i.terms->>'customer' AS customer, cn.number, cn.issue_date::text,
+       cn.currency, cn.gross_minor_units::text, cn.tax_minor_units::text
+     FROM invoice_credit_note cn
+     JOIN invoice i ON i.company_id = cn.company_id AND i.id = cn.invoice_id
+     WHERE cn.company_id = $1 AND cn.issue_date <= $2::date
+     ORDER BY cn.issue_date, cn.id`,
+    [companyId, asOf],
+  );
   const personal = await client.query<PersonalRow>(
     `SELECT p.id, p.paid_by, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.vat_minor_units::text
      FROM personal_expense p WHERE p.company_id = $1 AND p.expense_date <= $2::date
@@ -97,6 +116,7 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
   return {
     bank: bank.rows,
     invoices: invoices.rows,
+    creditNotes: creditNotes.rows,
     personal: personal.rows,
     openingBalances: openingBalances.rows,
   };

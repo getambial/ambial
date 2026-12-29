@@ -10,6 +10,9 @@ import "server-only";
 
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  invoiceCurrency,
+  invoiceNetAmount,
+  invoiceTaxAmount,
   issueInvoice,
   sameInvoiceTerms,
   validateBillingCustomer,
@@ -23,18 +26,22 @@ import {
 import {
   type Currency,
   type SerializedMoney,
+  createMoney,
   parseMoney,
   serializeMoney,
 } from "@ambial/core/money";
+import { isValidDateRange } from "../lib/date-range";
 import type { ReportPeriod } from "../lib/reports";
 import type { Pool, PoolClient } from "pg";
 import { companyTransaction } from "./company-transaction";
 import type {
+  InvoiceCreditNoteInfo,
   InvoiceEditorDefaults,
   InvoiceRecord,
   InvoiceSummary,
   InvoiceVoidInfo,
   IssuedInvoice,
+  PublicCreditNote,
 } from "../lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "../lib/treatments";
 
@@ -54,7 +61,11 @@ type InvoiceRow = {
   updated_at: Date;
 };
 
-function record(row: InvoiceRow, voided?: InvoiceVoidInfo | null): InvoiceRecord {
+function record(
+  row: InvoiceRow,
+  voided?: InvoiceVoidInfo | null,
+  creditNote?: InvoiceCreditNoteInfo | null,
+): InvoiceRecord {
   return {
     id: row.id,
     companyId: row.company_id,
@@ -63,6 +74,7 @@ function record(row: InvoiceRow, voided?: InvoiceVoidInfo | null): InvoiceRecord
     invoice: row.terms,
     shareToken: row.share_token,
     ...(voided ? { voided } : {}),
+    ...(creditNote ? { creditNote } : {}),
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -78,19 +90,33 @@ const voidProjection = `CASE WHEN v.invoice_id IS NOT NULL THEN
   END`;
 const voidJoin =
   'LEFT JOIN invoice_void v ON v.company_id = i.company_id AND v.invoice_id = i.id LEFT JOIN "user" vu ON vu.id = v.voided_by';
+const creditNoteProjection = `CASE WHEN cn.id IS NOT NULL THEN
+  jsonb_build_object('id', cn.id, 'number', cn.number, 'issueDate', cn.issue_date::text, 'reason', cn.reason, 'shareToken', cn.share_token, 'issuedAt', to_char(cn.issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'issuedByName', coalesce(cnu.name, ''))
+  END`;
+const creditNoteJoin =
+  'LEFT JOIN invoice_credit_note cn ON cn.company_id = i.company_id AND cn.invoice_id = i.id LEFT JOIN "user" cnu ON cnu.id = cn.issued_by';
 
 async function invoiceSummaries(client: PoolClient, companyId: string): Promise<InvoiceSummary[]> {
-  const result = await client.query<InvoiceSummary & { voided: InvoiceVoidInfo | null }>(
-    `SELECT i.id, i.number, ${voidProjection} AS voided, jsonb_strip_nulls(jsonb_build_object(
-       'customer', terms->'customer', 'description', terms->'description',
-       'amount', terms->'amount', 'netAmount', terms->'netAmount', 'taxAmount', terms->'taxAmount',
-       'currency', terms->'currency',
-       'issueDate', terms->'issueDate', 'dueDate', terms->'dueDate',
-       'issuedAt', terms->'issuedAt', 'payment', coalesce(${paymentProjection}, terms->'payment')
-     )) AS invoice FROM invoice i ${paymentJoin} ${voidJoin} WHERE i.company_id = $1 ORDER BY i.created_at DESC, i.id`,
+  const result = await client.query<
+    InvoiceSummary & {
+      voided: InvoiceVoidInfo | null;
+      creditNote: InvoiceCreditNoteInfo | null;
+    }
+  >(
+    `SELECT i.id, i.number, ${voidProjection} AS voided, ${creditNoteProjection} AS "creditNote", jsonb_strip_nulls(jsonb_build_object(
+       'customer', i.terms->'customer', 'description', i.terms->'description',
+       'amount', i.terms->'amount', 'netAmount', i.terms->'netAmount', 'taxAmount', i.terms->'taxAmount',
+       'currency', i.terms->'currency',
+       'issueDate', i.terms->'issueDate', 'dueDate', i.terms->'dueDate',
+       'issuedAt', i.terms->'issuedAt', 'payment', coalesce(${paymentProjection}, i.terms->'payment')
+     )) AS invoice FROM invoice i ${paymentJoin} ${voidJoin} ${creditNoteJoin} WHERE i.company_id = $1 ORDER BY i.created_at DESC, i.id`,
     [companyId],
   );
-  return result.rows.map(({ voided, ...rest }) => (voided ? { ...rest, voided } : rest));
+  return result.rows.map(({ voided, creditNote, ...rest }) => ({
+    ...rest,
+    ...(voided ? { voided } : {}),
+    ...(creditNote ? { creditNote } : {}),
+  }));
 }
 
 function validated<T>(validate: () => T): T {
@@ -180,16 +206,25 @@ export function invoiceStore(database: Pool) {
       period: ReportPeriod,
     ): Promise<SerializedMoney[]> {
       return scoped(userId, companyId, async (client) => {
-        const { rows } = await client.query<{ currency: Currency; amount: string }>(
-          `SELECT coalesce(i.terms->>'currency', 'GBP') AS currency,
-             sum(coalesce(i.terms->>'netAmount', i.terms->>'amount')::numeric)::text AS amount
-           FROM invoice i
-           WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
-             AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
-           GROUP BY 1 ORDER BY 1`,
+        const { rows } = await client.query<{ currency: Currency; minor_units: string }>(
+          `WITH sales AS (
+             SELECT coalesce(i.terms->>'currency', 'GBP') AS currency,
+               round(coalesce(i.terms->>'netAmount', i.terms->>'amount')::numeric * 100)::bigint AS minor_units
+             FROM invoice i
+             WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
+               AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
+             UNION ALL
+             SELECT cn.currency, -cn.net_minor_units AS minor_units
+             FROM invoice_credit_note cn
+             WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
+           )
+           SELECT currency, sum(minor_units)::text AS minor_units
+           FROM sales GROUP BY 1 ORDER BY 1`,
           [companyId, period.from, period.to],
         );
-        return rows.map(({ currency, amount }) => serializeMoney(parseMoney(amount, currency)));
+        return rows.map(({ currency, minor_units }) =>
+          serializeMoney(createMoney(BigInt(minor_units), currency)),
+        );
       });
     },
     async loadSeller(userId: string, companyId: string): Promise<BillingParty | null> {
@@ -227,16 +262,20 @@ export function invoiceStore(database: Pool) {
     ): Promise<InvoiceRecord | null> {
       return scoped(userId, companyId, async (client) => {
         const result = await client.query<
-          InvoiceRow & { payment: Invoice["payment"] | null; voided: InvoiceVoidInfo | null }
+          InvoiceRow & {
+            payment: Invoice["payment"] | null;
+            voided: InvoiceVoidInfo | null;
+            creditNote: InvoiceCreditNoteInfo | null;
+          }
         >(
-          `SELECT i.*, ${paymentProjection} AS payment, ${voidProjection} AS voided
-           FROM invoice i ${paymentJoin} ${voidJoin}
+          `SELECT i.*, ${paymentProjection} AS payment, ${voidProjection} AS voided, ${creditNoteProjection} AS "creditNote"
+           FROM invoice i ${paymentJoin} ${voidJoin} ${creditNoteJoin}
            WHERE i.company_id = $1 AND i.id = $2`,
           [companyId, id],
         );
         const row = result.rows[0];
         if (!row) return null;
-        const invoice = record(row, row.voided);
+        const invoice = record(row, row.voided, row.creditNote);
         if (row.payment) invoice.invoice = { ...invoice.invoice, payment: row.payment };
         return invoice;
       });
@@ -354,6 +393,13 @@ export function invoiceStore(database: Pool) {
         if (alreadyVoid.rowCount) {
           throw new InvoiceStoreError("conflict", t("server.invoiceAlreadyVoided"));
         }
+        const alreadyCredited = await client.query(
+          "SELECT 1 FROM invoice_credit_note WHERE company_id = $1 AND invoice_id = $2",
+          [companyId, id],
+        );
+        if (alreadyCredited.rowCount) {
+          throw new InvoiceStoreError("conflict", t("server.invoiceCreditedCannotVoid"));
+        }
         const paid = await client.query(
           "SELECT 1 FROM active_invoice_payment_match WHERE company_id = $1 AND invoice_id = $2",
           [companyId, id],
@@ -377,6 +423,110 @@ export function invoiceStore(database: Pool) {
           voidedAt: voidedAt.toISOString(),
           voidedByName: userResult.rows[0]?.name ?? "",
         });
+      });
+    },
+    async issueCreditNote(
+      userId: string,
+      companyId: string,
+      invoiceId: string,
+      version: number,
+      input: { issueDate: string; reason: string },
+    ): Promise<InvoiceRecord> {
+      const trimmedReason = typeof input?.reason === "string" ? input.reason.trim() : "";
+      if (!trimmedReason || trimmedReason.length > MAX_REVERSAL_REASON_LENGTH) {
+        throw new InvoiceStoreError("validation", t("server.creditNoteReasonRequired"));
+      }
+      const issueDate = typeof input?.issueDate === "string" ? input.issueDate.trim() : "";
+      if (!isValidDateRange({ from: issueDate, to: issueDate }, "9999-12-31")) {
+        throw new InvoiceStoreError("validation", t("server.creditNoteDateInvalid"));
+      }
+      return scoped(userId, companyId, async (client) => {
+        const row = await locked(client, companyId, invoiceId);
+        if (!row.number || !row.terms.issuedAt) {
+          throw new InvoiceStoreError("validation", t("server.creditNoteOnlyIssued"));
+        }
+        if (row.version !== version) {
+          throw new InvoiceStoreError("conflict", t("server.invoiceIssueChanged"));
+        }
+        if (issueDate < row.terms.issueDate) {
+          throw new InvoiceStoreError("validation", t("server.creditNoteDateInvalid"));
+        }
+        const alreadyVoid = await client.query(
+          "SELECT 1 FROM invoice_void WHERE company_id = $1 AND invoice_id = $2",
+          [companyId, invoiceId],
+        );
+        if (alreadyVoid.rowCount) {
+          throw new InvoiceStoreError("conflict", t("server.creditNoteVoidedConflict"));
+        }
+        const alreadyCredited = await client.query(
+          "SELECT 1 FROM invoice_credit_note WHERE company_id = $1 AND invoice_id = $2",
+          [companyId, invoiceId],
+        );
+        if (alreadyCredited.rowCount) {
+          throw new InvoiceStoreError("conflict", t("server.creditNoteAlreadyIssued"));
+        }
+
+        const currency = invoiceCurrency(row.terms);
+        const gross = parseMoney(row.terms.amount, currency);
+        const net = invoiceNetAmount(row.terms);
+        const tax = invoiceTaxAmount(row.terms);
+
+        const sequence = await client.query<{ last_number: number }>(
+          `INSERT INTO credit_note_sequence (company_id, last_number) VALUES ($1, 1)
+           ON CONFLICT (company_id) DO UPDATE SET last_number = credit_note_sequence.last_number + 1
+           RETURNING last_number`,
+          [companyId],
+        );
+        const next = sequence.rows[0];
+        if (!next) throw new Error("Credit note number allocation failed.");
+        const number = `CN-${String(next.last_number).padStart(3, "0")}`;
+        const id = randomUUID();
+        const shareToken = randomBytes(32).toString("hex");
+
+        const inserted = await client.query<{ issued_at: Date }>(
+          `INSERT INTO invoice_credit_note (
+             id, company_id, invoice_id, number, share_token, issue_date, reason,
+             currency, gross_minor_units, net_minor_units, tax_minor_units, terms, issued_by
+           ) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10,$11,$12,$13)
+           RETURNING issued_at`,
+          [
+            id,
+            companyId,
+            invoiceId,
+            number,
+            shareToken,
+            issueDate,
+            trimmedReason,
+            currency,
+            gross.minorUnits.toString(),
+            net.minorUnits.toString(),
+            tax.minorUnits.toString(),
+            JSON.stringify(row.terms),
+            userId,
+          ],
+        );
+        const paymentRow = await client.query<{ payment: Invoice["payment"] | null }>(
+          `SELECT ${paymentProjection} AS payment FROM invoice i ${paymentJoin}
+           WHERE i.company_id = $1 AND i.id = $2`,
+          [companyId, invoiceId],
+        );
+        const userResult = await client.query<{ name: string }>(
+          'SELECT name FROM "user" WHERE id = $1',
+          [userId],
+        );
+        const issuedAt = inserted.rows[0]?.issued_at ?? new Date();
+        const rec = record(row, null, {
+          id,
+          number,
+          issueDate,
+          reason: trimmedReason,
+          shareToken,
+          issuedAt: issuedAt.toISOString(),
+          issuedByName: userResult.rows[0]?.name ?? "",
+        });
+        const payment = paymentRow.rows[0]?.payment;
+        if (payment) rec.invoice = { ...rec.invoice, payment };
+        return rec;
       });
     },
     async saveCustomer(
@@ -416,6 +566,36 @@ export function invoiceStore(database: Pool) {
       return row?.number
         ? { number: row.number, invoice: row.terms, companyName: row.company_name }
         : null;
+    },
+    async getPublicCreditNote(token: string): Promise<PublicCreditNote | null> {
+      if (!/^[a-f0-9]{64}$/.test(token)) return null;
+      const result = await database.query<{
+        number: string;
+        issue_date: string;
+        reason: string;
+        terms: Invoice;
+        original_invoice_number: string;
+        company_name: string;
+      }>(
+        `SELECT cn.number, cn.issue_date::text, cn.reason, cn.terms,
+                i.number AS original_invoice_number, c.name AS company_name
+         FROM invoice_credit_note cn
+         JOIN invoice i ON i.company_id = cn.company_id AND i.id = cn.invoice_id
+         JOIN company c ON c.id = cn.company_id
+         WHERE cn.share_token = $1 AND i.number IS NOT NULL`,
+        [token],
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        number: row.number,
+        originalInvoiceNumber: row.original_invoice_number,
+        originalIssueDate: row.terms.issueDate,
+        issueDate: row.issue_date,
+        reason: row.reason,
+        invoice: row.terms,
+        companyName: row.company_name,
+      };
     },
   };
 }

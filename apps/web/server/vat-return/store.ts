@@ -6,6 +6,7 @@ import {
   type Currency,
   type Money,
   createMoney,
+  negateMoney,
   parseMoney,
   serializeMoney,
 } from "@ambial/core/money";
@@ -29,6 +30,14 @@ import { parameters, pendingReviewCount } from "../reporting/queries";
 type InvoiceVatRow = {
   id: string;
   number: string;
+  terms: Invoice;
+};
+
+type CreditNoteVatRow = {
+  id: string;
+  invoice_id: string;
+  number: string;
+  issue_date: string;
   terms: Invoice;
 };
 
@@ -58,6 +67,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
         vatRegistered: boolean;
         vatEffectiveFrom: string | null;
         invoices: InvoiceVatRow[];
+        creditNotes: CreditNoteVatRow[];
         expenses: ExpenseVatRow[];
         pendingCount: number;
       };
@@ -87,6 +97,14 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
              AND i.terms->>'issueDate' BETWEEN $2 AND $3
              AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
            ORDER BY i.terms->>'issueDate', i.id`,
+          parameters(companyId, period),
+        );
+
+        const creditNotes = await client.query<CreditNoteVatRow>(
+          `SELECT cn.id, cn.invoice_id, cn.number, cn.issue_date::text, cn.terms
+           FROM invoice_credit_note cn
+           WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
+           ORDER BY cn.issue_date, cn.id`,
           parameters(companyId, period),
         );
 
@@ -120,6 +138,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
           vatRegistered: company.vat_registered,
           vatEffectiveFrom: company.vat_effective_from,
           invoices: invoices.rows,
+          creditNotes: creditNotes.rows,
           expenses: expenses.rows,
           pendingCount,
         };
@@ -137,6 +156,12 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
           fxDates.push(row.terms.issueDate);
         }
       }
+      for (const row of snapshot.creditNotes) {
+        if (invoiceCurrency(row.terms) !== "GBP" && invoiceTaxSummary(row.terms)) {
+          fxDates.push(row.issue_date);
+        }
+      }
+
       for (const row of snapshot.expenses) {
         if (row.currency !== "GBP" && row.vat_rate_id) {
           fxDates.push(row.expense_date);
@@ -257,6 +282,83 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
             id: row.id,
             label: row.number,
             date: row.terms.issueDate,
+            currency,
+          });
+        } else {
+          vatEntries.push(...pendingVat);
+          auditEntries.push(...pendingAudit);
+        }
+      }
+
+      for (const row of snapshot.creditNotes) {
+        const currency = invoiceCurrency(row.terms);
+        const summary = invoiceTaxSummary(row.terms);
+        if (!summary) {
+          unratedItems.push({
+            sourceKind: "credit-note",
+            id: row.invoice_id,
+            label: row.number,
+            date: row.issue_date,
+            amount: serializeMoney(negateMoney(parseMoney(row.terms.amount, currency))),
+          });
+          continue;
+        }
+        const buyerCountry = resolveAddressCountryCode(row.terms.buyer?.country);
+        const isOverseasCustomer = Boolean(row.terms.buyer?.country) && buyerCountry !== "GB";
+
+        let creditNoteMissingFx = false;
+        const pendingVat: UkVatReturnEntry[] = [];
+        const pendingAudit: VatReturnAuditEntry[] = [];
+
+        for (const group of summary.byRate) {
+          const ukRate = ukVatSchedule.get(group.rate.id);
+          if (!ukRate) continue;
+          const netGbp = convertToGbp(group.net, row.issue_date);
+          const vatGbp = convertToGbp(group.tax, row.issue_date);
+          const rcGbp = convertToGbp(group.reverseChargeTax, row.issue_date);
+          if (!netGbp || !vatGbp || !rcGbp) {
+            creditNoteMissingFx = true;
+            break;
+          }
+          const negatedNet = negateMoney(netGbp.gbp) as Money<"GBP">;
+          const negatedVat = negateMoney(vatGbp.gbp) as Money<"GBP">;
+          const negatedRc = negateMoney(rcGbp.gbp) as Money<"GBP">;
+          const b2bExportedService = ukRate.treatment === "outside-scope" && isOverseasCustomer;
+          const entryId = `cn:${row.id}:${ukRate.id}`;
+          pendingVat.push({
+            id: entryId,
+            date: row.issue_date,
+            direction: "sale",
+            rate: ukRate,
+            net: negatedNet,
+            tax: negatedVat,
+            ...(negatedRc.minorUnits !== 0n ? { reverseChargeTax: negatedRc } : {}),
+            ...(b2bExportedService ? { b2bExportedService: true } : {}),
+          });
+          pendingAudit.push({
+            id: entryId,
+            sourceKind: "credit-note",
+            sourceId: row.invoice_id,
+            label: row.number,
+            date: row.issue_date,
+            direction: "sale",
+            rateId: ukRate.id,
+            rateName: ukRate.name,
+            treatment: ukRate.treatment,
+            originalCurrency: currency,
+            netGbp: serializeMoney(negatedNet),
+            vatGbp: serializeMoney(negatedVat),
+            reverseChargeVatGbp: serializeMoney(negatedRc),
+            ...(b2bExportedService ? { b2bExportedService: true } : {}),
+            ...(netGbp.fxRateDate ? { fxRateDate: netGbp.fxRateDate } : {}),
+          });
+        }
+        if (creditNoteMissingFx) {
+          missingFxItems.push({
+            sourceKind: "credit-note",
+            id: row.invoice_id,
+            label: row.number,
+            date: row.issue_date,
             currency,
           });
         } else {

@@ -86,6 +86,7 @@ export function paymentStore(database: Pool) {
            LEFT JOIN active_invoice_payment_match m ON m.company_id = i.company_id AND m.invoice_id = i.id
            WHERE i.company_id = $1 AND i.number IS NOT NULL AND m.invoice_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
+             AND NOT EXISTS (SELECT 1 FROM invoice_credit_note cn WHERE cn.company_id = i.company_id AND cn.invoice_id = i.id)
              AND coalesce(i.terms->>'currency', 'GBP') = $2
              AND (i.terms->>'amount')::numeric = $3::numeric
              AND i.terms->>'issueDate' <= $4
@@ -151,6 +152,13 @@ export function paymentStore(database: Pool) {
         );
         if (voided.rowCount) {
           throw new PaymentMatchError("conflict", t("server.invoiceVoidedCannotMatch"));
+        }
+        const credited = await client.query(
+          "SELECT 1 FROM invoice_credit_note WHERE company_id = $1 AND invoice_id = $2",
+          [companyId, input.invoiceId],
+        );
+        if (credited.rowCount) {
+          throw new PaymentMatchError("conflict", t("server.invoiceCreditedCannotMatch"));
         }
         if (invoice.version !== input.invoiceVersion)
           throw new PaymentMatchError("conflict", t("server.invoicePaymentVersionChanged"));

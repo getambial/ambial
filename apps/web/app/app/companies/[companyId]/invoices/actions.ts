@@ -6,7 +6,14 @@ import type { BillingCustomer, InvoiceTerms } from "@ambial/core/invoices";
 import { revalidatePath } from "next/cache";
 import type { InvoiceActionResult } from "@/features/invoices/invoice-actions";
 import { InvoiceStoreError } from "@/server/invoice-store";
-import { createDraft, issue, saveCustomer, saveDraft, voidInvoice } from "@/server/invoices";
+import {
+  createDraft,
+  issue,
+  issueCreditNote,
+  saveCustomer,
+  saveDraft,
+  voidInvoice,
+} from "@/server/invoices";
 import { getUser } from "@/server/session";
 
 async function run<T>(operation: (userId: string) => Promise<T>): Promise<InvoiceActionResult<T>> {
@@ -66,6 +73,24 @@ export async function voidInvoiceAction(
     revalidatePath(`/app/companies/${companyId}/reports`);
     revalidatePath(`/app/companies/${companyId}/reports/profit-and-loss`);
     revalidatePath(`/app/companies/${companyId}/reports/balance-sheet`);
+    revalidatePath(`/app/companies/${companyId}/reports/vat-return`);
+    return record;
+  });
+}
+export async function issueCreditNoteAction(
+  companyId: string,
+  id: string,
+  version: number,
+  input: { issueDate: string; reason: string },
+) {
+  return run(async (userId) => {
+    const record = await issueCreditNote(userId, companyId, id, version, input);
+    revalidatePath(`/app/companies/${companyId}/invoices`);
+    revalidatePath(`/app/companies/${companyId}`);
+    revalidatePath(`/app/companies/${companyId}/reports`);
+    revalidatePath(`/app/companies/${companyId}/reports/profit-and-loss`);
+    revalidatePath(`/app/companies/${companyId}/reports/balance-sheet`);
+    revalidatePath(`/app/companies/${companyId}/reports/vat-return`);
     return record;
   });
 }

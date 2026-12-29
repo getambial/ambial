@@ -19,4 +19,9 @@ export type InvoiceActions = {
     version: number,
     reason: string,
   ) => Promise<InvoiceActionResult<InvoiceRecord>>;
+  issueCreditNote?: (
+    id: string,
+    version: number,
+    input: { issueDate: string; reason: string },
+  ) => Promise<InvoiceActionResult<InvoiceRecord>>;
 };

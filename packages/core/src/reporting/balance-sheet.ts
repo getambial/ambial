@@ -13,7 +13,9 @@ export type BalanceEvent = {
     | "bank-expense"
     | "personal-expense"
     | "invoice"
+    | "credit-note"
     | "invoice-payment"
+    | "customer-refund"
     | "expense-refund"
     | "other-income"
     | "dividend"
@@ -30,10 +32,12 @@ export type BalanceEvent = {
   amount: SerializedMoney;
   /**
    * Optional indirect tax component (e.g. VAT/GST) included in `amount` for `invoice`,
-   * `bank-expense`, `personal-expense`, and `expense-refund` events. When positive, the tax
-   * portion posts to `tax-payable` / `tax-receivable` and only the net portion affects `earnings`.
+   * `credit-note`, `bank-expense`, `personal-expense`, and `expense-refund` events. When positive,
+   * the tax portion posts to `tax-payable` / `tax-receivable` and only the net portion affects
+   * `earnings`.
    */
   taxAmount?: SerializedMoney;
+  customerId?: string;
   payerId?: string;
   walletId?: string;
   source: {
@@ -57,6 +61,7 @@ export type BalanceLine = {
     | "tax-receivable"
     | "director-payable"
     | "tax-payable"
+    | "customer-credits"
     | "owner-capital"
     | "owner-drawings"
     | "earnings"
@@ -67,6 +72,7 @@ export type BalanceLine = {
 
 const TAX_SPLIT_KINDS = new Set<BalanceEvent["kind"]>([
   "invoice",
+  "credit-note",
   "bank-expense",
   "personal-expense",
   "expense-refund",
@@ -79,7 +85,7 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
   createMoney(0n, currency);
   const wallets = new Map<string | undefined, Balance>();
   const directors = new Map<string | undefined, Balance>();
-  const receivables = emptyBalance();
+  const receivables = new Map<string | undefined, Balance>();
   const taxControl = emptyBalance();
   const ownerCapital = emptyBalance();
   const ownerDrawings = emptyBalance();
@@ -97,7 +103,7 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
     if (event.taxAmount !== undefined) {
       if (!TAX_SPLIT_KINDS.has(event.kind)) {
         throw new TypeError(
-          "Balance sheet tax amounts are only supported on invoice, expense and refund events",
+          "Balance sheet tax amounts are only supported on invoice, credit-note, expense and refund events",
         );
       }
       const tax = deserializeMoney(event.taxAmount);
@@ -136,13 +142,22 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
         if (taxMinor > 0n) addUnits(taxControl, -taxMinor);
         break;
       case "invoice":
-        add(receivables);
+        add(groupBalance(receivables, event.customerId));
         if (netMinor > 0n) addUnits(earnings, netMinor);
         if (taxMinor > 0n) addUnits(taxControl, taxMinor);
         break;
+      case "credit-note":
+        add(groupBalance(receivables, event.customerId), -1n);
+        if (netMinor > 0n) addUnits(earnings, -netMinor);
+        if (taxMinor > 0n) addUnits(taxControl, -taxMinor);
+        break;
       case "invoice-payment":
         add(groupBalance(wallets, event.walletId));
-        add(receivables, -1n);
+        add(groupBalance(receivables, event.customerId), -1n);
+        break;
+      case "customer-refund":
+        add(groupBalance(wallets, event.walletId), -1n);
+        add(groupBalance(receivables, event.customerId));
         break;
       case "expense-refund":
         add(groupBalance(wallets, event.walletId));
@@ -201,11 +216,16 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
 
   const cash = emptyBalance();
   const overdraft = emptyBalance();
+  const receivablesAsset = emptyBalance();
+  const customerCredits = emptyBalance();
   const directorReceivable = emptyBalance();
   const directorPayable = emptyBalance();
   const taxReceivable = emptyBalance();
   const taxPayable = emptyBalance();
   for (const wallet of wallets.values()) splitBalance(wallet, cash, overdraft);
+  for (const customer of receivables.values()) {
+    splitBalance(customer, receivablesAsset, customerCredits);
+  }
   for (const director of directors.values()) {
     splitBalance(director, directorPayable, directorReceivable);
   }
@@ -215,11 +235,12 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
 
   const balances: [BalanceLine["account"], Balance][] = [
     ["cash", cash],
-    ["receivables", receivables],
+    ["receivables", receivablesAsset],
     ["director-receivable", directorReceivable],
     ["tax-receivable", taxReceivable],
     ["director-payable", directorPayable],
     ["tax-payable", taxPayable],
+    ["customer-credits", customerCredits],
     ["owner-capital", ownerCapital],
     ["owner-drawings", ownerDrawings],
     ["earnings", earnings],
@@ -251,9 +272,9 @@ function groupBalance(groups: Map<string | undefined, Balance>, id: string | und
   return balance;
 }
 
-// Negative wallet balances (overdraft), negative director balances (owed by director), and negative
-// tax control balances (tax receivable) move to the opposite side of the balance sheet, so their
-// signed contributions flip to stay positive on that side.
+// Negative wallet balances (overdraft), negative receivables (customer credits owed), negative
+// director balances (owed by director), and negative tax control balances (tax receivable) move
+// to the opposite side of the balance sheet, so their signed contributions flip to stay positive.
 function splitBalance(balance: Balance, positive: Balance, negative: Balance) {
   const sign = balance.minorUnits < 0n ? -1n : 1n;
   const target = sign === 1n ? positive : negative;
