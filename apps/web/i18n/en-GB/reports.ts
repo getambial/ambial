@@ -99,4 +99,48 @@ export default {
   cumulativeTotals: "Cumulative totals through {date}.",
   openingBalance: "Opening balance",
   setOpeningBalances: "Set opening balances in Settings",
+  vatReturn: "VAT return",
+  vatReturnTitle: "HMRC VAT Return (Boxes 1 to 9)",
+  vatReturnNotRegisteredTitle: "VAT registration is not enabled",
+  vatReturnNotRegisteredHelp:
+    "Enable VAT registration in Company settings to select VAT rates on invoices and expenses.",
+  vatReturnOpenSettings: "Open company settings",
+  vatReturnPayable: "Net VAT to pay to HMRC",
+  vatReturnReclaimable: "Net VAT to reclaim from HMRC",
+  vatReturnNone: "Nil VAT due for this period",
+  vatReturnBox: "Box",
+  vatReturnDescription: "HMRC box description",
+  vatReturnAmount: "Amount (GBP)",
+  vatReturnBox1: "VAT due in the period on sales and other outputs",
+  vatReturnBox2:
+    "VAT due in the period on acquisitions of goods made in Northern Ireland from EU Member States",
+  vatReturnBox3: "Total VAT due (Box 1 + Box 2)",
+  vatReturnBox4: "VAT reclaimed in the period on purchases and other inputs",
+  vatReturnBox5: "Net VAT to pay to HMRC or reclaim",
+  vatReturnBox6: "Total value of sales and all other outputs excluding any VAT (whole pounds)",
+  vatReturnBox7: "Total value of purchases and all other inputs excluding any VAT (whole pounds)",
+  vatReturnBox8:
+    "Total value of dispatches of goods from Northern Ireland to EU Member States excluding VAT (whole pounds)",
+  vatReturnBox9:
+    "Total value of acquisitions of goods in Northern Ireland from EU Member States excluding VAT (whole pounds)",
+  vatReturnExactNet: "Exact net total: {amount}",
+  vatReturnExportCsv: "Download VAT return CSV",
+  vatReturnPrint: "Print",
+  vatReturnUnratedTitle:
+    "{count, plural, one {# entry in this period has no VAT rate} other {# entries in this period have no VAT rate}}",
+  vatReturnUnratedHelp: "Entries without a VAT rate are excluded from Boxes 1 to 9 until rated.",
+  vatReturnMissingFxTitle:
+    "{count, plural, one {# foreign-currency entry is missing a GBP exchange rate} other {# foreign-currency entries are missing a GBP exchange rate}}",
+  vatReturnMissingFxHelp:
+    "These entries are excluded from Boxes 1 to 9 until an ECB GBP exchange rate is available.",
+  vatReturnAuditHeading: "Entries included in this return",
+  vatReturnAuditEmpty: "No VAT-rated invoices or expenses recorded in this period.",
+  vatReturnType: "Type",
+  vatReturnSale: "Sale",
+  vatReturnPurchase: "Purchase",
+  vatReturnRate: "VAT rate",
+  vatReturnNetGbp: "Net (GBP)",
+  vatReturnVatGbp: "VAT (GBP)",
+  vatReturnB2bExportBadge: "Notice 741A export (Box 6)",
+  vatReturnReverseChargeNote: "Reverse charge: {amount}",
 } as const;

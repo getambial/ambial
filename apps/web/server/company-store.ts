@@ -4,12 +4,19 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { isBusinessProfile, type BusinessProfile } from "../lib/business-profile";
+import type { VatSettings } from "../lib/vat";
 
-export type Company = { id: string; name: string; businessProfile: BusinessProfile | null };
+export type Company = {
+  id: string;
+  name: string;
+  businessProfile: BusinessProfile | null;
+  vatSettings: VatSettings;
+};
 
 const companyFields = `c.id, c.name, CASE WHEN c.country_code IS NULL THEN NULL
   ELSE jsonb_build_object('countryCode', c.country_code, 'businessType', c.business_type)
-  END AS "businessProfile"`;
+  END AS "businessProfile",
+  jsonb_build_object('registered', c.vat_registered, 'effectiveFrom', c.vat_effective_from::text) AS "vatSettings"`;
 
 export function companyStore(database: Pool) {
   return {
@@ -38,10 +45,11 @@ export function companyStore(database: Pool) {
     ): Promise<Company> {
       if (businessProfile !== undefined && !isBusinessProfile(businessProfile))
         throw new Error(t("server.businessProfileUnsupported"));
-      const company = {
+      const company: Company = {
         id: randomUUID(),
         name: name.trim(),
         businessProfile: businessProfile ?? null,
+        vatSettings: { registered: false, effectiveFrom: null },
       };
       if (!company.name || company.name.length > 120) {
         throw new Error(t("server.companyNameInvalid"));

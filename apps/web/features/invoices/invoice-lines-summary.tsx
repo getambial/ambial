@@ -2,11 +2,13 @@ import {
   type InvoiceTerms,
   invoiceCurrency,
   invoiceSections,
+  invoiceTaxSummary,
   lineAmount,
   sectionAmount,
 } from "@ambial/core/invoices";
 import { parseMoney } from "@ambial/core/money";
 
+import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 import { MoneyAmount } from "@/components/money/money-amount";
 
@@ -44,6 +46,7 @@ export function InvoiceLinesSummary({ terms }: { terms: InvoiceTerms }) {
                       unit: line.unit,
                       rate: <MoneyAmount value={parseMoney(line.rate, currency)} />,
                     })}
+                    {line.tax ? <span> · {line.tax.name}</span> : null}
                   </p>
                 </div>
                 <span className="shrink-0 font-medium tabular-nums">
@@ -55,5 +58,62 @@ export function InvoiceLinesSummary({ terms }: { terms: InvoiceTerms }) {
         </section>
       ))}
     </div>
+  );
+}
+
+export function InvoiceTotalsBreakdown({ terms }: { terms: InvoiceTerms }) {
+  const currency = invoiceCurrency(terms);
+  const amount = parseMoney(terms.amount, currency);
+  let taxSummary = null;
+  try {
+    taxSummary = invoiceTaxSummary(terms);
+  } catch {
+    taxSummary = null;
+  }
+  if (!taxSummary) {
+    return (
+      <div className="flex items-baseline justify-end gap-4">
+        <span className="text-body font-medium text-muted-foreground">{t("invoices.total")}</span>
+        <strong className="text-title font-medium tracking-[-0.02em] tabular-nums">
+          <MoneyAmount value={amount} />
+        </strong>
+      </div>
+    );
+  }
+  const nonZeroGroups = taxSummary.byRate.filter((group) => group.tax.minorUnits > 0n);
+  return (
+    <dl className="m-0 grid justify-items-end gap-1.5 text-body tabular-nums">
+      <div className="flex items-baseline gap-4 text-muted-foreground">
+        <dt>{t("invoices.subtotalExVat")}</dt>
+        <dd className="m-0 font-medium text-foreground">
+          <MoneyAmount value={taxSummary.totalNet} />
+        </dd>
+      </div>
+      {nonZeroGroups.length > 0 ? (
+        nonZeroGroups.map((group) => (
+          <div key={group.rate.id} className="flex items-baseline gap-4 text-muted-foreground">
+            <dt>
+              {t("invoices.vatTotal")} · {group.rate.name}
+            </dt>
+            <dd className="m-0 font-medium text-foreground">
+              <MoneyAmount value={group.tax} />
+            </dd>
+          </div>
+        ))
+      ) : (
+        <div className="flex items-baseline gap-4 text-muted-foreground">
+          <dt>{t("invoices.vatTotal")}</dt>
+          <dd className="m-0 font-medium text-foreground">
+            <MoneyAmount value={taxSummary.totalTax} />
+          </dd>
+        </div>
+      )}
+      <div className="mt-1 flex items-baseline gap-4 border-t border-border/70 pt-2">
+        <dt className="font-medium text-muted-foreground">{t("invoices.totalIncVat")}</dt>
+        <dd className="m-0 text-title font-medium tracking-[-0.02em] text-foreground">
+          <MoneyAmount value={amount} />
+        </dd>
+      </div>
+    </dl>
   );
 }

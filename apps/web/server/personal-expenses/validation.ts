@@ -54,6 +54,14 @@ export function personalExpenseDetails(input: RecordPersonalExpenseInput) {
   } catch {
     throw new PersonalExpenseError("validation", t("personalStore.amountInvalid"));
   }
+  const vatRateId =
+    input.vatRateId === undefined
+      ? undefined
+      : typeof input.vatRateId === "string"
+        ? input.vatRateId.trim() || undefined
+        : (() => {
+            throw new PersonalExpenseError("validation", t("server.vatRateInvalid"));
+          })();
   const details = {
     supplier: input.supplier.trim(),
     date: input.date,
@@ -62,6 +70,7 @@ export function personalExpenseDetails(input: RecordPersonalExpenseInput) {
     categoryName: input.categoryName,
     purpose: input.purpose.trim(),
     receiptId: input.receiptId,
+    ...(vatRateId ? { vatRateId } : {}),
   };
   const hash = createHash("sha256").update(JSON.stringify(details)).digest("hex");
   return { details, hash };

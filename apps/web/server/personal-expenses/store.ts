@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import type { Currency } from "@ambial/core/money";
+import { type Currency, deserializeMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import type {
@@ -12,7 +12,7 @@ import type {
 import { companyTransaction } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
-import { activeExpenseCategory, ExpenseStoreError } from "../expenses/approval";
+import { activeExpenseCategory, ExpenseStoreError, resolveExpenseVat } from "../expenses/approval";
 import { PersonalExpenseError } from "./error";
 import { reversePersonalExpense } from "./reversal";
 import { personalExpenseDetails } from "./validation";
@@ -28,12 +28,13 @@ type ExpenseRow = {
   purpose: string;
   approval_hash: string;
   paid_by_name: string;
+  vat_rate_id: string | null;
   reversal_reason: string | null;
   reversed_at: Date | null;
   reversed_by_name: string | null;
 };
 const columns =
-  "p.id, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.category, c.name AS category_name, p.purpose, p.approval_hash, u.name AS paid_by_name, r.reason AS reversal_reason, r.reversed_at, ru.name AS reversed_by_name";
+  "p.id, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.category, c.name AS category_name, p.purpose, p.approval_hash, u.name AS paid_by_name, p.vat_rate_id, r.reason AS reversal_reason, r.reversed_at, ru.name AS reversed_by_name";
 const joins =
   'JOIN "user" u ON u.id = p.paid_by JOIN company_expense_category c ON c.company_id = p.company_id AND c.id = p.category LEFT JOIN personal_expense_reversal r ON r.company_id = p.company_id AND r.expense_id = p.id LEFT JOIN "user" ru ON ru.id = r.reversed_by';
 function expense(row: ExpenseRow): PersonalExpense {
@@ -55,6 +56,7 @@ function expense(row: ExpenseRow): PersonalExpense {
     category: row.category,
     categoryName: row.category_name,
     purpose: row.purpose,
+    ...(row.vat_rate_id ? { vatRateId: row.vat_rate_id } : {}),
   };
 }
 
@@ -113,9 +115,19 @@ export function personalExpenseStore(database: Pool) {
           if (row.transaction_id || row.personal_expense_id)
             throw new PersonalExpenseError("conflict", t("personalStore.receiptUsed"));
         }
+        const vat = await resolveExpenseVat(
+          client,
+          companyId,
+          deserializeMoney(details.amount),
+          details.vatRateId,
+        );
         const id = randomUUID();
         await client.query(
-          "INSERT INTO personal_expense (id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date, currency, minor_units, category, purpose) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9,$10,$11)",
+          `INSERT INTO personal_expense (
+             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             currency, minor_units, category, purpose,
+             vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9,$10,$11,$12,$13,$14,$15)`,
           [
             id,
             companyId,
@@ -128,6 +140,10 @@ export function personalExpenseStore(database: Pool) {
             details.amount.minorUnits,
             details.category,
             details.purpose,
+            vat?.vatRateId ?? null,
+            vat?.netMinorUnits ?? null,
+            vat?.vatMinorUnits ?? null,
+            vat?.reverseChargeVatMinorUnits ?? null,
           ],
         );
         if (details.receiptId !== null) {
@@ -153,6 +169,7 @@ export function personalExpenseStore(database: Pool) {
           category: details.category,
           categoryName,
           purpose: details.purpose,
+          ...(vat ? { vatRateId: vat.vatRateId } : {}),
         };
       });
     },

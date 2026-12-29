@@ -213,3 +213,39 @@ it("uses GB country-pack placeholders, blocks invalid UK VAT numbers, and normal
     postalCode: "SW1A 1AA",
   });
 });
+
+it("saves VAT registration status and optional effective date for a GB company", async () => {
+  const company = { id: "studio", name: "Example Studio" };
+  const save = vi.fn(async (changes: CompanySettingsInput) => ({ data: changes }));
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <CompanySettings
+        companyName={company.name}
+        businessProfile={{ countryCode: "GB", businessType: "limited-company" }}
+        vatSettings={{ registered: false, effectiveFrom: null }}
+        seller={null}
+        categories={{ revision: 1, items: [] }}
+        save={save}
+      />
+    </ShellProvider>,
+  );
+
+  const toggle = screen.getByLabelText(/Registered for VAT/i) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  const dateInput = screen.getByLabelText(/VAT registration date/i) as HTMLInputElement;
+  fireEvent.change(dateInput, { target: { value: "2026-04-01" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Saved");
+
+  expect(save).toHaveBeenCalledWith({
+    vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
+  });
+
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Saved");
+  expect(save).toHaveBeenLastCalledWith({
+    vatSettings: { registered: false, effectiveFrom: null },
+  });
+});

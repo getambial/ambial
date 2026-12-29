@@ -4,6 +4,7 @@ import { t } from "@/i18n";
 
 import { type InvoiceLine, lineAmount } from "@ambial/core/invoices";
 import { currencySymbols, type Currency } from "@ambial/core/money";
+import type { TaxRate } from "@ambial/core/tax";
 import { ArrowDown, ArrowUp, MoreHorizontal, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 
@@ -12,6 +13,8 @@ import type { ButtonSize } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
+import { NativeSelect } from "@/components/ui/native-select";
+import { toInvoiceLineTax } from "@/lib/vat";
 
 export function InvoiceEditorActions({
   label,
@@ -71,6 +74,7 @@ export function InvoiceEditorLine({
   sectionName,
   first,
   last,
+  vatRates = [],
   onChange,
   onMove,
   onRemove,
@@ -81,6 +85,7 @@ export function InvoiceEditorLine({
   sectionName: string;
   first: boolean;
   last: boolean;
+  vatRates?: readonly TaxRate[];
   onChange: (patch: Partial<InvoiceLine>) => void;
   onMove: (direction: -1 | 1) => void;
   onRemove: () => void;
@@ -88,6 +93,7 @@ export function InvoiceEditorLine({
   const errorId = useId();
   const [editingUnit, setEditingUnit] = useState(false);
   const showUnit = editingUnit || Boolean(line.unit);
+  const showVat = vatRates.length > 0;
   const name = t("invoices.lineName", { position, sectionName });
   const amount = amountFor(line, currency);
   const quantityInvalid = amountFor({ ...line, rate: "0" }, currency) === null;
@@ -97,7 +103,13 @@ export function InvoiceEditorLine({
 
   return (
     <div className="border-b border-border/60 px-4 py-4 @min-[760px]/invoice-lines:py-2">
-      <div className="grid grid-cols-3 items-start gap-3 @min-[760px]/invoice-lines:grid-cols-[minmax(0,1fr)_144px_108px_128px_40px] @min-[760px]/invoice-lines:items-center">
+      <div
+        className={
+          showVat
+            ? "grid grid-cols-3 items-start gap-3 @min-[760px]/invoice-lines:grid-cols-[minmax(0,1fr)_128px_96px_156px_112px_40px] @min-[760px]/invoice-lines:items-center"
+            : "grid grid-cols-3 items-start gap-3 @min-[760px]/invoice-lines:grid-cols-[minmax(0,1fr)_144px_108px_128px_40px] @min-[760px]/invoice-lines:items-center"
+        }
+      >
         <label
           htmlFor={`${errorId}-description`}
           className="col-span-3 min-w-0 @min-[760px]/invoice-lines:col-span-1"
@@ -164,6 +176,33 @@ export function InvoiceEditorLine({
             className="px-2 text-right tabular-nums"
           />
         </label>
+        {showVat ? (
+          <label
+            htmlFor={`${errorId}-vat`}
+            className="col-span-3 min-w-0 @min-[760px]/invoice-lines:col-span-1"
+          >
+            <span className={labelClass}>
+              {t("invoices.vatRate")}
+              <span className="sr-only">, {name}</span>
+            </span>
+            <NativeSelect
+              id={`${errorId}-vat`}
+              value={line.tax?.rateId ?? ""}
+              onChange={(event) => {
+                const selected = vatRates.find((rate) => rate.id === event.currentTarget.value);
+                onChange({ tax: selected ? toInvoiceLineTax(selected) : undefined });
+              }}
+              className="px-2 text-caption"
+            >
+              {!line.tax ? <option value="">{t("invoices.noVat")}</option> : null}
+              {vatRates.map((rate) => (
+                <option key={rate.id} value={rate.id}>
+                  {rate.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+        ) : null}
         <div className="col-span-2 flex min-h-10 flex-wrap items-center justify-between gap-2 text-body @min-[760px]/invoice-lines:col-span-1 @min-[760px]/invoice-lines:justify-end">
           <span className="text-caption text-muted-foreground @min-[760px]/invoice-lines:sr-only">
             {t("invoices.amount")}

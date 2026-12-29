@@ -1,6 +1,7 @@
 import type { BillingParty } from "@ambial/core/invoices";
 import { t } from "@/i18n";
 import type { BusinessProfile } from "./business-profile";
+import type { VatSettings } from "./vat";
 
 export const categoryGroups = {
   materials: t("controls.categoryMaterials"),
@@ -34,4 +35,5 @@ export type CompanySettingsInput = {
   seller?: BillingParty;
   categories?: CategoryList;
   businessProfile?: BusinessProfile;
+  vatSettings?: VatSettings;
 };

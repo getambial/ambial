@@ -18,7 +18,7 @@ import type { InvoiceRecord } from "@/lib/invoices";
 import type { InvoiceActionResult } from "./invoice-actions";
 import { PartyDetails } from "./billing-parties";
 import { InvoicePaymentInstructions, SellerDetails } from "./billing-party-details";
-import { InvoiceLinesSummary } from "./invoice-lines-summary";
+import { InvoiceLinesSummary, InvoiceTotalsBreakdown } from "./invoice-lines-summary";
 
 export function InvoiceConfirmation({
   companyName,
@@ -90,6 +90,9 @@ export function InvoiceConfirmation({
           ]}
         />
         <InvoiceLinesSummary terms={terms} />
+        <div className="flex justify-end border-t border-border pt-3">
+          <InvoiceTotalsBreakdown terms={terms} />
+        </div>
         <InvoicePaymentInstructions seller={terms.seller} />
         <label className="flex cursor-pointer items-start gap-3 rounded-md bg-subtle p-4">
           <input

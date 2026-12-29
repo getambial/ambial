@@ -1,12 +1,10 @@
 import { t } from "@/i18n";
-import { type Invoice, invoiceCurrency } from "@ambial/core/invoices";
-import { parseMoney } from "@ambial/core/money";
+import type { Invoice } from "@ambial/core/invoices";
 
 import { AmbialLogo } from "@/components/brand/ambial-logo";
-import { MoneyAmount } from "@/components/money/money-amount";
 import { formatDate } from "@/lib/format";
 import { InvoicePaymentInstructions, PartyDetails, SellerDetails } from "./billing-party-details";
-import { InvoiceLinesSummary } from "./invoice-lines-summary";
+import { InvoiceLinesSummary, InvoiceTotalsBreakdown } from "./invoice-lines-summary";
 import { InvoicePrintButton } from "./invoice-print-button";
 
 export function HostedInvoice({ number, invoice }: { number: string; invoice: Invoice }) {
@@ -45,11 +43,8 @@ export function HostedInvoice({ number, invoice }: { number: string; invoice: In
             </section>
           </div>
           <InvoiceLinesSummary terms={invoice} />
-          <div className="mt-6 flex flex-wrap items-baseline justify-end gap-3 border-t border-border pt-4 print:break-inside-avoid">
-            <span>{t("invoices.invoiceTotal")}</span>
-            <strong className="text-title">
-              <MoneyAmount value={parseMoney(invoice.amount, invoiceCurrency(invoice))} />
-            </strong>
+          <div className="mt-6 flex justify-end border-t border-border pt-4 print:break-inside-avoid">
+            <InvoiceTotalsBreakdown terms={invoice} />
           </div>
           <InvoicePaymentInstructions seller={invoice.seller} />
         </article>

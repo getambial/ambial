@@ -7,6 +7,7 @@ import { t } from "@/i18n";
 import { validateBillingParty, type BillingParty } from "@ambial/core/invoices";
 import { validateSellerLogo } from "@/lib/company-logo";
 import { getCountryFieldSpec, validateAndNormalizeSellerByCountry } from "@/lib/country-packs";
+import { getCountryTaxSchedule, type VatSettings } from "@/lib/vat";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   Button,
@@ -37,6 +38,7 @@ import { OpeningBalancesSettings } from "./opening-balances-settings";
 export function CompanySettings({
   companyName,
   businessProfile,
+  vatSettings = { registered: false, effectiveFrom: null },
   seller,
   categories,
   openingBalances,
@@ -44,6 +46,7 @@ export function CompanySettings({
 }: {
   companyName: string;
   businessProfile: BusinessProfile | null;
+  vatSettings?: VatSettings;
   seller: BillingParty | null;
   categories: CategoryList;
   openingBalances?: OpeningBalancesData;
@@ -66,13 +69,16 @@ export function CompanySettings({
   );
   const [savedProfile, setSavedProfile] = useState(profileDraft);
   const profileDirty = JSON.stringify(savedProfile) !== JSON.stringify(profileDraft);
+  const [vatDraft, setVatDraft] = useState<VatSettings>(vatSettings);
+  const [savedVat, setSavedVat] = useState<VatSettings>(vatSettings);
+  const vatDirty = JSON.stringify(savedVat) !== JSON.stringify(vatDraft);
   const [savedSeller, setSavedSeller] = useState(draft);
   const [savedCategories, setSavedCategories] = useState(categories);
   const [categoryDraft, setCategoryDraft] = useState(categories);
   const sellerDirty = JSON.stringify(savedSeller) !== JSON.stringify(draft);
   const categoriesDirty =
     JSON.stringify(savedCategories.items) !== JSON.stringify(categoryDraft.items);
-  const dirty = sellerDirty || categoriesDirty || profileDirty;
+  const dirty = sellerDirty || categoriesDirty || profileDirty || vatDirty;
   const [pending, setPending] = useState(false);
   const [processingLogo, setProcessingLogo] = useState(false);
   const [error, setError] = useState("");
@@ -88,6 +94,7 @@ export function CompanySettings({
     setError("");
   }
   const activeCountryCode = profileDraft.countryCode || savedProfile.countryCode || null;
+  const supportsVat = Boolean(getCountryTaxSchedule(activeCountryCode));
   const companyNumberSpec = getCountryFieldSpec(activeCountryCode, "company-number", "company");
   const vatNumberSpec = getCountryFieldSpec(activeCountryCode, "vat-number", "company");
   const sortCodeSpec = getCountryFieldSpec(activeCountryCode, "sort-code", "bank-account");
@@ -110,6 +117,12 @@ export function CompanySettings({
         }
         changes.businessProfile = profileDraft;
       }
+      if (vatDirty) {
+        changes.vatSettings = {
+          registered: vatDraft.registered,
+          effectiveFrom: vatDraft.registered ? vatDraft.effectiveFrom || null : null,
+        };
+      }
       if (sellerDirty) {
         validateSellerLogo(draft);
         changes.seller = validateAndNormalizeSellerByCountry(
@@ -124,6 +137,10 @@ export function CompanySettings({
         if (result.data.businessProfile) {
           setProfileDraft(result.data.businessProfile);
           setSavedProfile(result.data.businessProfile);
+        }
+        if (result.data.vatSettings) {
+          setVatDraft(result.data.vatSettings);
+          setSavedVat(result.data.vatSettings);
         }
         if (result.data.seller) {
           setDraft(result.data.seller);
@@ -156,6 +173,7 @@ export function CompanySettings({
                 onClick={() => {
                   setDraft(savedSeller);
                   setProfileDraft(savedProfile);
+                  setVatDraft(savedVat);
                   setCategoryDraft(savedCategories);
                   setError("");
                   setSaved(false);
@@ -261,6 +279,55 @@ export function CompanySettings({
                   value={draft.vatNumber ?? ""}
                   onChange={(e) => update("vatNumber", e.currentTarget.value)}
                 />
+                {supportsVat && (
+                  <div className="grid gap-3 border-t border-border/60 pt-4">
+                    <label
+                      htmlFor={`${id}-vat-registered`}
+                      className="flex items-start gap-2.5 text-body"
+                    >
+                      <input
+                        id={`${id}-vat-registered`}
+                        type="checkbox"
+                        checked={vatDraft.registered}
+                        onChange={(e) => {
+                          const registered = e.currentTarget.checked;
+                          setVatDraft((current) => ({
+                            registered,
+                            effectiveFrom: registered ? current.effectiveFrom : null,
+                          }));
+                          setSaved(false);
+                          setError("");
+                        }}
+                        className="mt-1 accent-foreground"
+                      />
+                      <span className="grid gap-0.5">
+                        <span className="font-medium text-foreground">
+                          {t("company.vatRegistered")}
+                        </span>
+                        <span className="text-caption text-muted-foreground">
+                          {t("company.vatRegisteredHint")}
+                        </span>
+                      </span>
+                    </label>
+                    {vatDraft.registered && (
+                      <TextField
+                        id={`${id}-vat-effective-from`}
+                        label={t("company.vatEffectiveFrom")}
+                        hint={t("company.vatEffectiveFromHint")}
+                        type="date"
+                        value={vatDraft.effectiveFrom ?? ""}
+                        onChange={(e) => {
+                          setVatDraft((current) => ({
+                            ...current,
+                            effectiveFrom: e.currentTarget.value || null,
+                          }));
+                          setSaved(false);
+                          setError("");
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
               </CardBody>
             </Card>
             <Card>

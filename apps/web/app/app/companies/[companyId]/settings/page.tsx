@@ -32,6 +32,7 @@ export default async function CompanySettingsPage({
       key={company.id}
       companyName={company.name}
       businessProfile={company.businessProfile}
+      vatSettings={company.vatSettings}
       categories={categories}
       seller={seller}
       openingBalances={openingBalances}

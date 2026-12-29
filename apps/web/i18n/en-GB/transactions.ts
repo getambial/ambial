@@ -222,12 +222,22 @@ export default {
     "{count, plural, one {Record # expense for {companyName}?} other {Record # expenses for {companyName}?}}",
   bulkExpenseEffect:
     "Record each payment as a separate expense in {category}. No VAT will be claimed.",
+  bulkExpenseVatEffect: "Record each payment as a separate expense in {category} using {vatRate}.",
   selectedPayments: "Selected payments ({count})",
   approveBulkExpenses: "I have reviewed these payments and approve the expenses for {companyName}.",
   recordExpenses: "{count, plural, one {Record # expense} other {Record # expenses}}",
   approveExpenseTitle: "Approve expense for {companyName}?",
   approveExpenseEffect:
     "Record a {amount} {category} expense for {companyName}. This records the expense against this bank payment. No VAT will be claimed.",
+  approveExpenseVatEffect:
+    "Record a {amount} {category} expense for {companyName} with VAT rate {vatRate}.",
+  vatRate: "VAT rate",
+  chooseVatRate: "No VAT rate recorded",
+  vatNetAmount: "Net expense",
+  vatAmount: "VAT",
+  vatReverseCharge: "Reverse-charge VAT",
+  vatBreakdownPreview: "{net} net + {vat} VAT",
+  vatReverseChargePreview: "{net} net ({vat} reverse-charge VAT)",
   approveExpenseConsent:
     "I have reviewed these details and approve this expense for {companyName}.",
   recordLoanTitle: "Record director’s loan for {companyName}?",

@@ -8,10 +8,11 @@ export type RecordExpenseInput = {
   category: string;
   categoryName: string;
   expenseDescription?: string;
+  vatRateId?: string;
 };
 export type RecordExpensesInput = Pick<
   RecordExpenseInput,
-  "category" | "categoryName" | "expenseDescription"
+  "category" | "categoryName" | "expenseDescription" | "vatRateId"
 > & {
   approvalId: string;
   transactions: Pick<RecordExpenseInput, "transactionId" | "evidenceHash">[];
@@ -39,6 +40,7 @@ export type ApprovedExpense = {
   category: string;
   categoryName: string;
   amount: SerializedMoney;
+  vatRateId?: string;
 };
 export type ExpenseReport = { approved: ApprovedExpense[]; pendingCount: number };
 

@@ -6,6 +6,7 @@ import { companyTransaction } from "../company-transaction";
 import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
+import { getCountryTaxSchedule, isVatSettings } from "../../lib/vat";
 
 import { StoreError } from "@/server/store-error";
 
@@ -96,6 +97,30 @@ export function categoryStore(database: Pool) {
             countryCode: input.businessProfile.countryCode,
             businessType: input.businessProfile.businessType,
           };
+        }
+        if (input.vatSettings !== undefined) {
+          if (!isVatSettings(input.vatSettings)) {
+            throw new CategoryStoreError("validation", t("server.vatSettingsInvalid"));
+          }
+          const normalizedVat = {
+            registered: input.vatSettings.registered,
+            effectiveFrom: input.vatSettings.registered ? input.vatSettings.effectiveFrom : null,
+          };
+          if (normalizedVat.registered) {
+            const companyRow = await client.query<{ country_code: string | null }>(
+              "SELECT country_code FROM company WHERE id = $1",
+              [companyId],
+            );
+            const countryCode = companyRow.rows[0]?.country_code ?? null;
+            if (!getCountryTaxSchedule(countryCode)) {
+              throw new CategoryStoreError("validation", t("server.vatCountryRequired"));
+            }
+          }
+          await client.query(
+            "UPDATE company SET vat_registered = $2, vat_effective_from = $3::date WHERE id = $1",
+            [companyId, normalizedVat.registered, normalizedVat.effectiveFrom],
+          );
+          saved.vatSettings = normalizedVat;
         }
         if (input.categories !== undefined) {
           const items = validateCategories(input.categories);

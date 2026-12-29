@@ -9,6 +9,7 @@ export type RecordPersonalExpenseInput = {
   categoryName: string;
   purpose: string;
   receiptId: string | null;
+  vatRateId?: string;
 };
 
 export type PersonalExpense = {
@@ -21,6 +22,7 @@ export type PersonalExpense = {
   category: string;
   categoryName: string;
   purpose: string;
+  vatRateId?: string;
 };
 
 export type ReversePersonalExpenseInput = {

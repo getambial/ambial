@@ -7,12 +7,14 @@ import { recordPersonalExpenseAction } from "@/app/app/companies/[companyId]/tra
 import { Button, Dialog, Feedback, NativeSelect, SummaryList, TextField } from "@/components/ui";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { ReceiptPreview } from "@/features/documents/receipt-preview";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense, RecordPersonalExpenseInput } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
+import { getCountryVatRates } from "@/lib/vat";
 
 export function PersonalExpenseDialog({
   companyId,
@@ -30,6 +32,10 @@ export function PersonalExpenseDialog({
   onRecorded: (expense: PersonalExpense) => void;
 }) {
   const id = useId();
+  const shell = useOptionalShell();
+  const vatRates = shell?.company.vatSettings?.registered
+    ? getCountryVatRates(shell.company.businessProfile?.countryCode)
+    : [];
   const today = new Date().toISOString().slice(0, 10);
   const [proposal, setProposal] = useState<RecordPersonalExpenseInput | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -42,6 +48,7 @@ export function PersonalExpenseDialog({
     amount: "",
     currency: "GBP",
     category: "",
+    vatRateId: "",
     purpose: "",
   });
 
@@ -78,6 +85,7 @@ export function PersonalExpenseDialog({
         categoryName: category.name,
         purpose: fields.purpose.trim(),
         receiptId: receipt?.id ?? null,
+        ...(fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
       });
       setConfirmed(false);
     } catch {
@@ -127,13 +135,25 @@ export function PersonalExpenseDialog({
                 { label: t("personal.date"), value: formatDate(proposal.date) },
                 { label: t("personal.purpose"), value: proposal.purpose },
                 { label: t("personal.paidBy"), value: t("personal.personalFunds") },
+                ...(proposal.vatRateId
+                  ? [
+                      {
+                        label: t("personal.vatRate"),
+                        value:
+                          vatRates.find((rate) => rate.id === proposal.vatRateId)?.name ??
+                          proposal.vatRateId,
+                      },
+                    ]
+                  : []),
                 {
                   label: t("personal.receipt"),
                   value: receipt?.fileName ?? t("personal.noReceipt"),
                 },
               ]}
             />
-            <p className="text-caption text-muted-foreground">{t("personal.noVat")}</p>
+            {!proposal.vatRateId && (
+              <p className="text-caption text-muted-foreground">{t("personal.noVat")}</p>
+            )}
             <label htmlFor={`${id}-confirm`} className="flex items-start gap-2 text-body">
               <input
                 id={`${id}-confirm`}
@@ -236,6 +256,25 @@ export function PersonalExpenseDialog({
               <p className="text-caption text-muted-foreground">
                 {t("personal.categoriesRequired")}
               </p>
+            )}
+            {vatRates.length > 0 && (
+              <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-vat-rate`}>
+                {t("personal.vatRate")}
+                <NativeSelect
+                  id={`${id}-vat-rate`}
+                  value={fields.vatRateId}
+                  onChange={(event) =>
+                    setFields({ ...fields, vatRateId: event.currentTarget.value })
+                  }
+                >
+                  <option value="">{t("personal.chooseVatRate")}</option>
+                  {vatRates.map((rate) => (
+                    <option key={rate.id} value={rate.id}>
+                      {rate.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
             )}
             <TextField
               id={`${id}-purpose`}

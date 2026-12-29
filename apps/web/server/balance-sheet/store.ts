@@ -1,6 +1,6 @@
 import "server-only";
 
-import { invoiceCurrency } from "@ambial/core/invoices";
+import { invoiceCurrency, invoiceTaxAmount } from "@ambial/core/invoices";
 import {
   type Currency,
   type SerializedMoney,
@@ -30,6 +30,7 @@ export async function queryBalanceSheetSnapshot(
   const invoiceAmounts = new Map<string, SerializedMoney>();
   for (const row of records.invoices) {
     const amount = serializeMoney(parseMoney(row.terms.amount, invoiceCurrency(row.terms)));
+    const tax = invoiceTaxAmount(row.terms);
     currencies.add(amount.currency);
     invoiceAmounts.set(row.id, amount);
     if (!row.terms.issuedAt || (row.terms.payment && !row.transaction_id)) {
@@ -38,15 +39,21 @@ export async function queryBalanceSheetSnapshot(
     events.push({
       kind: "invoice",
       amount,
+      ...(tax.minorUnits > 0n ? { taxAmount: serializeMoney(tax) } : {}),
       source: { kind: "invoice", id: row.id, label: row.number, date: row.terms.issueDate },
     });
   }
   for (const row of records.personal) {
     const amount = { currency: row.currency, minorUnits: row.minor_units };
+    const taxAmount =
+      row.vat_minor_units && BigInt(row.vat_minor_units) > 0n
+        ? { currency: row.currency, minorUnits: row.vat_minor_units }
+        : undefined;
     currencies.add(row.currency);
     events.push({
       kind: "personal-expense",
       amount,
+      ...(taxAmount ? { taxAmount } : {}),
       payerId: row.paid_by,
       source: {
         kind: "personal-expense",

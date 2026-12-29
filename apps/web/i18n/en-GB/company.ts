@@ -57,6 +57,11 @@ export default {
   registrationNumberPlaceholder: "01234567",
   vatNumber: "VAT number",
   vatNumberPlaceholder: "GB123456789",
+  vatRegistered: "Registered for VAT",
+  vatRegisteredHint:
+    "Enable VAT rate selection on invoices and expenses, and calculate HMRC VAT returns.",
+  vatEffectiveFrom: "VAT registration date (optional)",
+  vatEffectiveFromHint: "The date your company became VAT registered.",
   paymentTerms: "Payment terms",
   paymentDueInDays: "Payment due in (days)",
   paymentDaysPlaceholder: "30",

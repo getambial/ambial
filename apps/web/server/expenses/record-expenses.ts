@@ -39,6 +39,7 @@ export async function recordExpenses(
   const transactions = [...input.transactions].sort((a, b) =>
     a.transactionId.localeCompare(b.transactionId),
   );
+  const vatRateId = input.vatRateId?.trim() || undefined;
   const confirmation = JSON.stringify({
     transactions: transactions.map(({ transactionId, evidenceHash }) => ({
       transactionId,
@@ -47,6 +48,7 @@ export async function recordExpenses(
     category: input.category,
     categoryName: input.categoryName,
     expenseDescription,
+    ...(vatRateId ? { vatRateId } : {}),
   });
   const receipt = await client.query(
     "INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id",
@@ -81,7 +83,7 @@ export async function recordExpenses(
       client,
       userId,
       companyId,
-      { ...transaction, category: input.category, categoryName },
+      { ...transaction, category: input.category, categoryName, vatRateId },
       row,
       expenseDescription,
       categoryName,

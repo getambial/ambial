@@ -38,6 +38,8 @@ export default {
   personalFunds: "You, from personal funds",
   effect: "Record {amount} in {category} for {companyName}. The company will owe you {amount}.",
   noVat: "No VAT will be reclaimed.",
+  vatRate: "VAT rate",
+  chooseVatRate: "No VAT rate recorded",
   consent:
     "I paid this cost personally for {companyName} and approve the expense and amount owed to me.",
   uncertain:
