@@ -1,0 +1,46 @@
+{
+  "name": "ambial-workspace",
+  "description": "Open-source accounting for solo founders (starting with UK limited companies).",
+  "private": true,
+  "type": "module",
+  "homepage": "https://github.com/getambial/ambial",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getambial/ambial.git"
+  },
+  "bugs": {
+    "url": "https://github.com/getambial/ambial/issues"
+  },
+  "keywords": [
+    "accounting",
+    "bookkeeping",
+    "open-source",
+    "self-hosted",
+    "uk-limited-company",
+    "revolut",
+    "stripe"
+  ],
+  "packageManager": "pnpm@12.14.0",
+  "engines": {
+    "node": ">=24.22.1 <25"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @ambial/web dev",
+    "start": "pnpm --filter @ambial/web start",
+    "build": "pnpm -r run build",
+    "lint": "biome lint . && node scripts/check-boundaries.mjs",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "vitest run",
+    "check:core": "node scripts/check-core-package.mjs",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "db:migrate": "pnpm --filter @ambial/web db:migrate"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "typescript": "6.0.3",
+    "vitest": "4.1.11"
+  },
+  "license": "AGPL-3.0-only"
+}

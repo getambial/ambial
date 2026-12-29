@@ -1,0 +1,263 @@
+"use client";
+
+import { currencies, deserializeMoney, parseMoney, serializeMoney } from "@ambial/core/money";
+import { useId, useState, type FormEvent } from "react";
+import { recordPersonalExpenseAction } from "@/app/app/companies/[companyId]/transactions/personal-expense-actions";
+import { Button, Dialog, Feedback, NativeSelect, SummaryList, TextField } from "@/components/ui";
+import { MoneyAmount } from "@/components/money/money-amount";
+import { ReceiptPreview } from "@/features/documents/receipt-preview";
+import { t } from "@/i18n";
+import { rich } from "@/i18n/rich";
+import type { ExpenseCategoryChoice } from "@/lib/expenses";
+import { formatDate } from "@/lib/format";
+import type { PersonalExpense, RecordPersonalExpenseInput } from "@/lib/personal-expenses";
+import type { Receipt } from "@/lib/receipts";
+
+export function PersonalExpenseDialog({
+  companyId,
+  companyName,
+  categories,
+  receipt,
+  onClose,
+  onRecorded,
+}: {
+  companyId: string;
+  companyName: string;
+  categories: ExpenseCategoryChoice[];
+  receipt?: Receipt;
+  onClose: () => void;
+  onRecorded: (expense: PersonalExpense) => void;
+}) {
+  const id = useId();
+  const today = new Date().toISOString().slice(0, 10);
+  const [proposal, setProposal] = useState<RecordPersonalExpenseInput | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [attempted, setAttempted] = useState(false);
+  const [error, setError] = useState("");
+  const [fields, setFields] = useState({
+    supplier: "",
+    date: today,
+    amount: "",
+    currency: "GBP",
+    category: "",
+    purpose: "",
+  });
+
+  function review(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+    const category = categories.find((item) => item.id === fields.category);
+    if (!category || !fields.supplier.trim() || !fields.purpose.trim()) {
+      setError(t("personal.validation"));
+      return;
+    }
+    const date = new Date(`${fields.date}T00:00:00Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(fields.date) ||
+      !Number.isFinite(date.getTime()) ||
+      date.toISOString().slice(0, 10) !== fields.date ||
+      fields.date.startsWith("0000") ||
+      fields.date > today
+    ) {
+      setError(t("personal.dateInvalid"));
+      return;
+    }
+    try {
+      const currency = currencies.find((value) => value === fields.currency);
+      if (!currency) throw new Error();
+      const amount = parseMoney(fields.amount.trim(), currency);
+      if (amount.minorUnits <= 0n) throw new Error();
+      setProposal({
+        approvalId: crypto.randomUUID(),
+        supplier: fields.supplier.trim(),
+        date: fields.date,
+        amount: serializeMoney(amount),
+        category: category.id,
+        categoryName: category.name,
+        purpose: fields.purpose.trim(),
+        receiptId: receipt?.id ?? null,
+      });
+      setConfirmed(false);
+    } catch {
+      setError(t("personal.amountInvalid"));
+    }
+  }
+
+  async function record() {
+    if (!proposal || !confirmed || pending) return;
+    setPending(true);
+    setAttempted(true);
+    setError("");
+    try {
+      const result = await recordPersonalExpenseAction(companyId, proposal);
+      if ("error" in result) setError(result.error);
+      else onRecorded(result.data);
+    } catch {
+      setError(t("personal.uncertain"));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog
+      eyebrow={companyName}
+      title={t(proposal ? "personal.reviewTitle" : "personal.title")}
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+    >
+      <div className="grid gap-5 p-6">
+        {receipt && <ReceiptPreview companyId={companyId} receipt={receipt} />}
+        {proposal ? (
+          <>
+            <p>
+              {rich("personal.effect", {
+                amount: <MoneyAmount value={deserializeMoney(proposal.amount)} />,
+                category: proposal.categoryName,
+                companyName,
+              })}
+            </p>
+            <SummaryList
+              items={[
+                { label: t("personal.company"), value: companyName },
+                { label: t("personal.supplier"), value: proposal.supplier },
+                { label: t("personal.date"), value: formatDate(proposal.date) },
+                { label: t("personal.purpose"), value: proposal.purpose },
+                { label: t("personal.paidBy"), value: t("personal.personalFunds") },
+                {
+                  label: t("personal.receipt"),
+                  value: receipt?.fileName ?? t("personal.noReceipt"),
+                },
+              ]}
+            />
+            <p className="text-caption text-muted-foreground">{t("personal.noVat")}</p>
+            <label htmlFor={`${id}-confirm`} className="flex items-start gap-2 text-body">
+              <input
+                id={`${id}-confirm`}
+                type="checkbox"
+                className="mt-1 accent-foreground"
+                checked={confirmed}
+                disabled={pending}
+                onChange={(event) => setConfirmed(event.currentTarget.checked)}
+              />
+              {t("personal.consent", { companyName })}
+            </label>
+            {error && (
+              <Feedback tone="danger" title={t("personal.failed")}>
+                {error}
+              </Feedback>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              {!attempted && (
+                <Button
+                  onClick={() => {
+                    setProposal(null);
+                    setError("");
+                  }}
+                >
+                  {t("personal.edit")}
+                </Button>
+              )}
+              <Button variant="primary" loading={pending} disabled={!confirmed} onClick={record}>
+                {t("personal.record")}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <form onSubmit={review} className="grid gap-4">
+            <TextField
+              id={`${id}-supplier`}
+              label={t("personal.supplier")}
+              placeholder={t("personal.supplierPlaceholder")}
+              value={fields.supplier}
+              maxLength={200}
+              required
+              onChange={(event) => setFields({ ...fields, supplier: event.currentTarget.value })}
+            />
+            <TextField
+              id={`${id}-date`}
+              type="date"
+              label={t("personal.date")}
+              value={fields.date}
+              max={today}
+              required
+              onChange={(event) => setFields({ ...fields, date: event.currentTarget.value })}
+            />
+            <div className="grid grid-cols-[minmax(0,1fr)_100px] gap-3">
+              <TextField
+                id={`${id}-amount`}
+                label={t("personal.amount")}
+                inputMode="decimal"
+                placeholder="24.00"
+                value={fields.amount}
+                required
+                onChange={(event) => setFields({ ...fields, amount: event.currentTarget.value })}
+              />
+              <label
+                className="grid content-start gap-2 text-body font-medium"
+                htmlFor={`${id}-currency`}
+              >
+                {t("personal.currency")}
+                <NativeSelect
+                  id={`${id}-currency`}
+                  value={fields.currency}
+                  onChange={(event) =>
+                    setFields({ ...fields, currency: event.currentTarget.value })
+                  }
+                >
+                  {currencies.map((currency) => (
+                    <option key={currency} value={currency}>
+                      {currency}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            </div>
+            <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-category`}>
+              {t("personal.category")}
+              <NativeSelect
+                id={`${id}-category`}
+                value={fields.category}
+                required
+                onChange={(event) => setFields({ ...fields, category: event.currentTarget.value })}
+              >
+                <option value="">{t("personal.chooseCategory")}</option>
+                {categories.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.name}
+                  </option>
+                ))}
+              </NativeSelect>
+            </label>
+            {!categories.length && (
+              <p className="text-caption text-muted-foreground">
+                {t("personal.categoriesRequired")}
+              </p>
+            )}
+            <TextField
+              id={`${id}-purpose`}
+              label={t("personal.purpose")}
+              placeholder={t("personal.purposePlaceholder")}
+              value={fields.purpose}
+              maxLength={1000}
+              required
+              onChange={(event) => setFields({ ...fields, purpose: event.currentTarget.value })}
+            />
+            {!receipt && (
+              <p className="text-caption text-muted-foreground">{t("personal.receiptOptional")}</p>
+            )}
+            {error && <Feedback tone="danger" title={error} />}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={onClose}>{t("personal.cancel")}</Button>
+              <Button type="submit" variant="primary" disabled={!categories.length}>
+                {t("personal.review")}
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
+    </Dialog>
+  );
+}

@@ -1,0 +1,365 @@
+"use client";
+
+import { type Currency, deserializeMoney, moneyDecimal } from "@ambial/core/money";
+import { useRouter } from "next/navigation";
+import { useId, useState } from "react";
+import {
+  deleteOpeningBalanceAction,
+  saveOpeningBalanceAction,
+} from "@/app/app/companies/[companyId]/settings/opening-balance-actions";
+import { MoneyAmount } from "@/components/money/money-amount";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  CardTitle,
+  Feedback,
+  Input,
+  NativeSelect,
+} from "@/components/ui";
+import { useCompany } from "@/features/shell/shell-context";
+import { t } from "@/i18n";
+import { rich } from "@/i18n/rich";
+import { formatDate } from "@/lib/format";
+import type {
+  OpeningBalance,
+  OpeningBalancesData,
+  SuggestedWalletOpening,
+} from "@/lib/opening-balances";
+
+function previousDay(isoDate: string): string {
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
+function WalletOpeningRow({
+  companyId,
+  wallet,
+  saved,
+  onChanged,
+}: {
+  companyId: string;
+  wallet: SuggestedWalletOpening;
+  saved?: Extract<OpeningBalance, { accountKind: "wallet" }>;
+  onChanged: (message: string) => void;
+}) {
+  const id = useId();
+  const router = useRouter();
+  const [date, setDate] = useState(saved?.asOfDate ?? previousDay(wallet.earliestDate));
+  const [amount, setAmount] = useState(saved ? moneyDecimal(deserializeMoney(saved.amount)) : "");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save() {
+    if (pending) return;
+    setPending(true);
+    setError("");
+    const result = await saveOpeningBalanceAction(companyId, {
+      accountKind: "wallet",
+      provider: wallet.provider,
+      account: wallet.account,
+      currency: wallet.currency,
+      amount,
+      asOfDate: date,
+    });
+    setPending(false);
+    if ("error" in result) setError(result.error);
+    else {
+      onChanged(t("company.openingSaved"));
+      router.refresh();
+    }
+  }
+
+  async function remove() {
+    if (!saved || pending) return;
+    setPending(true);
+    setError("");
+    const result = await deleteOpeningBalanceAction(companyId, saved.id);
+    setPending(false);
+    if ("error" in result) setError(result.error);
+    else {
+      setAmount("");
+      onChanged(t("company.openingRemoved"));
+      router.refresh();
+    }
+  }
+
+  return (
+    <div className="grid gap-3 rounded-md border border-border p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-body font-medium text-foreground">
+            {wallet.account} · {wallet.currency}
+          </p>
+          {wallet.impliedOpening && (
+            <p className="text-caption text-muted-foreground">
+              {rich("company.openingImplied", {
+                date: formatDate(wallet.earliestDate),
+                amount: <MoneyAmount value={deserializeMoney(wallet.impliedOpening)} />,
+              })}
+            </p>
+          )}
+        </div>
+        {wallet.impliedOpening && (
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            disabled={pending}
+            onClick={() => {
+              setDate(previousDay(wallet.earliestDate));
+              if (wallet.impliedOpening) {
+                setAmount(moneyDecimal(deserializeMoney(wallet.impliedOpening)));
+              }
+            }}
+          >
+            {t("company.useImpliedBalance")}
+          </Button>
+        )}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)_auto] sm:items-end">
+        <div className="grid gap-1">
+          <label htmlFor={`${id}-date`} className="text-caption font-medium">
+            {t("company.openingDate")}
+          </label>
+          <Input
+            id={`${id}-date`}
+            type="date"
+            value={date}
+            disabled={pending}
+            onChange={(event) => setDate(event.currentTarget.value)}
+          />
+        </div>
+        <div className="grid gap-1">
+          <label htmlFor={`${id}-amount`} className="text-caption font-medium">
+            {t("company.openingAmount")} ({wallet.currency})
+          </label>
+          <Input
+            id={`${id}-amount`}
+            inputMode="decimal"
+            placeholder="0.00"
+            value={amount}
+            disabled={pending}
+            onChange={(event) => setAmount(event.currentTarget.value)}
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            loading={pending}
+            disabled={!amount.trim() || !date}
+            onClick={() => void save()}
+          >
+            {t("company.saveOpeningBalance")}
+          </Button>
+          {saved && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={pending}
+              onClick={() => void remove()}
+            >
+              {t("company.removeOpeningBalance")}
+            </Button>
+          )}
+        </div>
+      </div>
+      {error && <Feedback tone="danger" title={error} />}
+    </div>
+  );
+}
+
+export function OpeningBalancesSettings({
+  data,
+  supportsDirectorLoan,
+}: {
+  data: OpeningBalancesData;
+  supportsDirectorLoan: boolean;
+}) {
+  const { companyId } = useCompany();
+  const router = useRouter();
+  const id = useId();
+  const [notice, setNotice] = useState("");
+  const [dlCurrency, setDlCurrency] = useState<Currency>("GBP");
+  const [dlDate, setDlDate] = useState(
+    data.wallets[0]
+      ? previousDay(data.wallets[0].earliestDate)
+      : new Date().toISOString().slice(0, 10),
+  );
+  const [dlAmount, setDlAmount] = useState("");
+  const [dlPending, setDlPending] = useState(false);
+  const [dlError, setDlError] = useState("");
+
+  const walletBalances = data.balances.filter(
+    (item): item is Extract<OpeningBalance, { accountKind: "wallet" }> =>
+      item.accountKind === "wallet",
+  );
+  const directorBalances = data.balances.filter(
+    (item): item is Extract<OpeningBalance, { accountKind: "director-loan" }> =>
+      item.accountKind === "director-loan",
+  );
+
+  async function saveDirectorLoan() {
+    if (dlPending) return;
+    setDlPending(true);
+    setDlError("");
+    const result = await saveOpeningBalanceAction(companyId, {
+      accountKind: "director-loan",
+      currency: dlCurrency,
+      amount: dlAmount,
+      asOfDate: dlDate,
+    });
+    setDlPending(false);
+    if ("error" in result) setDlError(result.error);
+    else {
+      setDlAmount("");
+      setNotice(t("company.openingSaved"));
+      router.refresh();
+    }
+  }
+
+  async function removeDirectorLoan(balanceId: string) {
+    if (dlPending) return;
+    setDlPending(true);
+    setDlError("");
+    const result = await deleteOpeningBalanceAction(companyId, balanceId);
+    setDlPending(false);
+    if ("error" in result) setDlError(result.error);
+    else {
+      setNotice(t("company.openingRemoved"));
+      router.refresh();
+    }
+  }
+
+  return (
+    <Card id="opening-balances" className="mt-4 scroll-mt-20">
+      <CardHeader>
+        <CardTitle>{t("company.openingBalances")}</CardTitle>
+      </CardHeader>
+      <CardBody className="grid gap-5">
+        <p className="text-caption text-muted-foreground">{t("company.openingBalancesHelp")}</p>
+        {notice && <Feedback tone="success" title={notice} />}
+        <div className="grid gap-3">
+          <h3 className="text-body font-medium">{t("company.walletOpeningBalances")}</h3>
+          {data.wallets.length > 0 ? (
+            data.wallets.map((wallet) => {
+              const saved = walletBalances.find(
+                (item) =>
+                  item.provider === wallet.provider &&
+                  item.account === wallet.account &&
+                  item.currency === wallet.currency,
+              );
+              return (
+                <WalletOpeningRow
+                  key={`${wallet.provider}:${wallet.account}:${wallet.currency}:${saved?.id ?? "new"}`}
+                  companyId={companyId}
+                  wallet={wallet}
+                  saved={saved}
+                  onChanged={setNotice}
+                />
+              );
+            })
+          ) : (
+            <p className="text-caption text-muted-foreground">{t("company.noWalletsForOpening")}</p>
+          )}
+        </div>
+        {supportsDirectorLoan && (
+          <div className="grid gap-3 border-t border-border pt-4">
+            <div>
+              <h3 className="text-body font-medium">{t("company.directorLoanOpening")}</h3>
+              <p className="mt-0.5 text-caption text-muted-foreground">
+                {t("company.directorLoanOpeningHint")}
+              </p>
+            </div>
+            {directorBalances.length > 0 && (
+              <ul className="divide-y divide-border rounded-md border border-border">
+                {directorBalances.map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <div>
+                      <p className="text-body font-medium">
+                        <MoneyAmount value={deserializeMoney(item.amount)} />
+                      </p>
+                      <p className="text-caption text-muted-foreground">
+                        {t("company.asAtOpeningDate", { date: formatDate(item.asOfDate) })}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={dlPending}
+                      onClick={() => void removeDirectorLoan(item.id)}
+                    >
+                      {t("company.removeOpeningBalance")}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="grid gap-3 sm:grid-cols-[100px_160px_minmax(0,1fr)_auto] sm:items-end">
+              <div className="grid gap-1">
+                <label htmlFor={`${id}-dl-currency`} className="text-caption font-medium">
+                  {t("company.currency")}
+                </label>
+                <NativeSelect
+                  id={`${id}-dl-currency`}
+                  value={dlCurrency}
+                  disabled={dlPending}
+                  onChange={(event) => setDlCurrency(event.currentTarget.value as Currency)}
+                >
+                  <option value="GBP">GBP</option>
+                  <option value="EUR">EUR</option>
+                  <option value="USD">USD</option>
+                </NativeSelect>
+              </div>
+              <div className="grid gap-1">
+                <label htmlFor={`${id}-dl-date`} className="text-caption font-medium">
+                  {t("company.openingDate")}
+                </label>
+                <Input
+                  id={`${id}-dl-date`}
+                  type="date"
+                  value={dlDate}
+                  disabled={dlPending}
+                  onChange={(event) => setDlDate(event.currentTarget.value)}
+                />
+              </div>
+              <div className="grid gap-1">
+                <label htmlFor={`${id}-dl-amount`} className="text-caption font-medium">
+                  {t("company.openingAmount")}
+                </label>
+                <Input
+                  id={`${id}-dl-amount`}
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  value={dlAmount}
+                  disabled={dlPending}
+                  onChange={(event) => setDlAmount(event.currentTarget.value)}
+                />
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                loading={dlPending}
+                disabled={!dlAmount.trim() || !dlDate}
+                onClick={() => void saveDirectorLoan()}
+              >
+                {t("company.saveOpeningBalance")}
+              </Button>
+            </div>
+            {dlError && <Feedback tone="danger" title={dlError} />}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
+}

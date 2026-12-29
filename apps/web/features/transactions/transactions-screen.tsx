@@ -1,0 +1,366 @@
+"use client";
+
+import { deserializeMoney, moneyDecimal } from "@ambial/core/money";
+import { Plus, Upload } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useId, useState } from "react";
+import {
+  Button,
+  ButtonLink,
+  EmptyState,
+  Feedback,
+  NativeSelect,
+  PageHeader,
+  SearchField,
+  Tabs,
+} from "@/components/ui";
+import { PersonalExpenseDialog } from "@/features/personal-expenses/personal-expense-dialog";
+import { CompanyPage } from "@/features/shell/company-page";
+import { useShell } from "@/features/shell/shell-context";
+import { t } from "@/i18n";
+import { supportsDirectorLoan } from "@/lib/business-profile";
+import type { ExpenseCategoryChoice } from "@/lib/expenses";
+import { formatDate } from "@/lib/format";
+import type { PersonalExpense } from "@/lib/personal-expenses";
+import type { Receipt } from "@/lib/receipts";
+import type { ImportedStatementRow } from "@/lib/statement-import";
+import { ImportedTransactionDetail, statementTypeLabels } from "./imported-transaction-detail";
+import { PersonalExpensesTable } from "./personal-expenses-table";
+import { needsTransactionReview } from "./review-eligibility";
+import { matchesTransactionPeriod, reportReturnHref, transactionPeriod } from "./transaction-scope";
+import { parseTransactionStatus, statusLabel, transactionStatus } from "./transaction-status";
+import { TransactionTable } from "./transaction-table";
+
+export function TransactionsScreen({
+  companyId,
+  transactions,
+  categories,
+  receipts = [],
+  personalExpenses = [],
+}: {
+  companyId: string;
+  transactions: ImportedStatementRow[];
+  categories: ExpenseCategoryChoice[];
+  receipts?: Receipt[];
+  personalExpenses?: PersonalExpense[];
+}) {
+  const params = useSearchParams();
+  const period = transactionPeriod(params);
+  const returnHref = reportReturnHref(companyId, params.get("returnTo"), period);
+  const periodTransactions = transactions.filter((row) =>
+    matchesTransactionPeriod(row.completedDate, period),
+  );
+  const periodPersonalExpenses = personalExpenses.filter((expense) =>
+    matchesTransactionPeriod(expense.date, period),
+  );
+  const { company } = useShell();
+  const companyName = company.name;
+  const eligible = supportsDirectorLoan(company.businessProfile);
+  const router = useRouter();
+  const [recording, setRecording] = useState(false);
+  const id = useId();
+  const [notice, setNotice] = useState("");
+  const view =
+    (eligible || personalExpenses.length > 0) &&
+    (params.get("personalExpense") || params.get("view") === "personal")
+      ? "personal"
+      : params.get("view") === "review"
+        ? "review"
+        : "all";
+  const query = params.get("q") ?? "";
+  const wallet = params.get("wallet") ?? "";
+  const base = `/app/companies/${companyId}`;
+  const wallets = [
+    ...new Set(periodTransactions.map((row) => JSON.stringify([row.account, row.amount.currency]))),
+  ];
+  const pendingCount = periodTransactions.filter(needsTransactionReview).length;
+  const status = parseTransactionStatus(params.get("status"));
+  const viewRows =
+    view === "review" ? periodTransactions.filter(needsTransactionReview) : periodTransactions;
+  const statuses = new Set(viewRows.map(transactionStatus));
+  if (status) statuses.add(status);
+  const search = query.trim().toLocaleLowerCase();
+  const rows = viewRows.filter(
+    (row) =>
+      (!status || transactionStatus(row) === status) &&
+      (!wallet || wallet === JSON.stringify([row.account, row.amount.currency])) &&
+      [
+        row.description,
+        row.reference,
+        row.account,
+        row.amount.currency,
+        statementTypeLabels[row.type] ?? row.type,
+        moneyDecimal(deserializeMoney(row.amount)),
+      ]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(search),
+  );
+  const selected = rows.find((row) => row.id === params.get("item"));
+
+  function href(changes: Record<string, string | undefined>) {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(changes)) {
+      if (!value) next.delete(key);
+      else next.set(key, value);
+    }
+    const suffix = next.toString();
+    return `${base}/transactions${suffix ? `?${suffix}` : ""}`;
+  }
+  function update(changes: Record<string, string | undefined>) {
+    window.history.replaceState(null, "", href(changes));
+  }
+  function advanceAfterCompletion() {
+    if (view !== "review" || !selected) {
+      update({ item: undefined });
+      return;
+    }
+    const index = rows.findIndex((row) => row.id === selected.id);
+    const nextRow = rows[index + 1] ?? rows[index - 1];
+    if (nextRow) {
+      update({ item: nextRow.id });
+    } else {
+      update({ item: undefined });
+      setNotice(t("transactions.allReviewed"));
+    }
+  }
+
+  return (
+    <CompanyPage>
+      <PageHeader
+        title={t("transactions.transactions")}
+        actions={
+          <>
+            {eligible && (
+              <Button
+                size="sm"
+                variant="secondary"
+                leadingIcon={<Plus />}
+                onClick={() => setRecording(true)}
+              >
+                {t("transactions.recordPersonalExpense")}
+              </Button>
+            )}
+            <ButtonLink
+              href={`${base}/bank-accounts/import`}
+              size="sm"
+              variant="primary"
+              leadingIcon={<Upload />}
+            >
+              {t("transactions.importStatement")}
+            </ButtonLink>
+          </>
+        }
+      />
+      {period ? (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-caption text-muted-foreground">
+            {t("transactions.dateScope", {
+              from: formatDate(period.from),
+              to: formatDate(period.to),
+            })}
+          </p>
+          {returnHref && (
+            <ButtonLink href={returnHref} size="sm" variant="ghost" prefetch={false}>
+              {t("transactions.backToReport")}
+            </ButtonLink>
+          )}
+        </div>
+      ) : period === null ? (
+        <Feedback tone="danger" title={t("transactions.invalidReportPeriod")} className="mb-4">
+          {t("transactions.invalidReportPeriodHelp")}
+        </Feedback>
+      ) : null}
+      <Tabs
+        idPrefix="transactions"
+        aria-label={t("transactions.transactionViews")}
+        value={view}
+        onChange={(next) =>
+          update({
+            view: next === "all" ? undefined : next,
+            status: undefined,
+            personalExpense: undefined,
+            item: undefined,
+          })
+        }
+        items={[
+          { id: "review", label: t("transactions.reviewTab", { count: pendingCount }) },
+          { id: "all", label: t("transactions.allTab", { count: periodTransactions.length }) },
+          ...(eligible || personalExpenses.length
+            ? [
+                {
+                  id: "personal",
+                  label: t("transactions.personalExpensesTab", {
+                    count: periodPersonalExpenses.length,
+                  }),
+                },
+              ]
+            : []),
+        ]}
+      />
+      <div
+        id={`transactions-panel-${view}`}
+        role="tabpanel"
+        aria-labelledby={`transactions-tab-${view}`}
+        className="pt-4"
+      >
+        {notice && <Feedback tone="success" title={notice} className="mb-4" />}
+        {view === "personal" ? (
+          <PersonalExpensesTable
+            companyId={companyId}
+            expenses={periodPersonalExpenses}
+            receipts={receipts}
+            selectedId={params.get("personalExpense")}
+            hrefFor={(id) => href({ view: "personal", personalExpense: id })}
+            onClose={() => update({ view: "personal", personalExpense: undefined })}
+          />
+        ) : (
+          <>
+            <div className="mb-4 flex flex-wrap gap-2">
+              <SearchField
+                label={t("transactions.searchTransactions")}
+                placeholder={t("transactions.searchDescriptionReferenceOrAmount")}
+                value={query}
+                onChange={(event) => update({ q: event.currentTarget.value, item: undefined })}
+                className="min-w-[220px] flex-1 sm:max-w-[340px]"
+              />
+              <label htmlFor={id} className="sr-only">
+                {t("transactions.account")}
+              </label>
+              <NativeSelect
+                id={id}
+                value={wallet}
+                onChange={(event) => update({ wallet: event.currentTarget.value, item: undefined })}
+                className="w-auto max-w-full"
+              >
+                <option value="">{t("transactions.allAccounts")}</option>
+                {wallets.map((key) => {
+                  const row = transactions.find(
+                    (item) => JSON.stringify([item.account, item.amount.currency]) === key,
+                  );
+                  return row ? (
+                    <option key={key} value={key}>
+                      {row.account} · {row.amount.currency}
+                    </option>
+                  ) : null;
+                })}
+              </NativeSelect>
+              <NativeSelect
+                aria-label={t("transactions.status")}
+                value={status ?? ""}
+                className="w-auto max-w-full"
+                onChange={(event) => update({ status: event.currentTarget.value, item: undefined })}
+              >
+                <option value="">{t("transactions.allStatuses")}</option>
+                {[...statuses]
+                  .sort((a, b) => statusLabel(a).localeCompare(statusLabel(b)))
+                  .map((option) => (
+                    <option key={option} value={option}>
+                      {statusLabel(option)}
+                    </option>
+                  ))}
+              </NativeSelect>
+            </div>
+            {rows.length ? (
+              <TransactionTable
+                key={JSON.stringify([companyId, view, wallet, status, search, period])}
+                rows={rows}
+                review={view === "review"}
+                selected={selected}
+                hrefFor={(row) => href({ item: row.id === selected?.id ? undefined : row.id })}
+                dismissDetail={() => update({ item: undefined })}
+                detail={
+                  selected && (
+                    <ImportedTransactionDetail
+                      key={`${selected.id}:${selected.evidenceHash}`}
+                      companyId={companyId}
+                      companyName={companyName}
+                      categories={categories}
+                      receipts={receipts}
+                      row={selected}
+                      onClose={() => update({ item: undefined })}
+                      onCompleted={advanceAfterCompletion}
+                    />
+                  )
+                }
+                categories={categories}
+                onDepositsRecorded={(count) => setNotice(t("bulkDeposits.recorded", { count }))}
+                onCategoriesChanged={(count) =>
+                  setNotice(t("transactions.categoriesChanged", { count }))
+                }
+                onRecorded={(count) => setNotice(t("transactions.expensesRecorded", { count }))}
+              />
+            ) : transactions.length === 0 ? (
+              <EmptyState
+                className="rounded-lg border border-border"
+                title={t("transactions.noTransactionsImported")}
+                description={t("transactions.importStatementHelp")}
+                icon={<Upload />}
+                action={
+                  <ButtonLink
+                    href={`${base}/bank-accounts/import`}
+                    variant="primary"
+                    leadingIcon={<Upload />}
+                  >
+                    {t("transactions.importStatement")}
+                  </ButtonLink>
+                }
+              />
+            ) : period !== null && view === "review" && !query && !wallet && !status ? (
+              <EmptyState
+                className="rounded-lg border border-border"
+                title={t("transactions.noTransactionsToReview")}
+                description={t("transactions.reviewQueueHelp")}
+                action={
+                  <ButtonLink href={href({ view: undefined, item: undefined })} scroll={false}>
+                    {t("transactions.viewAllTransactions")}
+                  </ButtonLink>
+                }
+              />
+            ) : (
+              <EmptyState
+                className="rounded-lg border border-border"
+                title={t("transactions.noTransactionsMatchTheseFilters")}
+                description={t("transactions.tryAnotherAccountOrSearchTerm")}
+                action={
+                  <ButtonLink
+                    href={href({
+                      q: undefined,
+                      wallet: undefined,
+                      status: undefined,
+                      item: undefined,
+                      ...(period === null
+                        ? {
+                            from: undefined,
+                            to: undefined,
+                            reviewScope: undefined,
+                            returnTo: undefined,
+                          }
+                        : {}),
+                    })}
+                    scroll={false}
+                  >
+                    {t("transactions.clearFilters")}
+                  </ButtonLink>
+                }
+              />
+            )}
+          </>
+        )}
+      </div>
+      {recording && (
+        <PersonalExpenseDialog
+          companyId={companyId}
+          companyName={companyName}
+          categories={categories}
+          onClose={() => setRecording(false)}
+          onRecorded={(expense) => {
+            setRecording(false);
+            update({ view: "personal", personalExpense: expense.id, item: undefined });
+            router.refresh();
+          }}
+        />
+      )}
+    </CompanyPage>
+  );
+}

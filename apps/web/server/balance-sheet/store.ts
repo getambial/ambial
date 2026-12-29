@@ -1,0 +1,155 @@
+import "server-only";
+
+import { invoiceCurrency } from "@ambial/core/invoices";
+import {
+  type Currency,
+  type SerializedMoney,
+  parseMoney,
+  serializeMoney,
+} from "@ambial/core/money";
+import { balanceSheet, type BalanceEvent } from "@ambial/core/reporting";
+import type { Pool, PoolClient } from "pg";
+import { t } from "@/i18n/server";
+import { isValidDateRange } from "../../lib/date-range";
+import type { BalanceSheetIssue, BalanceSheetResult } from "../../lib/reports";
+import { InvoiceStoreError } from "../invoice-store";
+import { loadEcbRates } from "../reporting/fx";
+import { cashValuation } from "./cash-valuation";
+import { bankEvent, checkStatementHistory, openingWalletId } from "./evidence";
+import { balanceSheetRecords, type BankRow } from "./queries";
+
+export async function queryBalanceSheetSnapshot(
+  client: PoolClient,
+  companyId: string,
+  asOf: string,
+): Promise<{ result: BalanceSheetResult; bank: BankRow[] }> {
+  const records = await balanceSheetRecords(client, companyId, asOf);
+  const issues = new Set<BalanceSheetIssue>();
+  const currencies = new Set<Currency>(records.bank.map((row) => row.evidence.amount.currency));
+  const events: BalanceEvent[] = [];
+  const invoiceAmounts = new Map<string, SerializedMoney>();
+  for (const row of records.invoices) {
+    const amount = serializeMoney(parseMoney(row.terms.amount, invoiceCurrency(row.terms)));
+    currencies.add(amount.currency);
+    invoiceAmounts.set(row.id, amount);
+    if (!row.terms.issuedAt || (row.terms.payment && !row.transaction_id)) {
+      issues.add("unsupported");
+    }
+    events.push({
+      kind: "invoice",
+      amount,
+      source: { kind: "invoice", id: row.id, label: row.number, date: row.terms.issueDate },
+    });
+  }
+  for (const row of records.personal) {
+    const amount = { currency: row.currency, minorUnits: row.minor_units };
+    currencies.add(row.currency);
+    events.push({
+      kind: "personal-expense",
+      amount,
+      payerId: row.paid_by,
+      source: {
+        kind: "personal-expense",
+        id: row.id,
+        label: row.supplier,
+        date: row.expense_date,
+      },
+    });
+  }
+  for (const row of records.openingBalances) {
+    currencies.add(row.currency);
+    const minor = BigInt(row.minor_units);
+    if (minor === 0n) continue;
+    const amount = {
+      currency: row.currency,
+      minorUnits: (minor < 0n ? -minor : minor).toString(),
+    };
+    if (row.account_kind === "wallet") {
+      events.push({
+        kind: minor > 0n ? "opening-cash" : "opening-overdraft",
+        amount,
+        walletId: openingWalletId(row),
+        source: {
+          kind: "opening-balance",
+          id: row.id,
+          label: `Opening balance · ${row.account}`,
+          date: row.as_of_date,
+        },
+      });
+    } else {
+      events.push({
+        kind: minor > 0n ? "opening-director-payable" : "opening-director-receivable",
+        amount,
+        payerId: row.payer_user_id ?? undefined,
+        source: {
+          kind: "opening-balance",
+          id: row.id,
+          label: "Opening director’s loan balance",
+          date: row.as_of_date,
+        },
+      });
+    }
+  }
+  checkStatementHistory(records.bank, issues, records.openingBalances);
+  for (const row of records.bank) {
+    const event = bankEvent(row, invoiceAmounts, issues);
+    if (event) events.push(event);
+  }
+  if (currencies.size > 1) issues.add("multiple-currencies");
+  const orderedCurrencies = [...currencies].sort();
+  const currency = orderedCurrencies[0];
+  const result: BalanceSheetResult = {
+    currencies: orderedCurrencies,
+    issues: [...issues],
+    lines: !issues.size && currency && events.length ? balanceSheet(events, currency) : [],
+  };
+  return { result, bank: records.bank };
+}
+
+export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
+  return {
+    async loadBalanceSheet(
+      userId: string,
+      companyId: string,
+      asOf: string,
+    ): Promise<BalanceSheetResult> {
+      const client = await database.connect();
+      let snapshot: { result: BalanceSheetResult; bank: BankRow[]; reportingCurrency: Currency };
+      try {
+        // REPEATABLE READ guarantees a single consistent snapshot across bank, invoice, personal, and opening tables.
+        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const membership = await client.query<{ reporting_currency: Currency }>(
+          `SELECT c.reporting_currency
+           FROM company_member m
+           JOIN company c ON c.id = m.company_id
+           WHERE m.company_id = $1 AND m.user_id = $2`,
+          [companyId, userId],
+        );
+        const company = membership.rows[0];
+        if (!company) throw new InvoiceStoreError("not-found", t("server.companyUnavailable"));
+        if (!isValidDateRange({ from: asOf, to: asOf }, "9999-12-31")) {
+          throw new InvoiceStoreError("validation", t("server.dateRangeInvalid"));
+        }
+        const computed = await queryBalanceSheetSnapshot(client, companyId, asOf);
+        await client.query("COMMIT");
+        snapshot = { ...computed, reportingCurrency: company.reporting_currency };
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+      // Run ECB rate lookup outside the DB transaction so network I/O never holds a PostgreSQL snapshot open.
+      return {
+        ...snapshot.result,
+        ...(snapshot.reportingCurrency === "GBP"
+          ? {
+              cashValuation: await cashValuation(snapshot.bank, asOf, (from, to) =>
+                readRates(database, from, to),
+              ),
+            }
+          : {}),
+      };
+    },
+  };
+}

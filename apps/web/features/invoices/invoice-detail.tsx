@@ -1,0 +1,562 @@
+"use client";
+
+import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
+
+import { t } from "@/i18n";
+
+import {
+  type BillingCustomer,
+  type BillingParty,
+  type Invoice,
+  type InvoiceTerms,
+  invoiceCurrency,
+  invoiceDueDate,
+  invoiceSections,
+  missingBillingAddressField,
+  sameBillingParty,
+  validateInvoiceForIssue,
+  validateInvoiceTerms,
+} from "@ambial/core/invoices";
+import { type Currency, currencies, parseMoney } from "@ambial/core/money";
+import { Ban, Copy, ExternalLink, Pencil, Send } from "lucide-react";
+import { type MouseEvent, useId, useState } from "react";
+
+import { MoneyAmount } from "@/components/money/money-amount";
+import { Button, ButtonLink } from "@/components/ui/button";
+import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
+import { Feedback } from "@/components/ui/feedback";
+import { NativeSelect } from "@/components/ui/native-select";
+import { TextField } from "@/components/ui/text-field";
+import { Textarea } from "@/components/ui/textarea";
+import { formatDate } from "@/lib/format";
+import type { InvoiceRecord } from "@/lib/invoices";
+import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";
+import { BuyerPicker, PartyDetails, SellerEditor } from "./billing-parties";
+import { InvoicePaymentInstructions, SellerDetails } from "./billing-party-details";
+import type { InvoiceActions } from "./invoice-actions";
+import { InvoiceConfirmation } from "./invoice-confirmation";
+import { InvoiceLinesEditor } from "./invoice-lines-editor";
+import { InvoiceLinesSummary } from "./invoice-lines-summary";
+import { InvoiceStatus } from "./invoice-status";
+
+const EDIT_FORM_ID = "invoice-edit-form";
+
+export function InvoiceDetail({
+  record,
+  companyName,
+  customers,
+  seller,
+  actions,
+  onSaved,
+  onCustomerSaved,
+  onCancelNew,
+}: {
+  record: InvoiceRecord | null;
+  companyName: string;
+  customers: BillingCustomer[];
+  seller: BillingParty;
+  actions: InvoiceActions;
+  onSaved: (record: InvoiceRecord) => void;
+  onCustomerSaved: (customer: BillingCustomer) => void;
+  onCancelNew: () => void;
+}) {
+  const invoice: Invoice = record?.invoice ?? emptyInvoice(seller);
+  const voided = record?.voided ?? null;
+  const status = voided ? "void" : invoice.payment ? "paid" : invoice.issuedAt ? "issued" : "draft";
+  const shareToken = status === "draft" || status === "void" ? null : record?.shareToken;
+  const invoiceNumber =
+    record?.number ?? (record ? t("invoices.draftInvoice") : t("invoices.newInvoice"));
+  const voidReasonId = useId();
+  const [draftId] = useState(() => record?.id ?? crypto.randomUUID());
+  const [terms, setTerms] = useState<InvoiceTerms>(invoice);
+  const [openBuyerAddress, setOpenBuyerAddress] = useState(false);
+  const [editing, setEditing] = useState(record === null);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [confirmation, setConfirmation] = useState<InvoiceRecord | null>(null);
+  const [voiding, setVoiding] = useState(false);
+  const [voidReason, setVoidReason] = useState("");
+  const [voidError, setVoidError] = useState("");
+  const [voidPending, setVoidPending] = useState(false);
+  const currency = invoiceCurrency(invoice);
+  const draftCurrency = invoiceCurrency(terms);
+  const amount = parseMoney(invoice.amount, currency);
+
+  function update(patch: Partial<InvoiceTerms>) {
+    setTerms((current) => ({ ...current, ...patch }));
+    setError("");
+    setMessage("");
+  }
+
+  async function save() {
+    setPending(true);
+    try {
+      const validated = validateInvoiceTerms(terms);
+      const result = await actions.saveDraft(draftId, record?.version ?? null, validated);
+      if ("error" in result) {
+        setError(result.error);
+        setConflict(Boolean(result.conflict));
+        return;
+      }
+      setTerms(result.data.invoice);
+      setError("");
+      setMessage(t("invoices.draftSaved"));
+      setEditing(false);
+      onSaved(result.data);
+    } catch (reason) {
+      setError(invoiceValidationMessage(reason, t("invoices.draftSaveFailed")));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function reviewIssue(event: MouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    try {
+      validateInvoiceForIssue(invoice);
+      if (record) setConfirmation(record);
+    } catch (reason) {
+      setOpenBuyerAddress(
+        Boolean(invoice.customer && (!invoice.buyer || missingBillingAddressField(invoice.buyer))),
+      );
+      setTerms(invoice);
+      setEditing(true);
+      setMessage("");
+      setError(invoiceValidationMessage(reason, t("invoices.checkBillingDetails")));
+    }
+  }
+
+  function selectCustomer(customer: BillingCustomer) {
+    update({ buyer: customer, customer: customer.name });
+  }
+
+  function cancelEdits() {
+    if (!record) {
+      onCancelNew();
+      return;
+    }
+    setTerms(invoice);
+    setEditing(false);
+    setError("");
+  }
+
+  return (
+    <div className="min-w-0">
+      <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1>{invoiceNumber}</h1>
+            <InvoiceStatus status={status} />
+          </div>
+          <p className="mt-1 text-body text-muted-foreground">{invoice.customer}</p>
+          {invoice.payment && record ? (
+            <ButtonLink
+              href={`/app/companies/${record.companyId}/transactions?item=${encodeURIComponent(invoice.payment.lineId)}`}
+              variant="ghost"
+              size="sm"
+              className="mt-2 -ml-2"
+            >
+              {t("invoices.viewPaymentTransaction")}
+            </ButtonLink>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {editing && status === "draft" ? (
+            <>
+              <Button disabled={pending} onClick={cancelEdits}>
+                {t("invoices.cancelEdits")}
+              </Button>
+              <Button type="submit" form={EDIT_FORM_ID} variant="primary" loading={pending}>
+                {t("invoices.saveDraft")}
+              </Button>
+            </>
+          ) : status === "draft" ? (
+            <>
+              <Button
+                leadingIcon={<Pencil />}
+                onClick={() => {
+                  setOpenBuyerAddress(false);
+                  setTerms(invoice);
+                  setEditing(true);
+                }}
+              >
+                {t("invoices.editDraft")}
+              </Button>
+              <Button variant="primary" leadingIcon={<Send />} onClick={reviewIssue}>
+                {t("invoices.reviewAndIssue")}
+              </Button>
+            </>
+          ) : (
+            <div className="text-right">
+              <p className="text-caption text-muted-foreground">{t("invoices.total")}</p>
+              <p className="text-title font-medium tracking-[-0.02em] tabular-nums">
+                <MoneyAmount value={amount} />
+              </p>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {message ? <Feedback title={message} tone="success" className="mb-6" /> : null}
+      {voided ? (
+        <Feedback title={t("invoices.voidedBannerTitle")} tone="warning" className="mb-6">
+          <p>{voided.reason}</p>
+          <p className="mt-1 text-caption">
+            {t("invoices.voidedBannerMeta", {
+              date: formatDate(voided.voidedAt.slice(0, 10)),
+              name: voided.voidedByName,
+            })}
+          </p>
+        </Feedback>
+      ) : null}
+
+      {editing && status === "draft" ? (
+        <form
+          id={EDIT_FORM_ID}
+          className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void save();
+          }}
+        >
+          <fieldset disabled={pending} className="m-0 grid min-w-0 gap-6 border-0 p-0">
+            <InvoiceLinesEditor
+              currency={draftCurrency}
+              sections={invoiceSections(terms)}
+              onChange={(sections) => update({ sections })}
+            />
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button disabled={pending} onClick={cancelEdits}>
+                {t("invoices.cancelEdits")}
+              </Button>
+              <Button type="submit" variant="secondary" loading={pending}>
+                {t("invoices.saveDraft")}
+              </Button>
+            </div>
+          </fieldset>
+
+          <fieldset disabled={pending} className="m-0 grid min-w-0 gap-4 border-0 p-0">
+            {error ? (
+              <Feedback title={t("invoices.checkTheInvoice")} tone="danger">
+                {error}
+              </Feedback>
+            ) : null}
+
+            <BuyerPicker
+              openAddress={openBuyerAddress}
+              value={
+                terms.buyer ?? {
+                  id: "",
+                  name: terms.customer,
+                  addressLine1: "",
+                  addressLine2: "",
+                  city: "",
+                  postalCode: "",
+                  country: "",
+                  email: "",
+                }
+              }
+              customers={customers}
+              onSelect={selectCustomer}
+              onSave={async (customer) => {
+                const result = await actions.saveCustomer(customer);
+                if ("error" in result) throw new Error(result.error);
+                onCustomerSaved(result.data);
+                selectCustomer(result.data);
+                setOpenBuyerAddress(false);
+              }}
+            />
+
+            <Card aria-labelledby="invoice-details-heading">
+              <CardHeader>
+                <CardTitle id="invoice-details-heading">{t("invoices.invoiceDetails")}</CardTitle>
+              </CardHeader>
+              <CardBody className="grid gap-4">
+                <TextField
+                  id="invoice-description"
+                  label={t("invoices.description")}
+                  required
+                  value={terms.description.replace(/\r?\n|\r/g, " ")}
+                  onChange={(event) => update({ description: event.currentTarget.value })}
+                />
+                <TextField
+                  id="invoice-issue-date"
+                  label={t("invoices.date")}
+                  type="date"
+                  required
+                  value={terms.issueDate}
+                  onChange={(event) => update({ issueDate: event.currentTarget.value })}
+                />
+                <TextField
+                  id="invoice-due-date"
+                  label={t("invoices.paymentDue")}
+                  type="date"
+                  required
+                  value={terms.dueDate}
+                  onChange={(event) => update({ dueDate: event.currentTarget.value })}
+                />
+                <div className="grid gap-1.5">
+                  <label
+                    htmlFor="invoice-currency"
+                    className="text-body font-medium text-foreground"
+                  >
+                    {t("invoices.currency")}
+                  </label>
+                  <NativeSelect
+                    id="invoice-currency"
+                    value={draftCurrency}
+                    onChange={(event) =>
+                      update({ currency: event.currentTarget.value as Currency })
+                    }
+                  >
+                    {currencies.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </CardBody>
+            </Card>
+
+            {record && !sameBillingParty(terms.seller, seller) ? (
+              <Button onClick={() => update({ seller })}>{t("invoices.useCurrentSeller")} </Button>
+            ) : null}
+            <SellerEditor
+              value={terms.seller ?? seller}
+              onSave={(party) => update({ seller: party })}
+            />
+          </fieldset>
+        </form>
+      ) : (
+        <div
+          className={`grid min-w-0 items-start gap-6 ${shareToken ? "lg:grid-cols-[minmax(0,1fr)_320px]" : "max-w-4xl"}`}
+        >
+          <Card as="article">
+            <div className="border-b border-border bg-subtle/60 px-6 py-5">
+              <div className="grid gap-5 sm:grid-cols-2">
+                <div>
+                  <p className="text-caption text-muted-foreground">{t("invoices.from")}</p>
+                  {invoice.seller ? <SellerDetails value={invoice.seller} /> : <p>{companyName}</p>}
+                </div>
+                <div>
+                  <p className="text-caption text-muted-foreground">{t("invoices.billTo")}</p>
+                  {invoice.buyer ? (
+                    <PartyDetails value={invoice.buyer} />
+                  ) : (
+                    <p>{invoice.customer}</p>
+                  )}
+                </div>
+              </div>
+              <dl className="m-0 mt-5 grid grid-cols-3 gap-4 border-t border-border/80 pt-4">
+                <div>
+                  <dt className="text-caption text-muted-foreground">{t("invoices.date")}</dt>
+                  <dd className="m-0 mt-0.5 text-body font-medium text-foreground">
+                    {formatDate(invoice.issueDate)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-caption text-muted-foreground">{t("invoices.paymentDue")}</dt>
+                  <dd className="m-0 mt-0.5 text-body font-medium text-foreground">
+                    {formatDate(invoice.dueDate)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-caption text-muted-foreground">{t("invoices.currency")}</dt>
+                  <dd className="m-0 mt-0.5 text-body font-medium text-foreground">{currency}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="px-6 py-6">
+              <h2 className="mb-5 whitespace-pre-line break-words text-section font-medium text-foreground">
+                {invoice.description}
+              </h2>
+              <InvoiceLinesSummary terms={invoice} />
+              <InvoicePaymentInstructions seller={invoice.seller} />
+            </div>
+
+            <div className="flex flex-wrap items-baseline justify-end gap-4 border-t border-border bg-subtle/40 px-6 py-4">
+              <div className="flex items-baseline gap-4">
+                <span className="text-body font-medium text-muted-foreground">
+                  {t("invoices.total")}
+                </span>
+                <span className="text-title font-medium tracking-[-0.02em] tabular-nums">
+                  <MoneyAmount value={amount} />
+                </span>
+              </div>
+            </div>
+          </Card>
+
+          {shareToken ? (
+            <aside className="grid min-w-0 gap-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle>{t("invoices.shareInvoice")}</CardTitle>
+                </CardHeader>
+                <CardBody className="grid gap-3">
+                  <ButtonLink
+                    href={`/i/${shareToken}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    leadingIcon={<ExternalLink />}
+                  >
+                    {t("invoices.openInvoice")}
+                  </ButtonLink>
+                  <Button
+                    leadingIcon={<Copy />}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          new URL(`/i/${shareToken}`, location.origin).href,
+                        );
+                        setMessage(t("invoices.invoiceLinkCopied"));
+                      } catch {
+                        setError(t("invoices.copyLinkFailed"));
+                      }
+                    }}
+                  >
+                    {t("invoices.copyLink")}
+                  </Button>
+                  <p className="text-caption text-muted-foreground">{t("invoices.sharingHelp")} </p>
+                  {status === "issued" && record && actions.voidInvoice ? (
+                    <div className="border-t border-border pt-3">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        leadingIcon={<Ban />}
+                        className="w-full justify-start text-destructive hover:text-destructive"
+                        onClick={() => {
+                          setVoidReason("");
+                          setVoidError("");
+                          setVoiding(true);
+                        }}
+                      >
+                        {t("invoices.voidInvoice")}
+                      </Button>
+                    </div>
+                  ) : null}
+                </CardBody>
+              </Card>
+            </aside>
+          ) : null}
+        </div>
+      )}
+
+      {error && !editing ? (
+        <Feedback title={t("invoices.updateFailed")} tone="danger" className="mt-4">
+          {error}
+        </Feedback>
+      ) : null}
+      {conflict ? (
+        <Button className="mt-3" onClick={() => location.reload()}>
+          {t("invoices.reloadSavedInvoice")}
+        </Button>
+      ) : null}
+      {confirmation ? (
+        <InvoiceConfirmation
+          companyName={companyName}
+          terms={confirmation.invoice}
+          onClose={() => setConfirmation(null)}
+          onConfirm={() =>
+            actions.issue(confirmation.id, confirmation.version, confirmation.invoice)
+          }
+          onConfirmed={(issued) => {
+            setConfirmation(null);
+            setMessage(t("invoices.invoiceIssued"));
+            onSaved(issued);
+          }}
+        />
+      ) : null}
+      {voiding && record && actions.voidInvoice ? (
+        <Dialog
+          eyebrow={companyName}
+          title={t("invoices.voidInvoiceTitle", { number: record.number ?? "" })}
+          onClose={() => {
+            if (!voidPending) setVoiding(false);
+          }}
+        >
+          <div className="grid gap-5 p-6">
+            <p className="text-body text-muted-foreground">{t("invoices.voidInvoiceHelp")}</p>
+            <div className="grid gap-1.5">
+              <label htmlFor={voidReasonId} className="text-body font-medium">
+                {t("invoices.voidReason")}
+              </label>
+              <Textarea
+                id={voidReasonId}
+                required
+                maxLength={MAX_REVERSAL_REASON_LENGTH}
+                placeholder={t("invoices.voidReasonPlaceholder")}
+                value={voidReason}
+                disabled={voidPending}
+                onChange={(event) => setVoidReason(event.currentTarget.value)}
+              />
+            </div>
+            {voidError ? (
+              <Feedback tone="danger" title={t("invoices.voidFailed")}>
+                <p>{voidError}</p>
+              </Feedback>
+            ) : null}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button onClick={() => setVoiding(false)} disabled={voidPending}>
+                {t("invoices.keepInvoice")}
+              </Button>
+              <Button
+                variant="danger"
+                leadingIcon={<Ban />}
+                loading={voidPending}
+                disabled={!voidReason.trim()}
+                onClick={async () => {
+                  const trimmed = voidReason.trim();
+                  if (!trimmed || voidPending || !actions.voidInvoice) return;
+                  setVoidPending(true);
+                  setVoidError("");
+                  try {
+                    const result = await actions.voidInvoice(record.id, record.version, trimmed);
+                    if ("error" in result) {
+                      setVoidError(result.error);
+                    } else {
+                      setVoiding(false);
+                      setMessage(t("invoices.invoiceVoided"));
+                      onSaved(result.data);
+                    }
+                  } catch {
+                    setVoidError(t("invoices.voidFailed"));
+                  } finally {
+                    setVoidPending(false);
+                  }
+                }}
+              >
+                {t("invoices.confirmVoid")}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}
+
+function emptyInvoice(seller: BillingParty): InvoiceTerms {
+  const date = new Date().toISOString().slice(0, 10);
+  return {
+    customer: "",
+    description: "",
+    amount: "0.00",
+    currency: "GBP",
+    issueDate: date,
+    dueDate: invoiceDueDate(date, seller.paymentTermsDays),
+    seller,
+    sections: [
+      {
+        id: "new-section",
+        title: t("invoices.services"),
+        lines: [{ id: "new-line", description: "", quantity: "1", rate: "0.00", unit: "" }],
+      },
+    ],
+  };
+}

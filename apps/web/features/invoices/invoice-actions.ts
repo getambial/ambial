@@ -1,0 +1,22 @@
+import type { BillingCustomer, InvoiceTerms } from "@ambial/core/invoices";
+import type { InvoiceRecord } from "@/lib/invoices";
+
+export type InvoiceActionResult<T> = { data: T } | { error: string; conflict?: boolean };
+export type InvoiceActions = {
+  saveDraft: (
+    id: string | null,
+    version: number | null,
+    terms: InvoiceTerms,
+  ) => Promise<InvoiceActionResult<InvoiceRecord>>;
+  issue: (
+    id: string,
+    version: number,
+    terms: InvoiceTerms,
+  ) => Promise<InvoiceActionResult<InvoiceRecord>>;
+  saveCustomer: (customer: BillingCustomer) => Promise<InvoiceActionResult<BillingCustomer>>;
+  voidInvoice?: (
+    id: string,
+    version: number,
+    reason: string,
+  ) => Promise<InvoiceActionResult<InvoiceRecord>>;
+};

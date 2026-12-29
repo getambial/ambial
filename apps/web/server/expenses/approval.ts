@@ -1,0 +1,168 @@
+import { t } from "@/i18n/server";
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { serializeMoney } from "@ambial/core/money";
+import type { PoolClient } from "pg";
+import {
+  type ApprovedExpense,
+  MAX_EXPENSE_DESCRIPTION_LENGTH,
+  type RecordExpenseInput,
+} from "../../lib/expenses";
+import type { SerializedStatementRow } from "../../lib/statement-import";
+import { statementExpenseAmount } from "../imports/expense-amount";
+
+import { StoreError } from "@/server/store-error";
+
+export class ExpenseStoreError extends StoreError {}
+
+export type ExpenseTransaction = {
+  evidence: SerializedStatementRow;
+  evidence_hash: string;
+  provider: string;
+};
+
+export function validateExpenseDetails(
+  input: Pick<RecordExpenseInput, "category" | "expenseDescription">,
+) {
+  if (
+    input.expenseDescription !== undefined &&
+    (typeof input.expenseDescription !== "string" ||
+      input.expenseDescription.length > MAX_EXPENSE_DESCRIPTION_LENGTH)
+  ) {
+    throw new ExpenseStoreError("validation", t("server.expenseDescriptionTooLong"));
+  }
+  if (typeof input.category !== "string" || !input.category.trim())
+    throw new ExpenseStoreError("validation", t("server.expenseCategoryRequired"));
+  return input.expenseDescription?.trim() || null;
+}
+
+export async function activeExpenseCategory(
+  client: PoolClient,
+  companyId: string,
+  input: Pick<RecordExpenseInput, "category" | "categoryName">,
+) {
+  const category = await client.query<{ name: string; archived: boolean }>(
+    "SELECT name, archived FROM company_expense_category WHERE company_id = $1 AND id = $2 FOR SHARE",
+    [companyId, input.category],
+  );
+  const selectedCategory = category.rows[0];
+  if (!selectedCategory || selectedCategory.archived)
+    throw new ExpenseStoreError("validation", t("server.expenseCategoryInactive"));
+  if (typeof input.categoryName !== "string" || selectedCategory.name !== input.categoryName)
+    throw new ExpenseStoreError("conflict", t("server.expenseCategoryChanged"));
+  return selectedCategory.name;
+}
+
+export async function insertExpense(
+  client: PoolClient,
+  userId: string,
+  companyId: string,
+  input: RecordExpenseInput,
+  row: ExpenseTransaction,
+  expenseDescription: string | null,
+  categoryName: string,
+): Promise<ApprovedExpense> {
+  const amount = statementExpenseAmount(row.provider, row.evidence);
+  if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
+  const serialized = serializeMoney(amount);
+  const previous = await client.query<{ active: boolean; category: string }>(
+    "SELECT active, category FROM statement_expense WHERE company_id = $1 AND transaction_id = $2 FOR UPDATE",
+    [companyId, input.transactionId],
+  );
+  if (previous.rows[0]) {
+    const latestChange = await client.query<{
+      revision: number;
+      to_category: string;
+      to_category_name: string;
+    }>(
+      `SELECT revision, to_category, to_category_name FROM statement_expense_category_change
+       WHERE company_id = $1 AND transaction_id = $2 ORDER BY revision DESC LIMIT 1`,
+      [companyId, input.transactionId],
+    );
+    const latest = latestChange.rows[0];
+    if (latest) {
+      await client.query(
+        `UPDATE statement_expense
+         SET active = true, evidence_hash = $3, approved_by = $4, approved_at = CURRENT_TIMESTAMP, expense_description = $5
+         WHERE company_id = $1 AND transaction_id = $2`,
+        [companyId, input.transactionId, input.evidenceHash, userId, expenseDescription],
+      );
+      if (latest.to_category !== input.category) {
+        const approvalId = `reactivate-${randomUUID()}`;
+        await client.query(
+          `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, $4::jsonb)`,
+          [
+            companyId,
+            userId,
+            approvalId,
+            JSON.stringify({
+              reactivated: true,
+              transactionId: input.transactionId,
+              category: input.category,
+              categoryName,
+            }),
+          ],
+        );
+        await client.query(
+          `INSERT INTO statement_expense_category_change
+             (company_id, transaction_id, revision, from_category, from_category_name,
+              to_category, to_category_name, changed_by, approval_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            companyId,
+            input.transactionId,
+            latest.revision + 1,
+            latest.to_category,
+            latest.to_category_name,
+            input.category,
+            categoryName,
+            userId,
+            approvalId,
+          ],
+        );
+      }
+    } else {
+      await client.query(
+        `UPDATE statement_expense
+         SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
+             approved_at = CURRENT_TIMESTAMP, expense_description = $6
+         WHERE company_id = $1 AND transaction_id = $2`,
+        [
+          companyId,
+          input.transactionId,
+          input.evidenceHash,
+          input.category,
+          userId,
+          expenseDescription,
+        ],
+      );
+    }
+  } else {
+    await client.query(
+      "INSERT INTO statement_expense (transaction_id, company_id, evidence_hash, category, currency, minor_units, expense_date, description, approved_by, expense_description) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      [
+        input.transactionId,
+        companyId,
+        input.evidenceHash,
+        input.category,
+        serialized.currency,
+        serialized.minorUnits,
+        row.evidence.completedDate,
+        row.evidence.description,
+        userId,
+        expenseDescription,
+      ],
+    );
+  }
+  return {
+    transactionId: input.transactionId,
+    description: row.evidence.description,
+    ...(expenseDescription ? { expenseDescription } : {}),
+    date: row.evidence.completedDate,
+    category: input.category,
+    categoryName,
+    amount: serialized,
+  };
+}

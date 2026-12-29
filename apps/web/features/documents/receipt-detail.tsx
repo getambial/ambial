@@ -1,0 +1,252 @@
+"use client";
+
+import { t } from "@/i18n";
+import { rich } from "@/i18n/rich";
+import { useId, useState } from "react";
+import { useRouter } from "next/navigation";
+import { formatMoney } from "@/components/money/format-money";
+import { PersonalReceiptDialog } from "@/features/personal-expenses/personal-receipt-dialog";
+import { deserializeMoney } from "@ambial/core/money";
+import { ArrowRight } from "lucide-react";
+import { MoneyAmount } from "@/components/money/money-amount";
+import {
+  Badge,
+  Button,
+  ButtonLink,
+  DetailPanel,
+  DetailSection,
+  SummaryList,
+  NativeSelect,
+  SearchField,
+} from "@/components/ui";
+import { useCompany } from "@/features/shell/shell-context";
+import type { PersonalExpense } from "@/lib/personal-expenses";
+import type { Receipt } from "@/lib/receipts";
+import type { ImportedStatementRow } from "@/lib/statement-import";
+import { formatDate } from "@/lib/format";
+import { ReceiptPreview } from "./receipt-preview";
+
+export function ReceiptDetail({
+  receipt,
+  transaction,
+  personalExpense,
+  personalExpenses = [],
+  canRecordPersonalExpense = false,
+  onPaidPersonally,
+  hasTransactions,
+  onClose,
+  onLink,
+  onUnlink,
+}: {
+  receipt: Receipt;
+  transaction?: ImportedStatementRow;
+  personalExpense?: PersonalExpense;
+  personalExpenses?: PersonalExpense[];
+  canRecordPersonalExpense?: boolean;
+  onPaidPersonally?: () => void;
+  hasTransactions: boolean;
+  onClose: () => void;
+  onLink: () => void;
+  onUnlink: () => void;
+}) {
+  const { companyId, path } = useCompany();
+  const router = useRouter();
+  const id = useId();
+  const [choosingExpense, setChoosingExpense] = useState(false);
+  const [query, setQuery] = useState("");
+  const [expenseId, setExpenseId] = useState("");
+  const [review, setReview] = useState<{
+    expense: PersonalExpense;
+    mode: "link" | "unlink";
+  } | null>(null);
+  const choices = personalExpenses.filter((expense) =>
+    [
+      expense.supplier,
+      expense.purpose,
+      expense.date,
+      formatDate(expense.date),
+      expense.amount.currency,
+      formatMoney(deserializeMoney(expense.amount)),
+    ]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase()),
+  );
+  const selectedExpense = choices.find((expense) => expense.id === expenseId);
+  return (
+    <>
+      <DetailPanel
+        className="lg:max-h-[calc(100dvh-32px)]"
+        eyebrow={t("documents.receipt")}
+        title={receipt.fileName}
+        meta={
+          <Badge tone={receipt.transactionId || receipt.personalExpenseId ? "success" : "neutral"}>
+            {receipt.transactionId || receipt.personalExpenseId
+              ? t("documents.linked")
+              : t("documents.unmatched")}
+          </Badge>
+        }
+        onClose={onClose}
+        closeLabel={t("documents.closeDocument")}
+        footer={
+          receipt.personalExpenseId ? (
+            <ButtonLink
+              href={path(`/transactions?personalExpense=${receipt.personalExpenseId}`)}
+              variant="primary"
+              trailingIcon={<ArrowRight />}
+            >
+              {t("documents.openPersonalExpense")}
+            </ButtonLink>
+          ) : receipt.transactionId ? (
+            <ButtonLink
+              href={path(`/transactions?item=${receipt.transactionId}`)}
+              variant="primary"
+              trailingIcon={<ArrowRight />}
+            >
+              {t("documents.openTransaction")}
+            </ButtonLink>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <Button variant="primary" onClick={onLink} disabled={!hasTransactions}>
+                {t("documents.findTransaction")}
+              </Button>
+              {canRecordPersonalExpense && onPaidPersonally && (
+                <Button onClick={onPaidPersonally}>{t("documents.iPaidPersonally")}</Button>
+              )}
+            </div>
+          )
+        }
+      >
+        <ReceiptPreview companyId={companyId} receipt={receipt} />
+        <DetailSection
+          title={t(personalExpense ? "documents.personalExpense" : "documents.bankTransaction")}
+          action={
+            personalExpense || receipt.transactionId ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  personalExpense
+                    ? setReview({ expense: personalExpense, mode: "unlink" })
+                    : onUnlink()
+                }
+              >
+                {t("documents.unlinkReceipt")}
+              </Button>
+            ) : undefined
+          }
+        >
+          {personalExpense ? (
+            <SummaryList
+              items={[
+                { label: t("documents.supplier"), value: personalExpense.supplier },
+                { label: t("documents.paidBy"), value: personalExpense.paidByName },
+                { label: t("documents.date"), value: formatDate(personalExpense.date) },
+                { label: t("documents.category"), value: personalExpense.categoryName },
+                { label: t("documents.businessPurpose"), value: personalExpense.purpose },
+                {
+                  label: t("documents.amount"),
+                  value: <MoneyAmount value={deserializeMoney(personalExpense.amount)} />,
+                },
+              ]}
+            />
+          ) : transaction ? (
+            <SummaryList
+              items={[
+                { label: t("documents.statementLine"), value: transaction.description },
+                { label: t("documents.date"), value: formatDate(transaction.completedDate) },
+                {
+                  label: t("documents.wallet"),
+                  value: `${transaction.account} · ${transaction.amount.currency}`,
+                },
+                {
+                  label: t("documents.amount"),
+                  value: <MoneyAmount value={deserializeMoney(transaction.amount)} />,
+                },
+              ]}
+            />
+          ) : (
+            <p className="text-body text-muted-foreground">
+              {hasTransactions
+                ? t("documents.chooseThePaymentThisReceiptBelongsTo")
+                : rich("documents.importStatementPrompt", {
+                    link: (
+                      <a
+                        className="text-foreground underline underline-offset-4"
+                        href={path("/bank-accounts/import")}
+                      >
+                        {t("documents.importStatement")}
+                      </a>
+                    ),
+                  })}
+            </p>
+          )}
+        </DetailSection>
+        {!receipt.transactionId && !receipt.personalExpenseId && personalExpenses.length > 0 && (
+          <DetailSection title={t("documents.recordedPersonalExpense")}>
+            <Button size="sm" onClick={() => setChoosingExpense(!choosingExpense)}>
+              {t("documents.linkRecordedExpense")}
+            </Button>
+            {choosingExpense && (
+              <div className="grid gap-3">
+                <SearchField
+                  label={t("documents.searchPersonalExpenses")}
+                  placeholder={t("documents.personalExpenseSearchPlaceholder")}
+                  value={query}
+                  onChange={(event) => {
+                    setQuery(event.currentTarget.value);
+                    setExpenseId("");
+                  }}
+                />
+                <label htmlFor={id} className="text-caption font-medium">
+                  {t("documents.recordedPersonalExpense")}
+                </label>
+                <NativeSelect
+                  id={id}
+                  value={expenseId}
+                  onChange={(event) => setExpenseId(event.currentTarget.value)}
+                >
+                  <option value="">{t("documents.choosePersonalExpense")}</option>
+                  {choices.map((expense) => (
+                    <option key={expense.id} value={expense.id}>
+                      {formatDate(expense.date)} · {expense.supplier} ·{" "}
+                      {formatMoney(deserializeMoney(expense.amount))}
+                    </option>
+                  ))}
+                </NativeSelect>
+                {!choices.length && (
+                  <p className="text-caption text-muted-foreground">
+                    {t("documents.noPersonalExpensesFound")}
+                  </p>
+                )}
+                <Button
+                  size="sm"
+                  disabled={!selectedExpense}
+                  onClick={() => {
+                    if (selectedExpense) setReview({ expense: selectedExpense, mode: "link" });
+                  }}
+                >
+                  {t("documents.reviewPersonalReceiptLink")}
+                </Button>
+              </div>
+            )}
+          </DetailSection>
+        )}
+      </DetailPanel>
+      {review && (
+        <PersonalReceiptDialog
+          companyId={companyId}
+          expense={review.expense}
+          mode={review.mode}
+          receipt={receipt}
+          onClose={() => setReview(null)}
+          onSaved={() => {
+            setReview(null);
+            setChoosingExpense(false);
+            router.refresh();
+          }}
+        />
+      )}
+    </>
+  );
+}

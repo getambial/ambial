@@ -1,0 +1,66 @@
+{
+  "name": "@ambial/core",
+  "version": "0.0.0",
+  "description": "Exact-integer multi-currency accounting primitives and balance sheet reporting for Ambial.",
+  "homepage": "https://github.com/getambial/ambial/tree/main/packages/core",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getambial/ambial.git",
+    "directory": "packages/core"
+  },
+  "bugs": {
+    "url": "https://github.com/getambial/ambial/issues"
+  },
+  "engines": {
+    "node": ">=24.22.1 <25"
+  },
+  "type": "module",
+  "exports": {
+    "./money": "./src/money/index.ts",
+    "./invoices": "./src/invoices/index.ts",
+    "./expenses": "./src/expenses/index.ts",
+    "./reporting": "./src/reporting/index.ts",
+    "./exchanges": "./src/exchanges/index.ts",
+    "./loans": "./src/loans/index.ts"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "pnpm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "license": "AGPL-3.0-only",
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./money": {
+        "types": "./dist/money/index.d.ts",
+        "import": "./dist/money/index.js"
+      },
+      "./invoices": {
+        "types": "./dist/invoices/index.d.ts",
+        "import": "./dist/invoices/index.js"
+      },
+      "./expenses": {
+        "types": "./dist/expenses/index.d.ts",
+        "import": "./dist/expenses/index.js"
+      },
+      "./reporting": {
+        "types": "./dist/reporting/index.d.ts",
+        "import": "./dist/reporting/index.js"
+      },
+      "./exchanges": {
+        "types": "./dist/exchanges/index.d.ts",
+        "import": "./dist/exchanges/index.js"
+      },
+      "./loans": {
+        "types": "./dist/loans/index.d.ts",
+        "import": "./dist/loans/index.js"
+      }
+    }
+  }
+}

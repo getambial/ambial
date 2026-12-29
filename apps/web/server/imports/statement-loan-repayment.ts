@@ -1,0 +1,11 @@
+import { isFeeFreeWalletDebit, type MovementEvidence } from "./revolut/movement";
+
+export function isStatementLoanRepayment(
+  provider: string,
+  row: Omit<MovementEvidence, "exchangeRate">,
+): boolean {
+  if (!isFeeFreeWalletDebit(row)) return false;
+  if (provider === "revolut") return row.type === "TRANSFER" || row.type === "CARD_PAYMENT";
+  if (provider === "csv") return row.type === "DEBIT";
+  return false;
+}

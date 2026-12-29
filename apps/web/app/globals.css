@@ -1,0 +1,184 @@
+@import "tailwindcss" source(none);
+@import "./tokens.css";
+
+@source "../features";
+@source "../components";
+@source ".";
+
+@theme inline {
+  --color-background: var(--ctx-color-surface);
+  --color-foreground: var(--ctx-color-text);
+  --color-card: var(--ctx-color-surface);
+  --color-card-foreground: var(--ctx-color-text);
+  --color-popover: var(--ctx-color-surface);
+  --color-popover-foreground: var(--ctx-color-text);
+  --color-muted: var(--ctx-color-shell);
+  --color-muted-foreground: var(--ctx-color-text-secondary);
+  --color-faint: var(--ctx-color-text-muted);
+  --color-border: var(--ctx-color-border);
+  --color-input: var(--ctx-color-border-strong);
+  --color-primary: var(--ctx-color-accent);
+  --color-primary-hover: var(--ctx-color-accent-hover);
+  --color-primary-foreground: var(--ctx-color-on-accent);
+  --color-secondary: var(--ctx-color-shell);
+  --color-secondary-foreground: var(--ctx-color-text);
+  --color-accent: var(--ctx-color-accent-soft);
+  --color-accent-foreground: var(--ctx-color-accent);
+  --color-selection: var(--ctx-color-selection);
+  --color-avatar: var(--ctx-color-avatar);
+  --color-data: var(--ctx-color-data);
+  --color-destructive: var(--ctx-color-danger);
+  --color-destructive-hover: var(--ctx-color-danger-hover);
+  --color-destructive-foreground: var(--ctx-color-on-accent);
+  --color-success: var(--ctx-color-success);
+  --color-success-soft: var(--ctx-color-success-soft);
+  --color-warning: var(--ctx-color-warning);
+  --color-warning-soft: var(--ctx-color-warning-soft);
+  --color-danger-soft: var(--ctx-color-danger-soft);
+  --color-canvas: var(--ctx-color-canvas);
+  --color-shell: var(--ctx-color-shell);
+  --color-subtle: var(--ctx-color-surface-subtle);
+  --color-focus: var(--ctx-color-focus);
+  --color-ring: var(--ctx-color-focus);
+  --color-brand-mint: var(--ctx-color-brand-mint);
+  --font-sans: var(--ctx-font-sans);
+  --font-mono: var(--ctx-font-mono);
+  --spacing: var(--ctx-space-1);
+  --text-xs: var(--ctx-text-caption);
+  --text-xs--line-height: var(--ctx-leading-caption);
+  --text-sm: var(--ctx-text-caption);
+  --text-sm--line-height: var(--ctx-leading-caption);
+  --text-base: var(--ctx-text-body);
+  --text-base--line-height: var(--ctx-leading-body);
+  --text-caption: var(--ctx-text-caption);
+  --text-caption--line-height: var(--ctx-leading-caption);
+  --text-body: var(--ctx-text-body);
+  --text-body--line-height: var(--ctx-leading-body);
+  --text-emphasis: var(--ctx-text-emphasis);
+  --text-emphasis--line-height: var(--ctx-leading-body);
+  --text-section: var(--ctx-text-section);
+  --text-section--line-height: var(--ctx-leading-section);
+  --text-title: var(--ctx-text-title);
+  --text-title--line-height: var(--ctx-leading-title);
+  --text-display: var(--ctx-text-display);
+  --text-display--line-height: var(--ctx-leading-display);
+  --text-hero: var(--ctx-text-hero);
+  --text-hero--line-height: var(--ctx-leading-hero);
+  --font-weight-normal: var(--ctx-weight-regular);
+  --font-weight-medium: var(--ctx-weight-medium);
+  --font-weight-semibold: var(--ctx-weight-semibold);
+  --radius-sm: var(--ctx-radius-sm);
+  --radius-md: var(--ctx-radius-md);
+  --radius-lg: var(--ctx-radius-lg);
+  --radius-shell: var(--ctx-radius-shell);
+  --radius-floating: var(--ctx-radius-floating);
+  --radius-full: var(--ctx-radius-pill);
+  --shadow-surface: var(--ctx-shadow-surface);
+  --shadow-node: var(--ctx-shadow-node);
+  --shadow-action: var(--ctx-shadow-action);
+  --shadow-overlay: var(--ctx-shadow-overlay);
+  --shadow-floating: var(--ctx-shadow-floating);
+}
+
+@layer base {
+  html {
+    @apply font-sans antialiased;
+  }
+  body {
+    @apply m-0 bg-background text-body text-foreground;
+    font-variant-numeric: tabular-nums;
+  }
+  h1 {
+    @apply text-title font-medium tracking-[-0.03em];
+  }
+  h2 {
+    @apply text-section font-medium tracking-[-0.025em];
+  }
+  h3 {
+    @apply text-body font-medium;
+  }
+  small {
+    @apply text-caption;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  :is(button, a, input, select, textarea, [tabindex]):focus-visible {
+    @apply outline-2 outline-offset-2 outline-focus;
+  }
+  :is(input, select, textarea):disabled {
+    @apply cursor-not-allowed bg-muted;
+  }
+
+  /* Thin scrollbars with a clear track, so scroll areas sit quietly on the stage. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ctx-scrollbar-thumb) transparent;
+  }
+  /* Safari has no scrollbar-color; give its WebKit scrollbar the same look. */
+  @supports not (scrollbar-color: auto) {
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      border: 3px solid transparent;
+      border-radius: 999px;
+      background: var(--ctx-scrollbar-thumb) padding-box;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background-color: var(--ctx-scrollbar-thumb-hover);
+    }
+  }
+}
+
+/* OS accessibility preferences apply across feature compositions. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: OS reduced-motion preferences must override utility animations. */
+    scroll-behavior: auto !important;
+    /* biome-ignore lint/complexity/noImportantStyles: OS reduced-motion preferences must override utility animations. */
+    animation-duration: 0.001ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: OS reduced-motion preferences must override utility animations. */
+    animation-iteration-count: 1 !important;
+    /* biome-ignore lint/complexity/noImportantStyles: OS reduced-motion preferences must override utility animations. */
+    transition-duration: 0.001ms !important;
+  }
+}
+@media (pointer: coarse) {
+  :is(button, input, select) {
+    min-height: 44px;
+  }
+}
+
+@font-face {
+  font-family: Geist;
+  src: url("/fonts/geist.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}

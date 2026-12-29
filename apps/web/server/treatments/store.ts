@@ -1,0 +1,353 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { deserializeMoney } from "@ambial/core/money";
+import type { Pool, PoolClient } from "pg";
+import { t } from "@/i18n/server";
+import type { SerializedStatementRow } from "../../lib/statement-import";
+import {
+  type BankTreatment,
+  type BankTreatmentKind,
+  MAX_REVERSAL_REASON_LENGTH,
+  MAX_TREATMENT_NOTE_LENGTH,
+  type RecordBankTreatmentInput,
+  type ReverseBankExpenseInput,
+  type ReverseBankTreatmentInput,
+} from "../../lib/treatments";
+import { companyTransaction } from "../company-transaction";
+import { requireLoanBusinessProfile } from "../director-loans/account";
+import { DirectorLoanError } from "../director-loans/error";
+import { activeExpenseCategory, ExpenseStoreError } from "../expenses/approval";
+import { findActiveClassification } from "../imports/classification-guard";
+import { eligibleBankTreatments } from "../imports/statement-treatment";
+import { BankTreatmentError } from "./error";
+
+const validKinds = new Set<BankTreatmentKind>([
+  "other-income",
+  "expense-refund",
+  "dividend",
+  "tax-payment",
+]);
+
+function validateReason(reason: unknown): string {
+  if (typeof reason !== "string") {
+    throw new BankTreatmentError("validation", t("server.reversalReasonRequired"));
+  }
+  const trimmed = reason.trim();
+  if (!trimmed || trimmed.length > MAX_REVERSAL_REASON_LENGTH) {
+    throw new BankTreatmentError("validation", t("server.reversalReasonRequired"));
+  }
+  return trimmed;
+}
+
+async function requireUkLtdProfile(client: PoolClient, companyId: string) {
+  try {
+    await requireLoanBusinessProfile(client, companyId);
+  } catch (error) {
+    if (error instanceof DirectorLoanError) {
+      throw new BankTreatmentError("validation", t("server.treatmentDividendProfileRequired"));
+    }
+    throw error;
+  }
+}
+
+export function bankTreatmentStore(database: Pool) {
+  const scoped = companyTransaction(
+    database,
+    () => new BankTreatmentError("not-found", t("server.companyUnavailable")),
+  );
+
+  return {
+    async recordTreatment(
+      userId: string,
+      companyId: string,
+      input: RecordBankTreatmentInput,
+    ): Promise<BankTreatment> {
+      return scoped(userId, companyId, async (client) => {
+        if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim()) {
+          throw new BankTreatmentError("validation", t("server.treatmentApprovalRequired"));
+        }
+        if (
+          typeof input.transactionId !== "string" ||
+          !input.transactionId.trim() ||
+          typeof input.evidenceHash !== "string" ||
+          !input.evidenceHash.trim()
+        ) {
+          throw new BankTreatmentError("validation", t("server.treatmentApprovalRequired"));
+        }
+        if (!validKinds.has(input.kind)) {
+          throw new BankTreatmentError("validation", t("server.treatmentKindInvalid"));
+        }
+        if (
+          input.note !== undefined &&
+          (typeof input.note !== "string" || input.note.length > MAX_TREATMENT_NOTE_LENGTH)
+        ) {
+          throw new BankTreatmentError("validation", t("server.treatmentNoteTooLong"));
+        }
+        const note = input.note?.trim() || null;
+
+        // Idempotency check by (company_id, approved_by, approval_id)
+        const existingApproval = await client.query<{
+          id: string;
+          transaction_id: string;
+          evidence_hash: string;
+          kind: BankTreatmentKind;
+          category: string | null;
+          category_name: string | null;
+          note: string | null;
+          currency: "GBP" | "EUR" | "USD";
+          minor_units: string;
+          approved_at: Date;
+        }>(
+          `SELECT s.id, s.transaction_id, s.evidence_hash, s.kind, s.category, c.name AS category_name,
+                  s.note, s.currency, s.minor_units, s.approved_at
+           FROM statement_treatment s
+           LEFT JOIN company_expense_category c ON c.company_id = s.company_id AND c.id = s.category
+           WHERE s.company_id = $1 AND s.approved_by = $2 AND s.approval_id = $3`,
+          [companyId, userId, input.approvalId],
+        );
+        const prior = existingApproval.rows[0];
+        if (prior) {
+          const expectedCategory =
+            input.kind === "expense-refund" ? (input.category ?? null) : null;
+          if (
+            prior.transaction_id !== input.transactionId ||
+            prior.evidence_hash !== input.evidenceHash ||
+            prior.kind !== input.kind ||
+            prior.category !== expectedCategory ||
+            prior.note !== note
+          ) {
+            throw new BankTreatmentError("conflict", t("server.treatmentApprovalConflict"));
+          }
+          return {
+            id: prior.id,
+            kind: prior.kind,
+            category: prior.category,
+            categoryName: prior.category_name,
+            note: prior.note,
+            amount: { currency: prior.currency, minorUnits: prior.minor_units },
+            approvedAt: prior.approved_at.toISOString(),
+          };
+        }
+
+        const txResult = await client.query<{
+          evidence: SerializedStatementRow;
+          evidence_hash: string;
+          provider: string;
+        }>(
+          "SELECT evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          [companyId, input.transactionId],
+        );
+        const tx = txResult.rows[0];
+        if (!tx) throw new BankTreatmentError("not-found", t("server.transactionUnavailable"));
+        if (tx.evidence_hash !== input.evidenceHash) {
+          throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
+        }
+
+        const allowed = eligibleBankTreatments(tx.provider, tx.evidence);
+        if (!allowed.includes(input.kind)) {
+          throw new BankTreatmentError("validation", t("server.treatmentIneligible"));
+        }
+
+        if (input.kind === "dividend") {
+          await requireUkLtdProfile(client, companyId);
+        }
+
+        let categoryId: string | null = null;
+        let categoryName: string | null = null;
+        if (input.kind === "expense-refund") {
+          if (typeof input.category !== "string" || !input.category.trim()) {
+            throw new BankTreatmentError("validation", t("server.expenseCategoryRequired"));
+          }
+          try {
+            categoryName = await activeExpenseCategory(client, companyId, {
+              category: input.category,
+              categoryName: input.categoryName ?? "",
+            });
+          } catch (error) {
+            if (error instanceof ExpenseStoreError) {
+              throw new BankTreatmentError(error.code, error.message);
+            }
+            throw error;
+          }
+          categoryId = input.category;
+        }
+
+        const conflict = await findActiveClassification(client, companyId, [input.transactionId]);
+        if (conflict) {
+          throw new BankTreatmentError("conflict", t("server.treatmentAlreadyClassified"));
+        }
+
+        const movement = deserializeMoney(tx.evidence.amount);
+        const magnitude = movement.minorUnits < 0n ? -movement.minorUnits : movement.minorUnits;
+        const id = randomUUID();
+        const inserted = await client.query<{ approved_at: Date }>(
+          `INSERT INTO statement_treatment (
+             id, company_id, transaction_id, evidence_hash, kind, category,
+             currency, minor_units, treatment_date, description, note, approved_by, approval_id
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+           RETURNING approved_at`,
+          [
+            id,
+            companyId,
+            input.transactionId,
+            input.evidenceHash,
+            input.kind,
+            categoryId,
+            movement.currency,
+            magnitude.toString(),
+            tx.evidence.completedDate,
+            tx.evidence.description,
+            note,
+            userId,
+            input.approvalId,
+          ],
+        );
+        return {
+          id,
+          kind: input.kind,
+          category: categoryId,
+          categoryName,
+          note,
+          amount: { currency: movement.currency, minorUnits: magnitude.toString() },
+          approvedAt: (inserted.rows[0]?.approved_at ?? new Date()).toISOString(),
+        };
+      });
+    },
+
+    async reverseTreatment(
+      userId: string,
+      companyId: string,
+      input: ReverseBankTreatmentInput,
+    ): Promise<void> {
+      return scoped(userId, companyId, async (client) => {
+        const reason = validateReason(input?.reason);
+        if (
+          typeof input?.transactionId !== "string" ||
+          !input.transactionId.trim() ||
+          typeof input?.treatmentId !== "string" ||
+          !input.treatmentId.trim() ||
+          typeof input?.evidenceHash !== "string" ||
+          !input.evidenceHash.trim()
+        ) {
+          throw new BankTreatmentError("validation", t("server.treatmentNotFound"));
+        }
+        const tx = await client.query<{ evidence_hash: string }>(
+          "SELECT evidence_hash FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          [companyId, input.transactionId],
+        );
+        if (!tx.rows[0])
+          throw new BankTreatmentError("not-found", t("server.transactionUnavailable"));
+        if (tx.rows[0].evidence_hash !== input.evidenceHash) {
+          throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
+        }
+        const existing = await client.query<{
+          id: string;
+          kind: BankTreatmentKind;
+          active: boolean;
+        }>(
+          "SELECT id, kind, active FROM statement_treatment WHERE company_id = $1 AND id = $2 AND transaction_id = $3 FOR UPDATE",
+          [companyId, input.treatmentId, input.transactionId],
+        );
+        const treatment = existing.rows[0];
+        if (!treatment?.active) {
+          throw new BankTreatmentError("conflict", t("server.treatmentNotFound"));
+        }
+        await client.query(
+          "UPDATE statement_treatment SET active = false WHERE company_id = $1 AND id = $2",
+          [companyId, treatment.id],
+        );
+        await client.query(
+          `INSERT INTO statement_treatment_reversal (
+             id, company_id, treatment_id, transaction_id, kind, reason, reversed_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            randomUUID(),
+            companyId,
+            treatment.id,
+            input.transactionId,
+            treatment.kind,
+            reason,
+            userId,
+          ],
+        );
+      });
+    },
+
+    async reverseExpense(
+      userId: string,
+      companyId: string,
+      input: ReverseBankExpenseInput,
+    ): Promise<void> {
+      return scoped(userId, companyId, async (client) => {
+        const reason = validateReason(input?.reason);
+        if (
+          typeof input?.transactionId !== "string" ||
+          !input.transactionId.trim() ||
+          typeof input?.evidenceHash !== "string" ||
+          !input.evidenceHash.trim()
+        ) {
+          throw new BankTreatmentError("validation", t("server.expenseNotFoundToReverse"));
+        }
+        const tx = await client.query<{ evidence_hash: string }>(
+          "SELECT evidence_hash FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          [companyId, input.transactionId],
+        );
+        if (!tx.rows[0])
+          throw new BankTreatmentError("not-found", t("server.transactionUnavailable"));
+        if (tx.rows[0].evidence_hash !== input.evidenceHash) {
+          throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
+        }
+        const current = await client.query<{
+          category: string;
+          category_name: string | null;
+          expense_description: string | null;
+          evidence_hash: string;
+          currency: string;
+          minor_units: string;
+          expense_date: string;
+          approved_by: string;
+          approved_at: Date;
+        }>(
+          `SELECT e.category, c.name AS category_name, e.expense_description, e.evidence_hash,
+                  e.currency, e.minor_units, e.expense_date::text, e.approved_by, e.approved_at
+           FROM current_statement_expense e
+           LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
+           WHERE e.company_id = $1 AND e.transaction_id = $2`,
+          [companyId, input.transactionId],
+        );
+        const expense = current.rows[0];
+        if (!expense) {
+          throw new BankTreatmentError("conflict", t("server.expenseNotFoundToReverse"));
+        }
+        await client.query(
+          "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
+          [companyId, input.transactionId],
+        );
+        await client.query(
+          `INSERT INTO statement_expense_reversal (
+             id, company_id, transaction_id, previous_category, previous_category_name,
+             previous_description, evidence_hash, currency, minor_units, expense_date,
+             originally_approved_by, originally_approved_at, reason, reversed_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            randomUUID(),
+            companyId,
+            input.transactionId,
+            expense.category,
+            expense.category_name ?? "Category unavailable",
+            expense.expense_description,
+            expense.evidence_hash,
+            expense.currency,
+            expense.minor_units,
+            expense.expense_date,
+            expense.approved_by,
+            expense.approved_at,
+            reason,
+            userId,
+          ],
+        );
+      });
+    },
+  };
+}

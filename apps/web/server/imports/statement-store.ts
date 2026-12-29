@@ -1,0 +1,575 @@
+import { t } from "@/i18n/server";
+import "server-only";
+
+import { createHash, randomUUID } from "node:crypto";
+import { pairExchangeLegs } from "@ambial/core/exchanges";
+import { type Currency, type SerializedMoney, serializeMoney } from "@ambial/core/money";
+import type { Pool, PoolClient } from "pg";
+import { companyReadOnly, companyTransaction } from "../company-transaction";
+import type {
+  CsvColumnMapping,
+  CsvHeaderInspection,
+  ExpenseCategoryChange,
+  ImportedStatementRow,
+  ImportedWallet,
+  ImportResult,
+  PreviewStatementRow,
+  RecentStatementImport,
+  SerializedStatementRow,
+  StatementPreview,
+  StatementProvider,
+} from "../../lib/statement-import";
+import { MAX_STATEMENT_BYTES } from "../../lib/statement-import";
+import type { StatementReportRow } from "../../lib/statement-report";
+import type { MatchedStripePayout } from "../../lib/stripe-payouts";
+import type { BankReversalEntry, BankTreatment } from "../../lib/treatments";
+import { isStatementLoanRepayment } from "./statement-loan-repayment";
+import { isStatementPayment } from "./statement-payment";
+import { eligibleBankTreatments } from "./statement-treatment";
+import { statementExpenseAmount } from "./expense-amount";
+import { inspectBankCsv, readGenericBankCsv } from "./csv/read-statement";
+import { revolutExchangeLeg } from "./revolut/exchange-leg";
+import { readRevolutStatement } from "./revolut/read-statement";
+import type { StatementRow } from "./statement-row";
+
+import { StoreError } from "@/server/store-error";
+
+export class StatementImportError extends StoreError {}
+
+function hash(value: string) {
+  return createHash("sha256").update(value).digest("hex");
+}
+function calendarDate(value: string) {
+  const date = new Date(`${value}T00:00:00Z`);
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    value >= "0001-01-01" &&
+    Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+}
+function identity(row: SerializedStatementRow) {
+  return JSON.stringify([row.account, row.amount.currency, row.transactionId]);
+}
+function evidenceHash(row: SerializedStatementRow) {
+  const { rowNumber: _, ...evidence } = row;
+  return hash(JSON.stringify(evidence));
+}
+function serializeRows(rows: StatementRow[]): SerializedStatementRow[] {
+  return rows.map((row) => ({
+    ...row,
+    amount: serializeMoney(row.amount),
+    paymentAmount: serializeMoney(row.paymentAmount),
+    originalAmount: serializeMoney(row.originalAmount),
+    fee: serializeMoney(row.fee),
+    balance: serializeMoney(row.balance),
+  }));
+}
+function checkInputSize(input: string) {
+  if (typeof input !== "string" || Buffer.byteLength(input, "utf8") > MAX_STATEMENT_BYTES) {
+    throw new StatementImportError("validation", t("server.statementTooLarge"));
+  }
+}
+function read(input: string): SerializedStatementRow[] {
+  checkInputSize(input);
+  try {
+    const rows = readRevolutStatement(input);
+    if (!rows.length) throw new Error(t("server.statementEmpty"));
+    return serializeRows(rows);
+  } catch (error) {
+    throw new StatementImportError(
+      "validation",
+      error instanceof Error ? error.message : t("server.statementInvalid"),
+    );
+  }
+}
+function readGeneric(input: string, mapping: CsvColumnMapping): SerializedStatementRow[] {
+  checkInputSize(input);
+  try {
+    const rows = readGenericBankCsv(input, mapping);
+    if (!rows.length) throw new Error(t("server.statementEmpty"));
+    return serializeRows(rows);
+  } catch (error) {
+    throw new StatementImportError(
+      "validation",
+      error instanceof Error ? error.message : t("server.statementInvalid"),
+    );
+  }
+}
+function genericFileHash(input: string, mapping: CsvColumnMapping) {
+  return hash(JSON.stringify({ input, mapping }));
+}
+
+type StoredRow = {
+  id: string;
+  evidence: SerializedStatementRow;
+  imported_at: Date;
+  evidence_hash: string;
+  provider: string;
+  expense_category: string | null;
+  expense_category_name: string | null;
+  expense_description: string | null;
+  category_revision: number | null;
+  category_history: ExpenseCategoryChange[] | null;
+  director_loan: boolean;
+  director_loan_repayment: boolean;
+  matched_invoice: { id: string; number: string } | null;
+  matched_stripe_payout: MatchedStripePayout | null;
+  treatment: BankTreatment | null;
+  reversal_history: BankReversalEntry[] | null;
+};
+
+export async function queryTransactions(
+  client: PoolClient,
+  companyId: string,
+  period?: { from: string; to: string },
+): Promise<ImportedStatementRow[]> {
+  const params = period ? [companyId, period.from, period.to] : [companyId];
+  const dateFilter = period ? " AND t.completed_date BETWEEN $2::date AND $3::date" : "";
+  const rows = await client.query<StoredRow>(
+    `WITH category_histories AS (
+       SELECT h.transaction_id,
+              jsonb_agg(jsonb_build_object(
+                'revision', h.revision, 'fromCategoryName', h.from_category_name,
+                'toCategoryName', h.to_category_name, 'changedAt', h.changed_at,
+                'changedByName', u.name
+              ) ORDER BY h.revision DESC) AS history
+       FROM statement_expense_category_change h
+       JOIN "user" u ON u.id = h.changed_by
+       WHERE h.company_id = $1
+       GROUP BY h.transaction_id
+     ),
+     reversal_histories AS (
+       SELECT transaction_id, jsonb_agg(rev ORDER BY rev->>'reversedAt' DESC) AS history
+       FROM (
+         SELECT er.transaction_id, jsonb_build_object(
+           'id', er.id, 'kind', 'expense', 'reason', er.reason,
+           'reversedAt', er.reversed_at, 'reversedByName', u.name
+         ) AS rev
+         FROM statement_expense_reversal er
+         JOIN "user" u ON u.id = er.reversed_by
+         WHERE er.company_id = $1
+         UNION ALL
+         SELECT tr.transaction_id, jsonb_build_object(
+           'id', tr.id, 'kind', tr.kind, 'reason', tr.reason,
+           'reversedAt', tr.reversed_at, 'reversedByName', u.name
+         ) AS rev
+         FROM statement_treatment_reversal tr
+         JOIN "user" u ON u.id = tr.reversed_by
+         WHERE tr.company_id = $1
+         UNION ALL
+         SELECT sr.transaction_id, jsonb_build_object(
+           'id', sr.id, 'kind', 'stripe-payout', 'reason', sr.reason,
+           'reversedAt', sr.reversed_at, 'reversedByName', u.name
+         ) AS rev
+         FROM stripe_payout_match_reversal sr
+         JOIN "user" u ON u.id = sr.reversed_by
+         WHERE sr.company_id = $1
+         UNION ALL
+         SELECT mr.transaction_id, jsonb_build_object(
+           'id', mr.id, 'kind', 'invoice-payment', 'reason', mr.reason,
+           'reversedAt', mr.reversed_at, 'reversedByName', u.name
+         ) AS rev
+         FROM invoice_payment_match_reversal mr
+         JOIN "user" u ON u.id = mr.reversed_by
+         WHERE mr.company_id = $1
+         UNION ALL
+         SELECT ar.transaction_id, jsonb_build_object(
+           'id', ar.id, 'kind', 'director-loan', 'reason', ar.reason,
+           'reversedAt', ar.reversed_at, 'reversedByName', u.name
+         ) AS rev
+         FROM director_loan_advance_reversal ar
+         JOIN "user" u ON u.id = ar.reversed_by
+         WHERE ar.company_id = $1
+         UNION ALL
+         SELECT rr.transaction_id, jsonb_build_object(
+           'id', rr.id, 'kind', 'loan-repayment', 'reason', rr.reason,
+           'reversedAt', rr.reversed_at, 'reversedByName', u.name
+         ) AS rev
+         FROM director_loan_repayment_reversal rr
+         JOIN "user" u ON u.id = rr.reversed_by
+         WHERE rr.company_id = $1
+       ) combined
+       GROUP BY transaction_id
+     )
+     SELECT t.id, t.evidence, t.imported_at, t.evidence_hash, t.provider, e.category AS expense_category,
+            c.name AS expense_category_name, e.expense_description, e.category_revision,
+            CASE WHEN e.category_revision > 0 THEN ch.history END AS category_history,
+            loan.transaction_id IS NOT NULL AS director_loan,
+            repayment.transaction_id IS NOT NULL AS director_loan_repayment,
+            CASE WHEN i.id IS NOT NULL THEN jsonb_build_object('id', i.id, 'number', i.number) END AS matched_invoice,
+            CASE WHEN sp.id IS NOT NULL THEN jsonb_build_object(
+              'matchId', sp.id, 'batchId', sp.batch_id, 'payoutId', sp.payout_id,
+              'payoutDate', sp.payout_date::text, 'transactionCount', sp.transaction_count,
+              'grossSales', jsonb_build_object('currency', sp.currency, 'minorUnits', sp.gross_sales_minor_units::text),
+              'refunds', jsonb_build_object('currency', sp.currency, 'minorUnits', sp.refunds_minor_units::text),
+              'fees', jsonb_build_object('currency', sp.currency, 'minorUnits', sp.fees_minor_units::text),
+              'net', jsonb_build_object('currency', sp.currency, 'minorUnits', sp.net_minor_units::text)
+            ) END AS matched_stripe_payout,
+            CASE WHEN st.id IS NOT NULL THEN jsonb_build_object(
+              'id', st.id, 'kind', st.kind, 'category', st.category,
+              'categoryName', stc.name, 'note', st.note,
+              'amount', jsonb_build_object('currency', st.currency, 'minorUnits', st.minor_units),
+              'approvedAt', st.approved_at
+            ) END AS treatment,
+            rh.history AS reversal_history
+     FROM statement_transaction t
+     LEFT JOIN current_statement_expense e ON e.transaction_id = t.id AND e.company_id = t.company_id
+     LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
+     LEFT JOIN category_histories ch ON ch.transaction_id = t.id
+     LEFT JOIN reversal_histories rh ON rh.transaction_id = t.id
+     LEFT JOIN active_statement_treatment st ON st.company_id = t.company_id AND st.transaction_id = t.id
+     LEFT JOIN company_expense_category stc ON stc.company_id = st.company_id AND stc.id = st.category
+     LEFT JOIN active_stripe_payout_match sp ON sp.company_id = t.company_id AND sp.transaction_id = t.id
+     LEFT JOIN active_director_loan_repayment repayment ON repayment.company_id = t.company_id AND repayment.transaction_id = t.id
+     LEFT JOIN active_director_loan_advance loan ON loan.company_id = t.company_id AND loan.transaction_id = t.id
+     LEFT JOIN active_invoice_payment_match m ON m.company_id = t.company_id AND m.transaction_id = t.id
+     LEFT JOIN invoice i ON i.company_id = m.company_id AND i.id = m.invoice_id
+     WHERE t.company_id = $1${dateFilter}
+     ORDER BY t.completed_date DESC, t.imported_at DESC, t.row_number, t.id`,
+    params,
+  );
+  const exchanges = rows.rows.flatMap((row) => {
+    const leg = row.provider === "revolut" ? revolutExchangeLeg(row.id, row.evidence) : null;
+    return leg ? [leg] : [];
+  });
+  const pairs = pairExchangeLegs(exchanges);
+  const exchangeIds = new Set(exchanges.map((leg) => leg.id));
+  const rowsById = new Map(rows.rows.map((row) => [row.id, row]));
+  return rows.rows.map((row): ImportedStatementRow => {
+    const counterpartId = pairs.get(row.id);
+    const counterpart = counterpartId ? rowsById.get(counterpartId) : undefined;
+    const expense = statementExpenseAmount(row.provider, row.evidence);
+    const hasTreatment = Boolean(row.treatment) || Boolean(row.matched_stripe_payout);
+    const unclassified =
+      row.expense_category === null &&
+      !row.director_loan &&
+      !row.director_loan_repayment &&
+      !row.matched_invoice &&
+      !hasTreatment;
+    const eligibleTreatments = unclassified
+      ? eligibleBankTreatments(row.provider, row.evidence)
+      : [];
+    return {
+      ...row.evidence,
+      id: row.id,
+      provider: row.provider as StatementProvider,
+      importedAt: row.imported_at.toISOString(),
+      evidenceHash: row.evidence_hash,
+      matchedInvoice: row.matched_invoice,
+      ...(row.matched_stripe_payout ? { matchedStripePayout: row.matched_stripe_payout } : {}),
+      treatment: row.treatment,
+      ...(eligibleTreatments.length ? { eligibleTreatments } : {}),
+      ...(row.reversal_history?.length ? { reversalHistory: row.reversal_history } : {}),
+      directorLoan: row.director_loan,
+      directorLoanRepayment: row.director_loan_repayment,
+      repaymentEligible:
+        !row.director_loan_repayment &&
+        !hasTreatment &&
+        row.expense_category === null &&
+        isStatementLoanRepayment(row.provider, row.evidence),
+      paymentEligible:
+        !row.director_loan &&
+        !row.matched_invoice &&
+        !hasTreatment &&
+        isStatementPayment(row.provider, row.evidence.type, row.evidence.amount),
+      expenseCategory: row.expense_category,
+      expenseCategoryName: row.expense_category_name,
+      expenseDescription: row.expense_description,
+      ...(row.category_revision !== null && {
+        expenseCategoryRevision: row.category_revision,
+        expenseCategoryHistory: row.category_history ?? [],
+      }),
+      expenseAmount:
+        expense && !row.director_loan_repayment && !hasTreatment ? serializeMoney(expense) : null,
+      ...(exchangeIds.has(row.id)
+        ? {
+            exchange: counterpart
+              ? {
+                  status: "paired",
+                  counterpart: {
+                    id: counterpart.id,
+                    account: counterpart.evidence.account,
+                    amount: counterpart.evidence.amount,
+                  },
+                }
+              : { status: "pending", counterpart: null },
+          }
+        : {}),
+      reviewable:
+        row.expense_category === null &&
+        !row.director_loan_repayment &&
+        !hasTreatment &&
+        expense !== null,
+    };
+  });
+}
+
+export async function queryStatementReport(
+  client: PoolClient,
+  companyId: string,
+  from: string,
+  to: string,
+): Promise<StatementReportRow[]> {
+  if (!calendarDate(from) || !calendarDate(to) || from > to) {
+    throw new StatementImportError("validation", t("server.dateRangeInvalid"));
+  }
+  const result = await client.query<{
+    provider: StatementProvider;
+    account: string;
+    currency: Currency;
+    first_date: string;
+    last_date: string;
+    row_count: number;
+    money_in: string;
+    money_out: string;
+    opening: string | null;
+    closing: string | null;
+  }>(
+    `WITH period_rows AS (
+       SELECT *, (evidence->'amount'->>'minorUnits')::numeric AS movement,
+         (evidence->'balance'->>'minorUnits')::numeric AS balance,
+         min(completed_date) OVER (PARTITION BY provider, account, currency) AS first_date,
+         max(completed_date) OVER (PARTITION BY provider, account, currency) AS last_date
+       FROM statement_transaction WHERE company_id = $1 AND completed_date BETWEEN $2::date AND $3::date
+     )
+     SELECT provider, account, currency, min(completed_date)::text AS first_date, max(completed_date)::text AS last_date,
+       count(*)::integer AS row_count,
+       coalesce(sum(movement) FILTER (WHERE movement > 0), 0)::text AS money_in,
+       coalesce(sum(movement) FILTER (WHERE movement < 0), 0)::text AS money_out,
+       CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = first_date) = 1
+         AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = first_date)
+         THEN ((array_agg(balance - movement ORDER BY completed_date, row_number DESC, id))[1])::text
+         ELSE NULL END AS opening,
+       CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = last_date) = 1
+         AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = last_date)
+         THEN ((array_agg(balance ORDER BY completed_date DESC, row_number, id))[1])::text
+         ELSE NULL END AS closing
+     FROM period_rows GROUP BY provider, account, currency ORDER BY account, currency, provider`,
+    [companyId, from, to],
+  );
+  return result.rows.map((row) => ({
+    provider: row.provider,
+    account: row.account,
+    currency: row.currency,
+    firstDate: row.first_date,
+    lastDate: row.last_date,
+    rowCount: row.row_count,
+    moneyIn: { currency: row.currency, minorUnits: row.money_in },
+    moneyOut: { currency: row.currency, minorUnits: row.money_out },
+    opening: row.opening === null ? null : { currency: row.currency, minorUnits: row.opening },
+    closing: row.closing === null ? null : { currency: row.currency, minorUnits: row.closing },
+  }));
+}
+
+export function statementStore(database: Pool) {
+  const scoped = companyTransaction(
+    database,
+    () => new StatementImportError("not-found", t("server.companyUnavailable")),
+  );
+  const readOnly = companyReadOnly(
+    database,
+    () => new StatementImportError("not-found", t("server.companyUnavailable")),
+  );
+
+  async function classify(
+    client: PoolClient,
+    companyId: string,
+    provider: StatementProvider,
+    rows: SerializedStatementRow[],
+  ): Promise<PreviewStatementRow[]> {
+    const existing = await client.query<{
+      account: string;
+      currency: Currency;
+      source_id: string;
+      evidence_hash: string;
+    }>(
+      "SELECT account, currency, source_id, evidence_hash FROM statement_transaction WHERE company_id = $1 AND provider = $2 AND source_id = ANY($3::text[])",
+      [companyId, provider, rows.map((row) => row.transactionId)],
+    );
+    const seen = new Map(
+      existing.rows.map((row) => [
+        JSON.stringify([row.account, row.currency, row.source_id]),
+        row.evidence_hash,
+      ]),
+    );
+    return rows.map((row) => {
+      const key = identity(row);
+      const fingerprint = evidenceHash(row);
+      const previous = seen.get(key);
+      if (previous && previous !== fingerprint) {
+        throw new StatementImportError(
+          "conflict",
+          t("server.statementDuplicateRowChanged", { rowNumber: row.rowNumber }),
+        );
+      }
+      seen.set(key, fingerprint);
+      return { ...row, status: previous ? "duplicate" : "new" };
+    });
+  }
+
+  async function persistImport(
+    client: PoolClient,
+    userId: string,
+    companyId: string,
+    provider: StatementProvider,
+    parsed: SerializedStatementRow[],
+    fileHash: string,
+  ): Promise<ImportResult> {
+    await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
+    const rows = await classify(client, companyId, provider, parsed);
+    const newRows = rows.filter((row) => row.status === "new");
+    if (newRows.length) {
+      const inserts = newRows.map(({ status: _, ...row }) => ({
+        id: randomUUID(),
+        account: row.account,
+        currency: row.amount.currency,
+        source_id: row.transactionId,
+        completed_date: row.completedDate,
+        row_number: row.rowNumber,
+        evidence: row,
+        evidence_hash: evidenceHash(row),
+      }));
+      await client.query(
+        `INSERT INTO statement_transaction (id, company_id, provider, account, currency, source_id, completed_date, row_number, evidence, evidence_hash, source_file_hash, imported_by)
+         SELECT i.id, $1, $2, i.account, i.currency, i.source_id, i.completed_date, i.row_number, i.evidence, i.evidence_hash, $3, $4
+         FROM jsonb_to_recordset($5::jsonb) AS i(id text, account text, currency text, source_id text, completed_date date, row_number integer, evidence jsonb, evidence_hash text)`,
+        [companyId, provider, fileHash, userId, JSON.stringify(inserts)],
+      );
+    }
+    return { importedCount: newRows.length, duplicateCount: rows.length - newRows.length };
+  }
+
+  return {
+    async inspectCsv(
+      userId: string,
+      companyId: string,
+      input: string,
+    ): Promise<CsvHeaderInspection> {
+      return scoped(userId, companyId, async () => {
+        checkInputSize(input);
+        try {
+          return inspectBankCsv(input);
+        } catch (error) {
+          throw new StatementImportError(
+            "validation",
+            error instanceof Error ? error.message : t("server.statementInvalid"),
+          );
+        }
+      });
+    },
+    async preview(userId: string, companyId: string, input: string): Promise<StatementPreview> {
+      return scoped(userId, companyId, async (client) => {
+        const rows = await classify(client, companyId, "revolut", read(input));
+        const newCount = rows.filter((row) => row.status === "new").length;
+        return { fileHash: hash(input), rows, newCount, duplicateCount: rows.length - newCount };
+      });
+    },
+    async previewGenericCsv(
+      userId: string,
+      companyId: string,
+      input: string,
+      mapping: CsvColumnMapping,
+    ): Promise<StatementPreview> {
+      return scoped(userId, companyId, async (client) => {
+        const rows = await classify(client, companyId, "csv", readGeneric(input, mapping));
+        const newCount = rows.filter((row) => row.status === "new").length;
+        return {
+          fileHash: genericFileHash(input, mapping),
+          rows,
+          newCount,
+          duplicateCount: rows.length - newCount,
+        };
+      });
+    },
+    async confirm(
+      userId: string,
+      companyId: string,
+      input: string,
+      fileHash: string,
+    ): Promise<ImportResult> {
+      return scoped(userId, companyId, async (client) => {
+        const parsed = read(input);
+        if (hash(input) !== fileHash)
+          throw new StatementImportError("conflict", t("server.statementPreviewChanged"));
+        return persistImport(client, userId, companyId, "revolut", parsed, fileHash);
+      });
+    },
+    async confirmGenericCsv(
+      userId: string,
+      companyId: string,
+      input: string,
+      mapping: CsvColumnMapping,
+      fileHash: string,
+    ): Promise<ImportResult> {
+      return scoped(userId, companyId, async (client) => {
+        const parsed = readGeneric(input, mapping);
+        if (genericFileHash(input, mapping) !== fileHash)
+          throw new StatementImportError("conflict", t("server.statementPreviewChanged"));
+        return persistImport(client, userId, companyId, "csv", parsed, fileHash);
+      });
+    },
+    async listTransactions(userId: string, companyId: string): Promise<ImportedStatementRow[]> {
+      return readOnly(userId, companyId, (client) => queryTransactions(client, companyId));
+    },
+    async listWallets(userId: string, companyId: string): Promise<ImportedWallet[]> {
+      return readOnly(userId, companyId, async (client) => {
+        const rows = await client.query<{
+          provider: StatementProvider;
+          account: string;
+          currency: Currency;
+          row_count: number;
+          earliest_date: string;
+          latest_date: string;
+          latest_balance: SerializedMoney | null;
+        }>(
+          `WITH wallet_rows AS (
+             SELECT *, max(completed_date) OVER (PARTITION BY provider, account, currency) AS latest_date
+             FROM statement_transaction WHERE company_id = $1
+           )
+           SELECT provider, account, currency, count(*)::integer AS row_count,
+             min(completed_date)::text AS earliest_date, max(completed_date)::text AS latest_date,
+             CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
+               AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
+               THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
+               ELSE NULL END AS latest_balance
+           FROM wallet_rows GROUP BY provider, account, currency ORDER BY account, currency, provider`,
+          [companyId],
+        );
+        return rows.rows.map((row) => ({
+          provider: row.provider,
+          account: row.account,
+          currency: row.currency,
+          rowCount: row.row_count,
+          earliestDate: row.earliest_date,
+          latestDate: row.latest_date,
+          latestBalance: row.latest_balance,
+        }));
+      });
+    },
+    async listStatementReport(
+      userId: string,
+      companyId: string,
+      from: string,
+      to: string,
+    ): Promise<StatementReportRow[]> {
+      return readOnly(userId, companyId, (client) =>
+        queryStatementReport(client, companyId, from, to),
+      );
+    },
+    async listRecentImports(userId: string, companyId: string): Promise<RecentStatementImport[]> {
+      return readOnly(userId, companyId, async (client) => {
+        const rows = await client.query<{ imported_at: Date; row_count: number }>(
+          `SELECT imported_at, count(*)::integer AS row_count FROM statement_transaction
+           WHERE company_id = $1 GROUP BY source_file_hash, imported_at
+           ORDER BY imported_at DESC, source_file_hash LIMIT 5`,
+          [companyId],
+        );
+        return rows.rows.map((row) => ({
+          importedAt: row.imported_at.toISOString(),
+          rowCount: row.row_count,
+        }));
+      });
+    },
+  };
+}

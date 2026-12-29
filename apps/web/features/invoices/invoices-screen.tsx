@@ -1,0 +1,249 @@
+"use client";
+
+import { type BillingCustomer, type BillingParty, invoiceCurrency } from "@ambial/core/invoices";
+import { parseMoney } from "@ambial/core/money";
+import { ArrowLeft, Plus, ReceiptText } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+
+import { MoneyAmount } from "@/components/money/money-amount";
+import {
+  Button,
+  ButtonLink,
+  EmptyState,
+  NativeSelect,
+  PageHeader,
+  SearchField,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableRowLink,
+} from "@/components/ui";
+import { CompanyPage } from "@/features/shell/company-page";
+import { t } from "@/i18n";
+import { formatDate } from "@/lib/format";
+import type { InvoiceEditorDefaults, InvoiceRecord, InvoiceSummary } from "@/lib/invoices";
+import type { InvoiceActions } from "./invoice-actions";
+import { InvoiceDetail } from "./invoice-detail";
+import { InvoiceStatus } from "./invoice-status";
+
+type InvoiceFilterStatus = "" | "draft" | "issued" | "paid" | "void";
+
+function statusOf(item: InvoiceSummary): Exclude<InvoiceFilterStatus, ""> {
+  if (item.voided) return "void";
+  if (item.invoice.payment) return "paid";
+  if (item.invoice.issuedAt) return "issued";
+  return "draft";
+}
+
+export function InvoicesScreen({
+  companyId,
+  companyName,
+  invoices,
+  defaults,
+  selected,
+  selectedInvoice,
+  actions,
+}: {
+  companyId: string;
+  companyName: string;
+  invoices: InvoiceSummary[];
+  defaults: InvoiceEditorDefaults | null;
+  selected: string | undefined;
+  selectedInvoice: InvoiceRecord | null;
+  actions: InvoiceActions;
+}) {
+  const router = useRouter();
+  const base = `/app/companies/${companyId}/invoices`;
+  const [savedInvoice, setSavedInvoice] = useState<InvoiceRecord | null>(null);
+  const [customers, setCustomers] = useState(defaults?.customers ?? []);
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<InvoiceFilterStatus>("");
+  const seller: BillingParty = defaults?.seller ?? {
+    name: companyName,
+    email: "",
+    addressLine1: "",
+    addressLine2: "",
+    city: "",
+    postalCode: "",
+    country: "United Kingdom",
+  };
+  const serverRecord = selectedInvoice?.id === selected ? selectedInvoice : null;
+  const record =
+    savedInvoice &&
+    savedInvoice.id === selected &&
+    (savedInvoice.version > (serverRecord?.version ?? 0) ||
+      Boolean(savedInvoice.voided && !serverRecord?.voided))
+      ? savedInvoice
+      : serverRecord;
+  function saved(next: InvoiceRecord) {
+    setSavedInvoice(next);
+    if (selected === "new") router.replace(`${base}?invoice=${next.id}`);
+  }
+  function customerSaved(next: BillingCustomer) {
+    setCustomers((current) => [next, ...current.filter((item) => item.id !== next.id)]);
+  }
+  const search = query.trim().toLocaleLowerCase();
+  const visibleInvoices = invoices.filter((item) => {
+    if (statusFilter && statusOf(item) !== statusFilter) return false;
+    if (!search) return true;
+    return [
+      item.invoice.customer,
+      item.number ?? t("invoices.draft"),
+      item.invoice.description,
+      item.invoice.amount,
+      invoiceCurrency(item.invoice),
+    ]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(search);
+  });
+  return (
+    <CompanyPage>
+      {selected ? (
+        <>
+          <ButtonLink
+            href={base}
+            variant="ghost"
+            size="sm"
+            leadingIcon={<ArrowLeft />}
+            className="mb-4 -ml-2"
+          >
+            {t("invoices.invoices")}
+          </ButtonLink>
+          {record || selected === "new" ? (
+            <InvoiceDetail
+              key={record ? `${record.id}-${Boolean(record.invoice.issuedAt)}` : "new"}
+              record={record ?? null}
+              companyName={companyName}
+              customers={customers}
+              seller={seller}
+              actions={actions}
+              onSaved={saved}
+              onCustomerSaved={customerSaved}
+              onCancelNew={() => router.push(base)}
+            />
+          ) : (
+            <EmptyState
+              className="rounded-lg border border-border"
+              title={t("invoices.invoiceUnavailable")}
+              description={t("invoices.unavailableHelp")}
+            />
+          )}
+        </>
+      ) : (
+        <div>
+          <PageHeader
+            title={t("invoices.invoices")}
+            actions={
+              <ButtonLink
+                href={`${base}?invoice=new`}
+                size="sm"
+                variant="primary"
+                leadingIcon={<Plus />}
+              >
+                {t("invoices.newInvoice")}
+              </ButtonLink>
+            }
+          />
+          {invoices.length > 0 && (
+            <div className="mb-4 flex flex-wrap gap-2">
+              <SearchField
+                label={t("invoices.searchInvoices")}
+                placeholder={t("invoices.searchCustomerOrNumber")}
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+                className="min-w-[220px] flex-1 sm:max-w-[340px]"
+              />
+              <NativeSelect
+                aria-label={t("invoices.status")}
+                value={statusFilter}
+                onChange={(event) =>
+                  setStatusFilter(event.currentTarget.value as InvoiceFilterStatus)
+                }
+                className="w-auto max-w-full"
+              >
+                <option value="">{t("invoices.allStatuses")}</option>
+                <option value="draft">{t("invoices.draft")}</option>
+                <option value="issued">{t("invoices.issued")}</option>
+                <option value="paid">{t("invoices.paid")}</option>
+                <option value="void">{t("invoices.void")}</option>
+              </NativeSelect>
+            </div>
+          )}
+          {visibleInvoices.length ? (
+            <div className="rounded-lg border border-border">
+              <Table aria-label={t("invoices.invoices")}>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("invoices.invoice")}</TableHead>
+                    <TableHead className="max-sm:hidden">{t("invoices.dueDate")}</TableHead>
+                    <TableHead align="end">{t("invoices.amount")}</TableHead>
+                    <TableHead>{t("invoices.status")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {visibleInvoices.map((item) => (
+                    <TableRow interactive key={item.id}>
+                      <TableCell>
+                        <TableRowLink href={`${base}?invoice=${item.id}`} prefetch={false}>
+                          {item.invoice.customer}
+                        </TableRowLink>
+                        <p className="text-caption text-muted-foreground">
+                          {item.number ?? t("invoices.draft")} · {item.invoice.description}
+                        </p>
+                      </TableCell>
+                      <TableCell className="max-sm:hidden">
+                        {formatDate(item.invoice.dueDate)}
+                      </TableCell>
+                      <TableCell align="end">
+                        <MoneyAmount
+                          value={parseMoney(item.invoice.amount, invoiceCurrency(item.invoice))}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <InvoiceStatus status={statusOf(item)} />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          ) : invoices.length > 0 ? (
+            <EmptyState
+              className="rounded-lg border border-border"
+              title={t("invoices.noInvoicesMatchFilters")}
+              description={t("invoices.tryAnotherInvoiceFilter")}
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setQuery("");
+                    setStatusFilter("");
+                  }}
+                >
+                  {t("invoices.clearFilters")}
+                </Button>
+              }
+            />
+          ) : (
+            <EmptyState
+              className="rounded-lg border border-border"
+              icon={<ReceiptText />}
+              title={t("invoices.noInvoicesYet")}
+              description={t("invoices.emptyInvoicesHelp")}
+              action={
+                <ButtonLink href={`${base}?invoice=new`} variant="primary" leadingIcon={<Plus />}>
+                  {t("invoices.newInvoice")}
+                </ButtonLink>
+              }
+            />
+          )}
+        </div>
+      )}
+    </CompanyPage>
+  );
+}

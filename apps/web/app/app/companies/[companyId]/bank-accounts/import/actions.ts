@@ -1,0 +1,85 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import type { StatementActionResult } from "@/features/bank-accounts/statement-import";
+import { t } from "@/i18n";
+import { type CsvColumnMapping, MAX_STATEMENT_BYTES } from "@/lib/statement-import";
+import {
+  confirmCsvStatement,
+  confirmStatement,
+  inspectStatementCsv,
+  previewCsvStatement,
+  previewStatement,
+  StatementImportError,
+} from "@/server/imports/statements";
+import { getUser } from "@/server/session";
+
+async function run<T>(
+  form: FormData,
+  operation: (userId: string, input: string) => Promise<T>,
+): Promise<StatementActionResult<T>> {
+  const user = await getUser();
+  if (!user) return { error: t("banking.yourSessionHasEndedSignInAgainBefore") };
+  const file = form.get("file");
+  if (
+    !(file instanceof File) ||
+    !file.name.toLowerCase().endsWith(".csv") ||
+    file.size === 0 ||
+    file.size > MAX_STATEMENT_BYTES
+  )
+    return { error: t("banking.chooseARevolutBusinessCsvFileSmallerThan") };
+  try {
+    const input = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    return { data: await operation(user.id, input) };
+  } catch (error) {
+    if (error instanceof StatementImportError) return { error: error.message };
+    return {
+      error: t("banking.theStatementCouldNotBeImportedCheckThat"),
+    };
+  }
+}
+
+function revalidateImported(companyId: string) {
+  revalidatePath(`/app/companies/${companyId}/transactions`);
+  revalidatePath(`/app/companies/${companyId}/documents`);
+  revalidatePath(`/app/companies/${companyId}/bank-accounts`);
+  revalidatePath(`/app/companies/${companyId}`);
+  revalidatePath(`/app/companies/${companyId}/reports`);
+}
+
+export async function inspectStatementCsvAction(companyId: string, form: FormData) {
+  return run(form, (userId, input) => inspectStatementCsv(userId, companyId, input));
+}
+
+export async function previewStatementAction(companyId: string, form: FormData) {
+  return run(form, (userId, input) => previewStatement(userId, companyId, input));
+}
+
+export async function confirmStatementAction(companyId: string, form: FormData, fileHash: string) {
+  return run(form, async (userId, input) => {
+    const result = await confirmStatement(userId, companyId, input, fileHash);
+    revalidateImported(companyId);
+    return result;
+  });
+}
+
+export async function previewCsvStatementAction(
+  companyId: string,
+  form: FormData,
+  mapping: CsvColumnMapping,
+) {
+  return run(form, (userId, input) => previewCsvStatement(userId, companyId, input, mapping));
+}
+
+export async function confirmCsvStatementAction(
+  companyId: string,
+  form: FormData,
+  mapping: CsvColumnMapping,
+  fileHash: string,
+) {
+  return run(form, async (userId, input) => {
+    const result = await confirmCsvStatement(userId, companyId, input, mapping, fileHash);
+    revalidateImported(companyId);
+    return result;
+  });
+}

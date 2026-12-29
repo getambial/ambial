@@ -1,0 +1,62 @@
+# Ambial Core
+
+`@ambial/core` holds framework-independent business rules. It must not depend on UI, database, network, or provider adapters. Expose domain modules through explicit package subpaths.
+
+The initial `@ambial/core/money` module represents signed amounts as `bigint` minor units. GBP, EUR, and USD each use two decimal places. Parse decimal strings at input boundaries; serialize minor units as strings for JSON. Never convert monetary values through floating-point numbers.
+
+```ts
+import { parseMoney, serializeMoney } from "@ambial/core/money";
+
+serializeMoney(parseMoney("123.45", "GBP"));
+// { currency: 'GBP', minorUnits: '12345' }
+```
+
+`addMoney` adds amounts of one currency exactly. It throws when currencies differ, because unlike currencies need an explicit valuation first.
+
+```ts
+import { addMoney, parseMoney } from "@ambial/core/money";
+
+addMoney(parseMoney("200.00", "GBP"), parseMoney("-100.00", "GBP"));
+// { currency: 'GBP', minorUnits: 10000n }
+```
+
+Decimal input accepts an optional minus sign, a whole part without leading zeroes, and up to two fractional digits. Currency codes are uppercase. Extra precision is rejected, never rounded.
+
+Use `moneyDecimal(amount)` for a signed, exact decimal string. The web app's `MoneyAmount` component handles UK display formatting. Use the core currency catalogue for supported codes and symbols.
+
+`@ambial/core/invoices` owns line and section amounts, per-line rounding, issue validation and payment matching.
+
+Invoice input validation throws `InvoiceValidationError` with a stable `InvoiceValidationCode` and interpolation `values` where needed. Existing English `Error.message` diagnostics remain available to standalone consumers. The web application translates codes at its display boundary. `parseMoney` rejects invalid decimal input with `MoneyInputError`, a `TypeError` subclass with a stable `decimal-type` or `decimal-format` code. Currency and internal representation diagnostics retain their existing error contracts.
+
+`@ambial/core/expenses` provides expense settlement eligibility and exact performance totals. Each company manages its category catalogue in the web application. `expenseAmount` returns the positive full wallet debit for a negative `card-payment`, eligible `bank-transfer` or separately charged `bank-fee` movement; other movements return `null`. `cardExpenseAmount` retains its card-only contract. Source parsing and embedded fee evidence remain with the import adapter. For example, a standalone GBP -5.00 fee produces a GBP 5.00 expense, even when the statement's separate fee field is zero. An exchange carrying fee evidence remains a transfer and does not produce an expense through this helper.
+
+```ts
+import { cardExpenseAmount, expensePerformance } from "@ambial/core/expenses";
+import { parseMoney } from "@ambial/core/money";
+
+const expenses = cardExpenseAmount("card-payment", parseMoney("-12.34", "GBP"));
+if (expenses) {
+  expensePerformance(parseMoney("100.00", "GBP"), expenses);
+  // { income: GBP 10000n, expenses: GBP 1234n, profit: GBP 8766n }
+}
+```
+
+Performance subtracts expenses from income in the same currency. Unlike currencies require an explicit valuation before calling it.
+
+`@ambial/core/reporting` calculates income, approved expenses and profit per currency from supplied records. It accepts serialised amounts, so a client can pass records received as JSON. Its `balanceSheet(events, currency)` function accepts recorded activity through a cutoff date in a single currency. Each balance line includes signed contributions that link back to its source events. Supply positive amounts and use the event kind to indicate direction. Pass a stable wallet ID for bank movements and a stable payer ID for director movements. Omitting an ID groups those events together. Wallet overdrafts and amounts owed by individual directors are calculated before accounts are combined. The caller supplies complete activity and checks opening balances and currency coverage.
+
+`valueProfitAndLoss(entries, targetCurrency, rates)` converts invoice income, bank expenses and personal expenses into one reporting currency without changing their original amounts. Supply calendar dates as `YYYY-MM-DD` and positive decimal rates as `baseUnitsPerUnit`, meaning units of the target `baseCurrency` per unit of the original `currency`. For example, EUR 100.00 at GBP 0.85 per EUR produces GBP 85.00. The function uses the latest observation on or before each entry's date, up to seven calendar days old, and retains that observation's date and source URL with the converted entry. An amount already in the target currency needs no rate.
+
+Conversion uses exact arithmetic and rounds each entry to the nearest minor unit, with ties away from zero, before adding totals. At a rate of 0.5, two entries of EUR 0.01 each become GBP 0.01 each, totalling GBP 0.02. A signed correction of EUR -0.01 becomes GBP -0.01. Missing, future or older rates leave that entry's conversion `null` and increment `missingCount`. Only the affected income or expense subtotal becomes `null`; profit requires both subtotals. Empty input produces zero totals. Rates must be unique for each date, original currency and base currency, even when duplicate values agree. The core accepts supplied rates without fetching or choosing a provider.
+
+`valueCashBalances(balances, asOf, targetCurrency, rates)` values signed wallet closing balances at one cutoff date, using the same previous-rate selection, evidence retention and exact per-wallet rounding as profit and loss. Each input has an `id` and serialized `amount`. For example, GBP 100.00 plus EUR 200.00 at GBP 0.85 per EUR gives GBP 270.00. Negative balances reduce the total. A zero balance converts to zero without a rate; a missing rate for a nonzero balance makes the total `null`. The caller establishes the wallet closing balances and coverage; empty input returns zero and does not prove that bank evidence exists.
+
+`@ambial/core/exchanges` pairs imported currency exchange legs after an adapter identifies them as exchanges. `pairExchangeLegs` requires exactly two legs with the same provider and source reference, the same completion date, opposite nonzero wallet movements in different currencies, and reciprocal signed original and payment amounts. It returns counterpart IDs in a map. For example, an EUR -100.00 payment and a GBP 83.00 payment pair when each original amount matches the other payment. A GBP 82.00 wallet credit retains its fee without changing the pairing or recording an expense. One-sided or incompatible evidence stays unpaired until complete, matching evidence is supplied. Callers must supply the complete set from one company, with unique row IDs, before filtering or pagination.
+
+`@ambial/core/loans` previews a repayment from a signed withdrawal, the balance on its date and the lowest balance from that date onward. An earlier repayment must leave enough funds to cover later repayments in the same currency.
+
+## Standalone use
+
+From the repository root, run `pnpm install`, then `(cd packages/core && pnpm pack)`. Install the resulting tarball in a JavaScript or TypeScript project with `pnpm add /path/to/ambial-core-0.0.0.tgz`. Use the same subpath imports shown above. The archive includes ES modules, TypeScript declarations and the AGPL-3.0-only licence. It has no runtime dependencies.
+
+Run `node scripts/check-core-package.mjs` from the repository root to pack the library, install it in a temporary project and exercise all public entry points.

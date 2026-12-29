@@ -1,0 +1,75 @@
+import { t } from "@/i18n/server";
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import { isBusinessProfile, type BusinessProfile } from "../lib/business-profile";
+
+export type Company = { id: string; name: string; businessProfile: BusinessProfile | null };
+
+const companyFields = `c.id, c.name, CASE WHEN c.country_code IS NULL THEN NULL
+  ELSE jsonb_build_object('countryCode', c.country_code, 'businessType', c.business_type)
+  END AS "businessProfile"`;
+
+export function companyStore(database: Pool) {
+  return {
+    async listCompanies(userId: string): Promise<Company[]> {
+      const { rows } = await database.query<Company>(
+        `SELECT ${companyFields} FROM company c
+         JOIN company_member m ON m.company_id = c.id
+         WHERE m.user_id = $1 ORDER BY c.created_at, c.id`,
+        [userId],
+      );
+      return rows;
+    },
+    async getCompany(userId: string, companyId: string): Promise<Company | null> {
+      const { rows } = await database.query<Company>(
+        `SELECT ${companyFields} FROM company c
+         JOIN company_member m ON m.company_id = c.id
+         WHERE m.user_id = $1 AND c.id = $2`,
+        [userId, companyId],
+      );
+      return rows[0] ?? null;
+    },
+    async createCompany(
+      userId: string,
+      name: string,
+      businessProfile?: BusinessProfile,
+    ): Promise<Company> {
+      if (businessProfile !== undefined && !isBusinessProfile(businessProfile))
+        throw new Error(t("server.businessProfileUnsupported"));
+      const company = {
+        id: randomUUID(),
+        name: name.trim(),
+        businessProfile: businessProfile ?? null,
+      };
+      if (!company.name || company.name.length > 120) {
+        throw new Error(t("server.companyNameInvalid"));
+      }
+      const connection = await database.connect();
+      try {
+        await connection.query("BEGIN");
+        await connection.query(
+          "INSERT INTO company (id, name, country_code, business_type) VALUES ($1, $2, $3, $4)",
+          [
+            company.id,
+            company.name,
+            company.businessProfile?.countryCode ?? null,
+            company.businessProfile?.businessType ?? null,
+          ],
+        );
+        await connection.query(
+          "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+          [company.id, userId],
+        );
+        await connection.query("COMMIT");
+        return company;
+      } catch (error) {
+        await connection.query("ROLLBACK");
+        throw error;
+      } finally {
+        connection.release();
+      }
+    },
+  };
+}

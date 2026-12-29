@@ -1,0 +1,196 @@
+"use client";
+
+import { deserializeMoney } from "@ambial/core/money";
+import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useOptimistic, useState, useTransition } from "react";
+import { MoneyAmount } from "@/components/money/money-amount";
+import {
+  Card,
+  CardBody,
+  CardHeader,
+  CardTitle,
+  DateRangePicker,
+  NativeSelect,
+} from "@/components/ui";
+import { CompanyPage } from "@/features/shell/company-page";
+import { useCompany, useShell } from "@/features/shell/shell-context";
+import { t } from "@/i18n";
+import type { ReportOverview, ReportPeriod } from "@/lib/reports";
+import { ReportHeader } from "./report-header";
+import { ReportReviewWarning } from "./report-review-warning";
+import { CategorySpending, MonthlyPerformance, WalletBalances } from "./overview-charts";
+
+type Props = { report: ReportOverview; today: string; initialCurrency?: string };
+
+export function ReportOverviewScreen(props: Props) {
+  const params = useSearchParams();
+  return <OverviewContent key={`${params.toString()}-${props.initialCurrency ?? ""}`} {...props} />;
+}
+
+function OverviewContent({ report, today, initialCurrency }: Props) {
+  const { path } = useCompany();
+  const { company } = useShell();
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const [pending, startTransition] = useTransition();
+  const [period, setPeriod] = useOptimistic(report.period);
+  const currencies = [
+    ...new Set([
+      ...report.performance.map((row) => row.currency),
+      ...report.monthly.map((row) => row.currency),
+      ...report.spending.map((row) => row.amount.currency),
+      ...report.wallets.map((row) => row.currency),
+    ]),
+  ].sort();
+  const requestedCurrency = initialCurrency ?? params.get("currency");
+  const [selection, setSelection] = useState(requestedCurrency);
+  const defaultCurrency =
+    company.businessProfile?.countryCode === "GB" && currencies.includes("GBP")
+      ? "GBP"
+      : currencies[0];
+  const currency = currencies.find((item) => item === selection) ?? defaultCurrency;
+  const wallets = report.wallets.filter((wallet) => wallet.currency === currency);
+  const [account, setAccount] = useState(params.get("wallet"));
+  const wallet = wallets.find((item) => item.account === account) ?? wallets[0];
+  const performance = report.performance.find((row) => row.currency === currency);
+
+  function navigate(values: Record<string, string | null>) {
+    const next = new URLSearchParams(params.toString());
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null) next.delete(key);
+      else next.set(key, value);
+    }
+    if (currency && !Object.hasOwn(values, "currency")) next.set("currency", currency);
+    startTransition(() => router.push(`${pathname}?${next}`, { scroll: false }));
+  }
+  function selectPeriod(range: ReportPeriod) {
+    startTransition(() => {
+      setPeriod(range);
+      navigate({ from: range.from, to: range.to, month: null });
+    });
+  }
+  function detailHref(route: string, extra: Record<string, string> = {}) {
+    const query = new URLSearchParams({ from: report.period.from, to: report.period.to, ...extra });
+    if (currency) query.set("currency", currency);
+    if (account && wallet?.account === account) query.set("wallet", account);
+    return path(`/reports/${route}?${query}${extra.category ? "#expenses" : ""}`);
+  }
+  const profitAndLoss = detailHref("profit-and-loss");
+  return (
+    <CompanyPage>
+      <ReportHeader
+        period={report.period}
+        currency={currency}
+        wallet={account && wallet?.account === account ? account : null}
+      />
+      <div className="mb-6 flex flex-wrap items-center gap-3">
+        {currency ? (
+          <NativeSelect
+            aria-label={t("reports.currency")}
+            value={currency}
+            onChange={(event) => {
+              setSelection(event.target.value);
+              setAccount(null);
+              navigate({ currency: event.target.value, wallet: null });
+            }}
+          >
+            {currencies.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </NativeSelect>
+        ) : null}
+        <DateRangePicker value={period} today={today} onChange={selectPeriod} />
+      </div>
+      <div className="grid gap-6" aria-busy={pending}>
+        <ReportReviewWarning count={report.pendingReviewCount} period={report.period} />
+        <Card
+          as="div"
+          className="grid divide-y divide-border sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] sm:divide-x sm:divide-y-0"
+        >
+          {(
+            [
+              ["profit", "reports.profitLoss"],
+              ["income", "reports.income"],
+              ["expenses", "reports.expenses"],
+            ] as const
+          ).map(([field, label]) => (
+            <section key={field} className="min-w-0 p-6">
+              <CardTitle className="mb-2 text-muted-foreground">{t(label)}</CardTitle>
+              <div className="min-w-0 overflow-x-auto">
+                <Link
+                  href={profitAndLoss}
+                  className={
+                    field === "profit"
+                      ? "text-display font-medium hover:underline xl:text-hero"
+                      : "text-section font-medium hover:underline"
+                  }
+                >
+                  {performance ? (
+                    <MoneyAmount value={deserializeMoney(performance[field])} />
+                  ) : (
+                    <span className="text-body text-muted-foreground">
+                      {t("reports.notAvailable")}
+                    </span>
+                  )}
+                </Link>
+              </div>
+            </section>
+          ))}
+        </Card>
+        <div className="grid items-start gap-6 xl:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>{t("reports.overviewMonthly")}</CardTitle>
+            </CardHeader>
+            <CardBody>
+              <MonthlyPerformance
+                rows={report.monthly
+                  .filter((row) => row.currency === currency)
+                  .sort((a, b) => a.month.localeCompare(b.month))}
+              />
+            </CardBody>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>{t("reports.overviewSpending")}</CardTitle>
+            </CardHeader>
+            <CardBody>
+              <CategorySpending
+                rows={report.spending.filter((row) => row.amount.currency === currency)}
+                href={(category) => detailHref("profit-and-loss", { category })}
+              />
+            </CardBody>
+          </Card>
+        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("reports.overviewWalletBalance")}</CardTitle>
+            {wallet ? (
+              <NativeSelect
+                aria-label={t("reports.wallet")}
+                value={wallet.account}
+                onChange={(event) => {
+                  setAccount(event.target.value);
+                  navigate({ wallet: event.target.value });
+                }}
+              >
+                {wallets.map((item) => (
+                  <option key={item.account} value={item.account}>
+                    {item.account} · {item.currency}
+                  </option>
+                ))}
+              </NativeSelect>
+            ) : null}
+          </CardHeader>
+          <CardBody>
+            <WalletBalances wallet={wallet} />
+          </CardBody>
+        </Card>
+      </div>
+    </CompanyPage>
+  );
+}

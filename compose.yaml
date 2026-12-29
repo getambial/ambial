@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ambial
+      POSTGRES_USER: ambial
+      POSTGRES_PASSWORD: ambial-local
+    ports:
+      - "127.0.0.1:55437:5432"
+    volumes:
+      - ambial-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ambial -d ambial"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  ambial-db:

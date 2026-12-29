@@ -1,0 +1,246 @@
+import { type Currency, isCurrency, parseMoney, serializeMoney } from "@ambial/core/money";
+import { CsvError, parse } from "csv-parse/sync";
+import { t } from "@/i18n/server";
+import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
+
+export type ParsedStripePayoutBatch = {
+  payoutId: string;
+  payoutDate: string;
+  currency: Currency;
+  grossSalesMinorUnits: bigint;
+  refundsMinorUnits: bigint;
+  feesMinorUnits: bigint;
+  netMinorUnits: bigint;
+  transactionCount: number;
+  items: StripePayoutActivityItem[];
+};
+
+const requiredColumns = [
+  "automatic_payout_id",
+  "balance_transaction_id",
+  "reporting_category",
+  "currency",
+  "gross",
+  "fee",
+  "net",
+] as const;
+
+const effectiveDateColumns = [
+  "automatic_payout_effective_at",
+  "automatic_payout_effective_at_utc",
+] as const;
+
+const createdDateColumns = ["created", "created_utc"] as const;
+
+function parseCalendarDate(raw: string): string | null {
+  const trimmed = raw.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/.exec(trimmed);
+  if (!match?.[1]) return null;
+  const iso = match[1];
+  const parsed = new Date(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== iso) return null;
+  return iso;
+}
+
+/**
+ * Parses Stripe's official Itemized Payout Reconciliation CSV (`payout_reconciliation.itemized`).
+ * Validates `gross - fee === net` on every row in exact integer minor units and groups by
+ * `automatic_payout_id`.
+ */
+export function readStripePayoutReconciliation(input: string): ParsedStripePayoutBatch[] {
+  let sawHeader = false;
+  let effectiveDateColumn: string | undefined;
+  let createdDateColumn: string | undefined;
+  let records: Record<string, string>[];
+  try {
+    records = parse(input, {
+      bom: true,
+      skip_empty_lines: true,
+      columns(headers: string[]) {
+        sawHeader = true;
+        const normalized = headers.map((h) => h.trim());
+        for (const col of requiredColumns) {
+          if (!normalized.includes(col)) {
+            throw new Error(t("server.stripeColumnMissing", { name: col }));
+          }
+          if (normalized.indexOf(col) !== normalized.lastIndexOf(col)) {
+            throw new Error(t("server.stripeColumnDuplicate", { name: col }));
+          }
+        }
+        effectiveDateColumn = effectiveDateColumns.find((col) => normalized.includes(col));
+        if (!effectiveDateColumn) {
+          throw new Error(
+            t("server.stripeColumnMissing", { name: "automatic_payout_effective_at" }),
+          );
+        }
+        createdDateColumn = createdDateColumns.find((col) => normalized.includes(col));
+        return normalized;
+      },
+    });
+  } catch (error) {
+    if (error instanceof CsvError) throw new Error(t("server.stripeCsvMalformed"));
+    throw error;
+  }
+
+  if (!sawHeader || !records.length) {
+    throw new Error(t("server.stripeCsvEmpty"));
+  }
+
+  type Accumulator = {
+    payoutId: string;
+    payoutDate: string;
+    currency: Currency;
+    grossSalesMinorUnits: bigint;
+    refundsMinorUnits: bigint;
+    feesMinorUnits: bigint;
+    netMinorUnits: bigint;
+    items: StripePayoutActivityItem[];
+    seenTxnIds: Set<string>;
+  };
+
+  const batches = new Map<string, Accumulator>();
+
+  records.forEach((row, idx) => {
+    const rowNumber = idx + 2;
+    const payoutId = (row.automatic_payout_id ?? "").trim();
+    if (!payoutId) {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "automatic_payout_id" }));
+    }
+    const category = (row.reporting_category ?? "").trim().toLowerCase();
+    if (!category) {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "reporting_category" }));
+    }
+    // Skip summary payout rows if included in the export
+    if (category === "payout") return;
+
+    const txnId = (row.balance_transaction_id ?? "").trim();
+    if (!txnId) {
+      throw new Error(
+        t("server.stripeFieldInvalid", { rowNumber, field: "balance_transaction_id" }),
+      );
+    }
+
+    const rawCurrency = (row.currency ?? "").trim().toUpperCase();
+    if (!isCurrency(rawCurrency)) {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "currency" }));
+    }
+    const currency: Currency = rawCurrency;
+
+    const payoutDate = parseCalendarDate(
+      effectiveDateColumn ? (row[effectiveDateColumn] ?? "") : "",
+    );
+    if (!payoutDate) {
+      throw new Error(
+        t("server.stripeFieldInvalid", {
+          rowNumber,
+          field: effectiveDateColumn ?? "automatic_payout_effective_at",
+        }),
+      );
+    }
+
+    const createdDate =
+      (createdDateColumn ? parseCalendarDate(row[createdDateColumn] ?? "") : null) ?? payoutDate;
+
+    let gross: ReturnType<typeof parseMoney>;
+    let fee: ReturnType<typeof parseMoney>;
+    let net: ReturnType<typeof parseMoney>;
+    try {
+      gross = parseMoney((row.gross ?? "").trim(), currency);
+    } catch {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "gross" }));
+    }
+    try {
+      fee = parseMoney((row.fee ?? "").trim(), currency);
+    } catch {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "fee" }));
+    }
+    try {
+      net = parseMoney((row.net ?? "").trim(), currency);
+    } catch {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "net" }));
+    }
+
+    // Stripe official convention: fee is deducted from gross so gross - fee === net
+    if (gross.minorUnits - fee.minorUnits !== net.minorUnits) {
+      throw new Error(t("server.stripeRowBalanceMismatch", { rowNumber }));
+    }
+
+    let batch = batches.get(payoutId);
+    if (!batch) {
+      batch = {
+        payoutId,
+        payoutDate,
+        currency,
+        grossSalesMinorUnits: 0n,
+        refundsMinorUnits: 0n,
+        feesMinorUnits: 0n,
+        netMinorUnits: 0n,
+        items: [],
+        seenTxnIds: new Set(),
+      };
+      batches.set(payoutId, batch);
+    } else {
+      if (batch.currency !== currency) {
+        throw new Error(t("server.stripePayoutMixedCurrency", { payoutId }));
+      }
+      if (batch.payoutDate !== payoutDate) {
+        throw new Error(t("server.stripePayoutDateMismatch", { payoutId }));
+      }
+    }
+
+    if (batch.seenTxnIds.has(txnId)) {
+      throw new Error(t("server.stripeDuplicateTransaction", { rowNumber, txnId }));
+    }
+    batch.seenTxnIds.add(txnId);
+
+    if (gross.minorUnits >= 0n) {
+      batch.grossSalesMinorUnits += gross.minorUnits;
+    } else {
+      batch.refundsMinorUnits += -gross.minorUnits;
+    }
+    batch.feesMinorUnits += fee.minorUnits;
+    batch.netMinorUnits += net.minorUnits;
+
+    batch.items.push({
+      balanceTransactionId: txnId,
+      reportingCategory: category,
+      createdDate,
+      description: (row.description ?? "").trim(),
+      gross: serializeMoney(gross),
+      fee: serializeMoney(fee),
+      net: serializeMoney(net),
+    });
+  });
+
+  if (!batches.size) {
+    throw new Error(t("server.stripeCsvEmpty"));
+  }
+
+  const parsed: ParsedStripePayoutBatch[] = [];
+  for (const batch of batches.values()) {
+    if (batch.netMinorUnits <= 0n || batch.feesMinorUnits < 0n) {
+      throw new Error(t("server.stripePayoutNonPositive", { payoutId: batch.payoutId }));
+    }
+    if (
+      batch.grossSalesMinorUnits - batch.refundsMinorUnits - batch.feesMinorUnits !==
+      batch.netMinorUnits
+    ) {
+      throw new Error(t("server.stripePayoutReconcileFailed", { payoutId: batch.payoutId }));
+    }
+    parsed.push({
+      payoutId: batch.payoutId,
+      payoutDate: batch.payoutDate,
+      currency: batch.currency,
+      grossSalesMinorUnits: batch.grossSalesMinorUnits,
+      refundsMinorUnits: batch.refundsMinorUnits,
+      feesMinorUnits: batch.feesMinorUnits,
+      netMinorUnits: batch.netMinorUnits,
+      transactionCount: batch.items.length,
+      items: batch.items,
+    });
+  }
+
+  return parsed.sort(
+    (a, b) => b.payoutDate.localeCompare(a.payoutDate) || a.payoutId.localeCompare(b.payoutId),
+  );
+}

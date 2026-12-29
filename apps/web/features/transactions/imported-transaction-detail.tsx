@@ -1,0 +1,487 @@
+"use client";
+
+import { deserializeMoney } from "@ambial/core/money";
+import { useRouter } from "next/navigation";
+import { useId, useState } from "react";
+import { MoneyAmount } from "@/components/money/money-amount";
+import {
+  Badge,
+  Button,
+  ButtonLink,
+  DetailPanel,
+  Feedback,
+  NativeSelect,
+  SummaryList,
+  TextField,
+} from "@/components/ui";
+import { useShell } from "@/features/shell/shell-context";
+import { t } from "@/i18n";
+import { rich } from "@/i18n/rich";
+import { supportsDirectorLoan } from "@/lib/business-profile";
+import type { ExpenseCategoryChoice } from "@/lib/expenses";
+import { formatDate } from "@/lib/format";
+import type { Receipt } from "@/lib/receipts";
+import type { ImportedStatementRow } from "@/lib/statement-import";
+import { MAX_TREATMENT_NOTE_LENGTH } from "@/lib/treatments";
+
+import {
+  BankTreatmentDialog,
+  ReversalHistorySection,
+  ReverseClassificationDialog,
+  treatmentLabel,
+} from "./bank-treatment-dialog";
+import {
+  CategoryChangeDialog,
+  CategoryChangeFields,
+  canChangeCategory,
+} from "./category-change-review";
+import { DirectorLoanRepaymentDialog } from "./director-loan-repayment-dialog";
+import { ExpenseReviewFields } from "./expense-review-fields";
+import { ImportedExpenseDialog } from "./imported-expense-dialog";
+import { ImportedPaymentDetail } from "./imported-payment-detail";
+import { ImportedStatementEvidence } from "./imported-statement-evidence";
+import { TransactionReceipts } from "./transaction-receipts";
+import { transactionStatusLabel } from "./transaction-status";
+
+export const statementTypeLabels: Record<string, string> = {
+  CARD_PAYMENT: t("transactions.cardPayment"),
+  CARD_REFUND: t("transactions.cardRefund"),
+  REFUND: t("transactions.refund"),
+  TOPUP: t("transactions.moneyReceived"),
+  TRANSFER: t("transactions.bankTransfer"),
+  EXCHANGE: t("transactions.currencyExchange"),
+  FEE: t("transactions.accountFee"),
+  DEBIT: t("transactions.moneyOut"),
+  CREDIT: t("transactions.moneyIn"),
+};
+
+export function ImportedTransactionDetail(
+  props: Parameters<typeof ImportedOtherTransactionDetail>[0],
+) {
+  const isIncoming =
+    props.row.paymentEligible ||
+    props.row.matchedInvoice ||
+    props.row.matchedStripePayout ||
+    props.row.directorLoan ||
+    props.row.treatment?.kind === "other-income" ||
+    props.row.treatment?.kind === "expense-refund" ||
+    Boolean(
+      props.row.eligibleTreatments?.some(
+        (kind) => kind === "other-income" || kind === "expense-refund",
+      ),
+    );
+  if (isIncoming)
+    return (
+      <ImportedPaymentDetail
+        companyId={props.companyId}
+        companyName={props.companyName}
+        row={props.row}
+        categories={props.categories}
+        receipts={props.receipts}
+        onClose={props.onClose}
+        onCompleted={props.onCompleted}
+      />
+    );
+  return <ImportedOtherTransactionDetail {...props} />;
+}
+
+function ImportedOtherTransactionDetail({
+  companyId,
+  companyName,
+  row,
+  categories,
+  onClose,
+  onCompleted,
+  receipts = [],
+}: {
+  companyId: string;
+  companyName: string;
+  row: ImportedStatementRow;
+  categories: ExpenseCategoryChoice[];
+  onClose: () => void;
+  onCompleted?: () => void;
+  receipts?: Receipt[];
+}) {
+  const router = useRouter();
+  const [changingCategory, setChangingCategory] = useState(false);
+  const [categoryChangeReview, setCategoryChangeReview] = useState<ExpenseCategoryChoice | null>(
+    null,
+  );
+  const id = useId();
+  const { company } = useShell();
+  const [treatment, setTreatment] = useState("expense");
+  const [treatmentNote, setTreatmentNote] = useState("");
+  const [treatmentConfirmation, setTreatmentConfirmation] = useState<
+    "dividend" | "tax-payment" | null
+  >(null);
+  const [reversing, setReversing] = useState(false);
+  const [repaymentConfirmation, setRepaymentConfirmation] = useState(false);
+  const [localRepayment, setLocalRepayment] = useState(false);
+  const repayment = row.directorLoanRepayment || localRepayment;
+  const activeTreatment = row.treatment ?? null;
+  const ukLtd = supportsDirectorLoan(company.businessProfile);
+  const canRepay = Boolean(
+    row.repaymentEligible && ukLtd && !repayment && !row.expenseCategory && !activeTreatment,
+  );
+  const canDividend = Boolean(
+    !activeTreatment && !repayment && row.eligibleTreatments?.includes("dividend"),
+  );
+  const canTaxPayment = Boolean(
+    !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
+  );
+  const [expenseDescription, setExpenseDescription] = useState("");
+  const [category, setCategory] = useState<string>("");
+  const [confirmationCategory, setConfirmationCategory] = useState<ExpenseCategoryChoice | null>(
+    null,
+  );
+  const expense = row.expenseAmount ? deserializeMoney(row.expenseAmount) : null;
+  const selectedCategory = categories.find((item) => item.id === category);
+  const canApprove =
+    row.reviewable && !row.expenseCategory && !repayment && !activeTreatment && expense !== null;
+  const hasMultiplePurposes =
+    !activeTreatment &&
+    !repayment &&
+    !row.expenseCategory &&
+    (canRepay || canDividend || canTaxPayment);
+  const reviewingRepayment = canRepay && treatment === "repayment";
+  const reviewingDividend = canDividend && treatment === "dividend";
+  const reviewingTaxPayment = canTaxPayment && treatment === "tax-payment";
+
+  return (
+    <>
+      <DetailPanel
+        title={row.description}
+        eyebrow={statementTypeLabels[row.type] ?? row.type}
+        meta={
+          <div className="flex flex-wrap items-center gap-2">
+            {formatDate(row.completedDate)}
+            <Badge
+              tone={
+                repayment || row.expenseCategory || activeTreatment
+                  ? "success"
+                  : row.reviewable || row.repaymentEligible || row.eligibleTreatments?.length
+                    ? "warning"
+                    : "neutral"
+              }
+            >
+              {repayment
+                ? t("transactions.loanRepayment")
+                : activeTreatment
+                  ? treatmentLabel(activeTreatment.kind)
+                  : transactionStatusLabel(row)}
+            </Badge>
+          </div>
+        }
+        footer={
+          activeTreatment || repayment ? (
+            <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
+              {t("transactions.reverseClassification")}
+            </Button>
+          ) : canChangeCategory(row) ? (
+            changingCategory ? (
+              <Button
+                variant="primary"
+                disabled={!selectedCategory || selectedCategory.id === row.expenseCategory}
+                onClick={() => selectedCategory && setCategoryChangeReview({ ...selectedCategory })}
+              >
+                {t("transactions.reviewCategoryChange")}
+              </Button>
+            ) : (
+              <>
+                <Button onClick={() => setChangingCategory(true)}>
+                  {t("transactions.changeCategory")}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
+                  {t("transactions.reverseClassification")}
+                </Button>
+              </>
+            )
+          ) : reviewingRepayment ? (
+            <Button variant="primary" onClick={() => setRepaymentConfirmation(true)}>
+              {t("transactions.reviewRepayment")}
+            </Button>
+          ) : reviewingDividend && ukLtd ? (
+            <Button variant="primary" onClick={() => setTreatmentConfirmation("dividend")}>
+              {t("transactions.reviewDividend")}
+            </Button>
+          ) : reviewingTaxPayment ? (
+            <Button variant="primary" onClick={() => setTreatmentConfirmation("tax-payment")}>
+              {t("transactions.reviewTaxPayment")}
+            </Button>
+          ) : canApprove && !reviewingDividend ? (
+            <Button
+              variant="primary"
+              disabled={!selectedCategory}
+              onClick={() => {
+                if (selectedCategory) setConfirmationCategory({ ...selectedCategory });
+              }}
+            >
+              {t("transactions.reviewExpense")}
+            </Button>
+          ) : undefined
+        }
+        onClose={onClose}
+        className="lg:max-h-[calc(100dvh-32px)]"
+      >
+        <div className="grid gap-5">
+          {hasMultiplePurposes && (
+            <div className="grid gap-2">
+              <label htmlFor={id} className="text-body font-medium">
+                {t("transactions.whatWasThisPaymentFor")}
+              </label>
+              <NativeSelect
+                id={id}
+                value={treatment}
+                onChange={(event) => setTreatment(event.currentTarget.value)}
+              >
+                <option value="expense">
+                  {canApprove ? t("transactions.anExpense") : t("transactions.chooseAPurpose")}
+                </option>
+                {canRepay && (
+                  <option value="repayment">{t("transactions.theCompanyPaidMeBack")}</option>
+                )}
+                {canDividend && <option value="dividend">{t("transactions.aDividend")}</option>}
+                {canTaxPayment && (
+                  <option value="tax-payment">{t("transactions.aTaxPayment")}</option>
+                )}
+              </NativeSelect>
+            </div>
+          )}
+          {activeTreatment && (
+            <>
+              <Feedback tone="success" title={treatmentLabel(activeTreatment.kind)}>
+                {t("transactions.classificationRecorded")}
+              </Feedback>
+              {activeTreatment.note ? (
+                <SummaryList
+                  items={[{ label: t("transactions.noteOptional"), value: activeTreatment.note }]}
+                />
+              ) : null}
+            </>
+          )}
+          {repayment && (
+            <Feedback tone="success" title={t("transactions.loanRepaymentRecorded")}>
+              {rich("transactions.repaymentRecordedDetail", {
+                amount: (
+                  <MoneyAmount
+                    value={{
+                      currency: row.amount.currency,
+                      minorUnits: -BigInt(row.amount.minorUnits),
+                    }}
+                  />
+                ),
+              })}
+            </Feedback>
+          )}
+          {reviewingRepayment && (
+            <p className="text-body">{t("transactions.repaymentReviewHelp")}</p>
+          )}
+          {reviewingDividend &&
+            (ukLtd ? (
+              <div className="grid gap-4">
+                <p className="text-body text-muted-foreground">{t("transactions.dividendHelp")}</p>
+                <TextField
+                  id={`${id}-note`}
+                  label={t("transactions.noteOptional")}
+                  placeholder={t("transactions.notePlaceholder")}
+                  maxLength={MAX_TREATMENT_NOTE_LENGTH}
+                  value={treatmentNote}
+                  onChange={(event) => setTreatmentNote(event.currentTarget.value)}
+                />
+              </div>
+            ) : (
+              <div className="grid gap-3">
+                <p className="text-body">{t("transactions.dividendProfileRequired")}</p>
+                <ButtonLink href={`/app/companies/${companyId}/settings`} size="sm">
+                  {t("transactions.openCompanySettings")}
+                </ButtonLink>
+              </div>
+            ))}
+          {reviewingTaxPayment && (
+            <div className="grid gap-4">
+              <p className="text-body text-muted-foreground">{t("transactions.taxPaymentHelp")}</p>
+              <TextField
+                id={`${id}-note`}
+                label={t("transactions.noteOptional")}
+                placeholder={t("transactions.notePlaceholder")}
+                maxLength={MAX_TREATMENT_NOTE_LENGTH}
+                value={treatmentNote}
+                onChange={(event) => setTreatmentNote(event.currentTarget.value)}
+              />
+            </div>
+          )}
+          {canApprove && !reviewingRepayment && !reviewingDividend && !reviewingTaxPayment && (
+            <ExpenseReviewFields
+              categories={categories}
+              category={category}
+              onCategoryChange={setCategory}
+              description={expenseDescription}
+              onDescriptionChange={setExpenseDescription}
+            />
+          )}
+          {row.expenseCategory ? (
+            <SummaryList
+              items={[
+                {
+                  label: t("transactions.approvedCategory"),
+                  value: row.expenseCategoryName ?? t("transactions.categoryUnavailable"),
+                },
+                ...(row.expenseDescription
+                  ? [{ label: t("transactions.expenseDescription"), value: row.expenseDescription }]
+                  : []),
+              ]}
+            />
+          ) : null}
+          {changingCategory && (
+            <CategoryChangeFields
+              categories={categories.filter((item) => item.id !== row.expenseCategory)}
+              category={category}
+              onChange={setCategory}
+            />
+          )}
+          {!!row.expenseCategoryHistory?.length && (
+            <section className="grid gap-2">
+              <h3 className="text-body font-medium">{t("transactions.categoryHistory")}</h3>
+              <ul className="divide-y divide-border">
+                {row.expenseCategoryHistory.map((change) => (
+                  <li key={change.revision} className="grid gap-1 py-2 text-caption">
+                    <span>
+                      {t("transactions.categoryChangeFromTo", {
+                        from: change.fromCategoryName,
+                        to: change.toCategoryName,
+                      })}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {t("transactions.categoryChangedBy", {
+                        date: formatDate(change.changedAt.slice(0, 10)),
+                        name: change.changedByName,
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <ReversalHistorySection history={row.reversalHistory} />
+          <ImportedStatementEvidence row={row} />
+          <TransactionReceipts
+            companyId={companyId}
+            companyName={companyName}
+            row={row}
+            receipts={receipts}
+          />
+          {row.exchange && (
+            <section className="grid gap-2 border-t border-border pt-4">
+              <h3 className="text-body font-medium">{t("transactions.otherSideOfThisExchange")}</h3>
+              {row.exchange.status === "paired" ? (
+                <p className="text-body">
+                  {row.exchange.counterpart.account} ·{" "}
+                  <MoneyAmount value={deserializeMoney(row.exchange.counterpart.amount)} />
+                </p>
+              ) : (
+                <p className="text-body text-muted-foreground">
+                  {t("transactions.exchangeCounterpartUnconfirmed")}
+                </p>
+              )}
+            </section>
+          )}
+          <p className="text-caption text-muted-foreground">
+            {row.provider === "csv"
+              ? t("transactions.importedFromYourCsvStatement")
+              : t("transactions.importedFromYourRevolutBusinessStatement")}
+          </p>
+        </div>
+      </DetailPanel>
+      {categoryChangeReview && (
+        <CategoryChangeDialog
+          companyId={companyId}
+          companyName={companyName}
+          rows={[row]}
+          category={categoryChangeReview}
+          onClose={() => setCategoryChangeReview(null)}
+          onChanged={onClose}
+          onStale={() => {
+            setCategoryChangeReview(null);
+            setChangingCategory(false);
+          }}
+        />
+      )}
+      {repaymentConfirmation && reviewingRepayment && (
+        <DirectorLoanRepaymentDialog
+          companyId={companyId}
+          companyName={companyName}
+          row={row}
+          onClose={() => setRepaymentConfirmation(false)}
+          onRecorded={() => {
+            setLocalRepayment(true);
+            setRepaymentConfirmation(false);
+            router.refresh();
+            onCompleted?.();
+          }}
+          onStale={() => {
+            setRepaymentConfirmation(false);
+            router.refresh();
+          }}
+        />
+      )}
+      {treatmentConfirmation ? (
+        <BankTreatmentDialog
+          companyId={companyId}
+          companyName={companyName}
+          row={row}
+          kind={treatmentConfirmation}
+          note={treatmentNote}
+          onClose={() => setTreatmentConfirmation(null)}
+          onRecorded={() => {
+            setTreatmentConfirmation(null);
+            router.refresh();
+            if (onCompleted) onCompleted();
+            else onClose();
+          }}
+          onStale={() => {
+            setTreatmentConfirmation(null);
+            router.refresh();
+          }}
+        />
+      ) : null}
+      {reversing && (activeTreatment || row.expenseCategory || repayment) ? (
+        <ReverseClassificationDialog
+          companyId={companyId}
+          companyName={companyName}
+          row={row}
+          mode={
+            activeTreatment
+              ? { kind: "treatment", treatmentId: activeTreatment.id }
+              : repayment
+                ? { kind: "loan-repayment" }
+                : { kind: "expense" }
+          }
+          onClose={() => setReversing(false)}
+          onReversed={() => {
+            setReversing(false);
+            setLocalRepayment(false);
+            router.refresh();
+            onClose();
+          }}
+        />
+      ) : null}
+      {confirmationCategory && canApprove && expense ? (
+        <ImportedExpenseDialog
+          companyId={companyId}
+          companyName={companyName}
+          row={row}
+          category={confirmationCategory}
+          expenseDescription={expenseDescription.trim()}
+          amount={expense}
+          onClose={() => setConfirmationCategory(null)}
+          onApproved={() => {
+            setConfirmationCategory(null);
+            router.refresh();
+            if (onCompleted) onCompleted();
+            else onClose();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}

@@ -1,0 +1,159 @@
+import { t } from "@/i18n/server";
+import "server-only";
+
+import type { Pool } from "pg";
+import { companyTransaction } from "../company-transaction";
+import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
+import { InvoiceStoreError, persistSeller } from "../invoice-store";
+import { isBusinessProfile } from "../../lib/business-profile";
+
+import { StoreError } from "@/server/store-error";
+
+export class CategoryStoreError extends StoreError {}
+
+function validateCategories(categories: CategoryList) {
+  if (
+    !categories ||
+    typeof categories !== "object" ||
+    !Number.isSafeInteger(categories.revision) ||
+    !Array.isArray(categories.items)
+  )
+    throw new CategoryStoreError("validation", t("server.categoryReloadRequired"));
+  const ids = new Set<string>();
+  const activeNames = new Set<string>();
+  return categories.items.map((item) => {
+    if (
+      !item ||
+      typeof item.id !== "string" ||
+      ids.has(item.id) ||
+      typeof item.name !== "string" ||
+      !item.name.trim() ||
+      item.name.trim().length > 120 ||
+      typeof item.description !== "string" ||
+      item.description.length > 1000 ||
+      typeof item.group !== "string" ||
+      !Object.hasOwn(categoryGroups, item.group) ||
+      typeof item.archived !== "boolean"
+    )
+      throw new CategoryStoreError("validation", t("server.categoryDetailsInvalid"));
+    const nameKey = item.name.trim().toLowerCase();
+    if (!item.archived && activeNames.has(nameKey))
+      throw new CategoryStoreError("validation", t("server.categoryNameDuplicate"));
+    if (!item.archived) activeNames.add(nameKey);
+    ids.add(item.id);
+    return {
+      id: item.id,
+      name: item.name.trim(),
+      description: item.description.trim(),
+      group: item.group,
+      archived: item.archived,
+    };
+  });
+}
+
+export function categoryStore(database: Pool) {
+  const scoped = companyTransaction(
+    database,
+    () => new CategoryStoreError("not-found", t("server.companyUnavailable")),
+    (error) => {
+      if (error instanceof InvoiceStoreError)
+        return new CategoryStoreError(error.code, error.message);
+      if (error instanceof Error && "code" in error && error.code === "23505")
+        return new CategoryStoreError("conflict", t("server.categorySaveConflict"));
+      return error;
+    },
+  );
+  return {
+    async loadCategories(userId: string, companyId: string): Promise<CategoryList> {
+      return scoped(userId, companyId, async (client) => {
+        const result = await client.query<CategoryList>(
+          `SELECT s.revision, jsonb_agg(jsonb_build_object('id',c.id,'name',c.name,'description',c.description,'group',c.group_key,'archived',c.archived) ORDER BY c.position,c.id) AS items
+           FROM company_category_settings s JOIN company_expense_category c ON c.company_id = s.company_id
+           WHERE s.company_id = $1 GROUP BY s.revision`,
+          [companyId],
+        );
+        const list = result.rows[0];
+        if (!list)
+          throw new CategoryStoreError("not-found", t("server.companyCategoriesUnavailable"));
+        return list;
+      });
+    },
+    async saveCompanySettings(
+      userId: string,
+      companyId: string,
+      input: CompanySettingsInput,
+    ): Promise<CompanySettingsInput> {
+      return scoped(userId, companyId, async (client) => {
+        const saved: CompanySettingsInput = {};
+        if (input.businessProfile !== undefined) {
+          if (!isBusinessProfile(input.businessProfile))
+            throw new CategoryStoreError("validation", t("server.businessProfileUnsupported"));
+          await client.query(
+            "UPDATE company SET country_code = $2, business_type = $3 WHERE id = $1",
+            [companyId, input.businessProfile.countryCode, input.businessProfile.businessType],
+          );
+          saved.businessProfile = {
+            countryCode: input.businessProfile.countryCode,
+            businessType: input.businessProfile.businessType,
+          };
+        }
+        if (input.categories !== undefined) {
+          const items = validateCategories(input.categories);
+          const settings = await client.query<{ revision: number }>(
+            "SELECT revision FROM company_category_settings WHERE company_id = $1 FOR UPDATE",
+            [companyId],
+          );
+          if (settings.rows[0]?.revision !== input.categories.revision)
+            throw new CategoryStoreError("conflict", t("server.categoryRevisionConflict"));
+          const current = await client.query<{ id: string }>(
+            "SELECT id FROM company_expense_category WHERE company_id = $1",
+            [companyId],
+          );
+          const existingIds = new Set(current.rows.map((row) => row.id));
+          if (current.rows.some((row) => !items.some((item) => item.id === row.id)))
+            throw new CategoryStoreError("validation", t("server.categoryArchiveRequired"));
+          const newIds = items.filter((item) => !existingIds.has(item.id)).map((item) => item.id);
+          if (
+            newIds.some(
+              (id) =>
+                !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id),
+            )
+          )
+            throw new CategoryStoreError("validation", t("server.categoryFormRequired"));
+          const foreign = await client.query(
+            "SELECT id FROM company_expense_category WHERE id = ANY($1::text[]) AND company_id <> $2 LIMIT 1",
+            [newIds, companyId],
+          );
+          if (foreign.rowCount)
+            throw new CategoryStoreError("validation", t("server.categoryFormRequired"));
+          for (const [position, item] of items.entries()) {
+            await client.query(
+              `INSERT INTO company_expense_category(company_id,id,name,description,group_key,archived,position,is_custom) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               ON CONFLICT(company_id,id) DO UPDATE SET name=EXCLUDED.name,description=EXCLUDED.description,group_key=EXCLUDED.group_key,archived=EXCLUDED.archived,position=EXCLUDED.position`,
+              [
+                companyId,
+                item.id,
+                item.name,
+                item.description,
+                item.group,
+                item.archived,
+                position,
+                !existingIds.has(item.id),
+              ],
+            );
+          }
+          const updated = await client.query<{ revision: number }>(
+            "UPDATE company_category_settings SET revision = revision + 1 WHERE company_id = $1 RETURNING revision",
+            [companyId],
+          );
+          const revision = updated.rows[0]?.revision;
+          if (revision === undefined) throw new Error("Category save failed.");
+          saved.categories = { revision, items };
+        }
+        if (input.seller !== undefined)
+          saved.seller = await persistSeller(client, companyId, input.seller);
+        return saved;
+      });
+    },
+  };
+}
