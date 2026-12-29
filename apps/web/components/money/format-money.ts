@@ -1,20 +1,22 @@
-import { currencies, type Money, moneyDecimal } from "@ambial/core/money";
+import { type Currency, type Money, moneyDecimal } from "@ambial/core/money";
 import { locale, t } from "@/i18n";
 
-const formatters = new Map(
-  currencies.map((currency) => [
+const formatters = new Map<Currency, Intl.NumberFormat>();
+
+function formatterFor(currency: Currency): Intl.NumberFormat {
+  const existing = formatters.get(currency);
+  if (existing) return existing;
+  const created = new Intl.NumberFormat(locale, {
+    style: "currency",
     currency,
-    new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency,
-      currencyDisplay: "narrowSymbol",
-    }),
-  ]),
-);
+    currencyDisplay: "narrowSymbol",
+  });
+  formatters.set(currency, created);
+  return created;
+}
 
 export function formatMoney(value: Money): string {
-  const formatter = formatters.get(value.currency);
-  if (!formatter) throw new Error(`Unsupported currency: ${value.currency}`);
+  const formatter = formatterFor(value.currency);
   // Passing the core decimal string preserves minor units beyond Number.MAX_SAFE_INTEGER.
   const amount = formatter
     .formatToParts(moneyDecimal(value) as Intl.StringNumericLiteral)

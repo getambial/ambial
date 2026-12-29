@@ -28,6 +28,7 @@
   "type": "module",
   "exports": {
     "./money": "./src/money/index.ts",
+    "./ledger": "./src/ledger/index.ts",
     "./invoices": "./src/invoices/index.ts",
     "./expenses": "./src/expenses/index.ts",
     "./reporting": "./src/reporting/index.ts",
@@ -53,6 +54,10 @@
       "./money": {
         "types": "./dist/money/index.d.ts",
         "import": "./dist/money/index.js"
+      },
+      "./ledger": {
+        "types": "./dist/ledger/index.d.ts",
+        "import": "./dist/ledger/index.js"
       },
       "./invoices": {
         "types": "./dist/invoices/index.d.ts",

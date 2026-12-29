@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { createMoney, currencies, parseMoney } from "../money/index.js";
+import { createMoney, parseMoney } from "../money/index.js";
 import { cardExpenseAmount, expenseAmount, expensePerformance } from "./index.js";
 
+const decimalCurrencies = ["GBP", "EUR", "USD"] as const;
+
 describe("settled expenses", () => {
-  it.each(currencies)("uses the full separately charged bank fee debit in %s", (currency) => {
-    expect(expenseAmount("bank-fee", parseMoney("-12.34", currency))).toEqual(
-      parseMoney("12.34", currency),
-    );
-    expect(expenseAmount("bank-fee", parseMoney("0.00", currency))).toBeNull();
-    expect(expenseAmount("bank-fee", parseMoney("12.34", currency))).toBeNull();
-  });
+  it.each(decimalCurrencies)(
+    "uses the full separately charged bank fee debit in %s",
+    (currency) => {
+      expect(expenseAmount("bank-fee", parseMoney("-12.34", currency))).toEqual(
+        parseMoney("12.34", currency),
+      );
+      expect(expenseAmount("bank-fee", parseMoney("0.00", currency))).toBeNull();
+      expect(expenseAmount("bank-fee", parseMoney("12.34", currency))).toBeNull();
+    },
+  );
 
   it("preserves large fee amounts and excludes movements without an expense kind", () => {
     expect(expenseAmount("bank-fee", parseMoney("-9007199254740993.99", "EUR"))).toEqual(
@@ -20,7 +25,7 @@ describe("settled expenses", () => {
 });
 
 describe("card expenses", () => {
-  it.each(currencies)("uses the full settled wallet debit in %s", (currency) => {
+  it.each(decimalCurrencies)("uses the full settled wallet debit in %s", (currency) => {
     expect(cardExpenseAmount("card-payment", parseMoney("-123.45", currency))).toEqual(
       parseMoney("123.45", currency),
     );
@@ -44,7 +49,7 @@ describe("card expenses", () => {
 
   it("validates the settlement currency and minor units at runtime", () => {
     // @ts-expect-error Checking the runtime contract for untyped callers.
-    expect(() => cardExpenseAmount("card-payment", { currency: "CAD", minorUnits: -1n })).toThrow(
+    expect(() => cardExpenseAmount("card-payment", { currency: "ZZZ", minorUnits: -1n })).toThrow(
       TypeError,
     );
     // @ts-expect-error Checking the runtime contract for untyped callers.
@@ -60,7 +65,7 @@ describe("card expenses", () => {
 });
 
 describe("expense performance", () => {
-  it.each(currencies)("subtracts expenses from income exactly in %s", (currency) => {
+  it.each(decimalCurrencies)("subtracts expenses from income exactly in %s", (currency) => {
     expect(expensePerformance(parseMoney("0.30", currency), parseMoney("0.20", currency))).toEqual({
       income: parseMoney("0.30", currency),
       expenses: parseMoney("0.20", currency),
@@ -87,7 +92,7 @@ describe("expense performance", () => {
   it("validates money supplied by untyped callers", () => {
     expect(() =>
       // @ts-expect-error Checking the runtime contract for untyped callers.
-      expensePerformance({ currency: "CAD", minorUnits: 100n }, parseMoney("1.00", "GBP")),
+      expensePerformance({ currency: "ZZZ", minorUnits: 100n }, parseMoney("1.00", "GBP")),
     ).toThrow(TypeError);
     expect(() =>
       // @ts-expect-error Checking the runtime contract for untyped callers.

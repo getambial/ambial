@@ -1,6 +1,7 @@
 "use client";
 
-import { currencies, deserializeMoney, parseMoney, serializeMoney } from "@ambial/core/money";
+import { deserializeMoney, parseMoney, serializeMoney } from "@ambial/core/money";
+import { appCurrencies } from "@/lib/currencies";
 import { useId, useState, type FormEvent } from "react";
 import { recordPersonalExpenseAction } from "@/app/app/companies/[companyId]/transactions/personal-expense-actions";
 import { Button, Dialog, Feedback, NativeSelect, SummaryList, TextField } from "@/components/ui";
@@ -64,7 +65,7 @@ export function PersonalExpenseDialog({
       return;
     }
     try {
-      const currency = currencies.find((value) => value === fields.currency);
+      const currency = appCurrencies.find((value) => value === fields.currency);
       if (!currency) throw new Error();
       const amount = parseMoney(fields.amount.trim(), currency);
       if (amount.minorUnits <= 0n) throw new Error();
@@ -207,7 +208,7 @@ export function PersonalExpenseDialog({
                     setFields({ ...fields, currency: event.currentTarget.value })
                   }
                 >
-                  {currencies.map((currency) => (
+                  {appCurrencies.map((currency) => (
                     <option key={currency} value={currency}>
                       {currency}
                     </option>

@@ -8,9 +8,59 @@ npm install @ambial/core
 
 > **Note**: `@ambial/core` is currently in `0.x` while Ambial adds VAT and additional country rules; minor versions may include API changes.
 
-`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
+`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/ledger`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
 
-The initial `@ambial/core/money` module represents signed amounts as `bigint` minor units. GBP, EUR, and USD each use two decimal places. Parse decimal strings at input boundaries; serialize minor units as strings for JSON. Never convert monetary values through floating-point numbers.
+## `@ambial/core/money`
+
+Represents signed amounts as exact `bigint` minor units across 49 ISO 4217 currencies (including 0-decimal currencies such as `JPY`/`KRW`, 2-decimal currencies such as `GBP`/`EUR`/`USD`/`CAD`/`CHF`, and 3-decimal currencies such as `KWD`/`BHD`). Never converts monetary values through floating-point numbers.
+
+Includes `createMoney`, `zeroMoney`, `parseMoney`, `moneyDecimal`, `serializeMoney`, `deserializeMoney`, `addMoney`, `subtractMoney`, `negateMoney`, `absMoney`, `compareMoney`, `allocateMoney` (penny-exact distribution across integer ratios), and `multiplyMoney` (exact rational multiplication with explicit rounding modes: `half-away-from-zero`, `half-even`, `floor`, `ceil`, `trunc`).
+
+```ts
+import { allocateMoney, moneyDecimal, parseMoney } from "@ambial/core/money";
+
+allocateMoney(parseMoney("100.00", "GBP"), [1, 1, 1]).map(moneyDecimal);
+// ["33.34", "33.33", "33.33"]
+
+moneyDecimal(parseMoney("1500", "JPY"));
+// "1500"
+```
+
+## `@ambial/core/ledger`
+
+Country-agnostic double-entry accounting engine built directly on `@ambial/core/money`:
+
+- `createChartOfAccounts`: typed accounts (`asset`, `liability`, `equity`, `income`, `expense`), normal balances, currency constraints, and acyclic parent hierarchies.
+- `createJournalEntry` & `reverseJournalEntry`: immutable journal entries enforcing `sum(debits) === sum(credits)` independently for every currency.
+- `accountLedger`, `trialBalance`, `incomeStatement`, `balanceSheet`, and `createClosingEntry`: derived financial statements and year-end retained earnings close per currency.
+
+```ts
+import {
+  balanceSheet,
+  createChartOfAccounts,
+  createJournalEntry,
+  trialBalance,
+} from "@ambial/core/ledger";
+import { parseMoney } from "@ambial/core/money";
+
+const chart = createChartOfAccounts([
+  { id: "bank", code: "1000", name: "Bank", type: "asset", currency: "GBP" },
+  { id: "sales", code: "4000", name: "Sales", type: "income" },
+]);
+
+const entry = createJournalEntry(chart, {
+  id: "je-1",
+  date: "2026-04-01",
+  description: "Client invoice settled",
+  lines: [
+    { accountId: "bank", direction: "debit", amount: parseMoney("1200.00", "GBP") },
+    { accountId: "sales", direction: "credit", amount: parseMoney("1200.00", "GBP") },
+  ],
+});
+
+trialBalance(chart, [entry], "2026-04-30").byCurrency[0]?.balanced; // true
+balanceSheet(chart, [entry], "2026-04-30").byCurrency[0]?.balanced; // true
+```
 
 ```ts
 import { parseMoney, serializeMoney } from "@ambial/core/money";

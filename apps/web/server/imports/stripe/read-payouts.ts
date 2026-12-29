@@ -1,4 +1,5 @@
-import { type Currency, isCurrency, parseMoney, serializeMoney } from "@ambial/core/money";
+import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
+import { isAppCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
@@ -121,7 +122,7 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
     }
 
     const rawCurrency = (row.currency ?? "").trim().toUpperCase();
-    if (!isCurrency(rawCurrency)) {
+    if (!isAppCurrency(rawCurrency)) {
       throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "currency" }));
     }
     const currency: Currency = rawCurrency;

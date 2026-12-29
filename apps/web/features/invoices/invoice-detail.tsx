@@ -16,7 +16,7 @@ import {
   validateInvoiceForIssue,
   validateInvoiceTerms,
 } from "@ambial/core/invoices";
-import { type Currency, currencies, parseMoney } from "@ambial/core/money";
+import { type Currency, parseMoney } from "@ambial/core/money";
 import { Ban, Copy, ExternalLink, Pencil, Send } from "lucide-react";
 import { type MouseEvent, useId, useState } from "react";
 
@@ -29,6 +29,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
+import { appCurrencies } from "@/lib/currencies";
 import { formatDate } from "@/lib/format";
 import type { InvoiceRecord } from "@/lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";
@@ -313,7 +314,7 @@ export function InvoiceDetail({
                       update({ currency: event.currentTarget.value as Currency })
                     }
                   >
-                    {currencies.map((code) => (
+                    {appCurrencies.map((code) => (
                       <option key={code} value={code}>
                         {code}
                       </option>

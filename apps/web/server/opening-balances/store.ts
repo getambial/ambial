@@ -1,7 +1,8 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { type Currency, isCurrency, parseMoney } from "@ambial/core/money";
+import { type Currency, parseMoney } from "@ambial/core/money";
+import { isAppCurrency } from "@/lib/currencies";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type {
@@ -180,7 +181,7 @@ export function openingBalanceStore(database: Pool) {
       input: SaveOpeningBalanceInput,
     ): Promise<OpeningBalance> {
       return scoped(userId, companyId, async (client) => {
-        if (!input || !isCurrency(input.currency)) {
+        if (!input || !isAppCurrency(input.currency)) {
           throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
         }
         if (!validDate(input.asOfDate)) {

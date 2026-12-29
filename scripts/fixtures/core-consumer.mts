@@ -1,8 +1,20 @@
 import { cardExpenseAmount } from "@ambial/core/expenses";
 import { pairExchangeLegs } from "@ambial/core/exchanges";
+import {
+  balanceSheet as ledgerBalanceSheet,
+  createChartOfAccounts,
+  createJournalEntry,
+  trialBalance,
+} from "@ambial/core/ledger";
 import { previewLoanRepayment } from "@ambial/core/loans";
 import { lineAmount } from "@ambial/core/invoices";
-import { parseMoney, serializeMoney, type Money } from "@ambial/core/money";
+import {
+  allocateMoney,
+  moneyDecimal,
+  parseMoney,
+  serializeMoney,
+  type Money,
+} from "@ambial/core/money";
 import {
   balanceSheet,
   reportPerformance,
@@ -29,6 +41,30 @@ const [gbp] = reportPerformance(
   ["GBP"],
 );
 if (gbp?.profit.minorUnits !== "4750") throw new Error("Expected GBP 47.50 in profit.");
+
+const thirds = allocateMoney(parseMoney("100.00", "CAD"), [1, 1, 1]);
+if (thirds.map(moneyDecimal).join(",") !== "33.34,33.33,33.33")
+  throw new Error("Expected penny-exact allocation in CAD.");
+if (moneyDecimal(parseMoney("1500", "JPY")) !== "1500")
+  throw new Error("Expected zero-decimal JPY formatting.");
+
+const chart = createChartOfAccounts([
+  { id: "bank", code: "1000", name: "Bank", type: "asset", currency: "GBP" },
+  { id: "sales", code: "4000", name: "Sales", type: "income" },
+]);
+const je = createJournalEntry(chart, {
+  id: "je-1",
+  date: "2026-12-01",
+  description: "Consulting sale",
+  lines: [
+    { accountId: "bank", direction: "debit", amount: income },
+    { accountId: "sales", direction: "credit", amount: income },
+  ],
+});
+if (!trialBalance(chart, [je], "2026-12-31").byCurrency[0]?.balanced)
+  throw new Error("Expected balanced trial balance.");
+if (!ledgerBalanceSheet(chart, [je], "2026-12-31").byCurrency[0]?.balanced)
+  throw new Error("Expected balanced ledger balance sheet.");
 if (pairExchangeLegs([]).size !== 0) throw new Error("Expected no exchange pairs.");
 const repayment = previewLoanRepayment({
   balanceOnDate: income,
