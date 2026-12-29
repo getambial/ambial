@@ -22,18 +22,18 @@ const connectionString = process.env.AMBIAL_TEST_DATABASE_URL;
 const maybeDescribe = connectionString ? describe : describe.skip;
 
 describe("demoPassword", () => {
-  it("requires a 32+ character BETTER_AUTH_SECRET and returns deterministic high-entropy output", () => {
-    const previous = process.env.BETTER_AUTH_SECRET;
+  it("requires a 32+ character AMBIAL_SECRET and returns deterministic high-entropy output", () => {
+    const previous = process.env.AMBIAL_SECRET;
     try {
-      process.env.BETTER_AUTH_SECRET = "short";
+      process.env.AMBIAL_SECRET = "short";
       expect(() => demoPassword()).toThrow(/32 characters/);
-      process.env.BETTER_AUTH_SECRET = "a".repeat(32);
+      process.env.AMBIAL_SECRET = "a".repeat(32);
       const first = demoPassword();
       expect(first).toHaveLength(64);
       expect(demoPassword()).toBe(first);
     } finally {
-      if (previous === undefined) delete process.env.BETTER_AUTH_SECRET;
-      else process.env.BETTER_AUTH_SECRET = previous;
+      if (previous === undefined) delete process.env.AMBIAL_SECRET;
+      else process.env.AMBIAL_SECRET = previous;
     }
   });
 });

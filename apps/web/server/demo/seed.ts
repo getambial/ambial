@@ -24,9 +24,9 @@ export function isDemoEnabled(): boolean {
 }
 
 export function demoPassword(): string {
-  const secret = process.env.BETTER_AUTH_SECRET;
+  const secret = process.env.AMBIAL_SECRET;
   if (!secret || secret.length < 32) {
-    throw new Error("BETTER_AUTH_SECRET must contain at least 32 characters.");
+    throw new Error("AMBIAL_SECRET must contain at least 32 characters.");
   }
   return createHmac("sha256", secret).update("ambial-demo-password-v1").digest("hex");
 }

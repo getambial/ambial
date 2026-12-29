@@ -5,6 +5,7 @@ export default {
   passwordTooLong: "Password too long",
   existingUser: "User already exists.",
   existingEmail: "User already exists. Use another email.",
+  signupDisabled: "New account registration is closed.",
   signupFailed: "Your account could not be created. Please try again.",
   signInFailed: "Sign-in failed. Check your details and try again.",
   connectionFailed: "Unable to connect. Please try again.",
