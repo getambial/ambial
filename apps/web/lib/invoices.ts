@@ -6,6 +6,16 @@ export type InvoiceVoidInfo = {
   voidedByName: string;
 };
 
+export type InvoiceCreditNoteInfo = {
+  id: string;
+  number: string;
+  issueDate: string;
+  reason: string;
+  shareToken: string;
+  issuedAt: string;
+  issuedByName: string;
+};
+
 export type InvoiceRecord = {
   id: string;
   companyId: string;
@@ -14,11 +24,12 @@ export type InvoiceRecord = {
   invoice: Invoice;
   shareToken: string | null;
   voided?: InvoiceVoidInfo | null;
+  creditNote?: InvoiceCreditNoteInfo | null;
   createdAt: string;
   updatedAt: string;
 };
 
-export type InvoiceSummary = Pick<InvoiceRecord, "id" | "number" | "voided"> & {
+export type InvoiceSummary = Pick<InvoiceRecord, "id" | "number" | "voided" | "creditNote"> & {
   invoice: Pick<
     Invoice,
     | "customer"
@@ -38,3 +49,13 @@ export type InvoiceEditorDefaults = {
 };
 
 export type IssuedInvoice = { number: string; invoice: Invoice; companyName: string };
+
+export type PublicCreditNote = {
+  number: string;
+  originalInvoiceNumber: string;
+  originalIssueDate: string;
+  issueDate: string;
+  reason: string;
+  invoice: Invoice;
+  companyName: string;
+};

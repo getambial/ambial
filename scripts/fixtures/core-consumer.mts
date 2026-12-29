@@ -172,6 +172,72 @@ if (
 )
   throw new Error("Expected balanced sole trader owner capital and drawings.");
 
+const creditedBalances = balanceSheet(
+  [
+    {
+      kind: "invoice",
+      customerId: "cust-a",
+      amount: serializeMoney(parseMoney("120.00", "GBP")),
+      taxAmount: serializeMoney(parseMoney("20.00", "GBP")),
+      source: { kind: "invoice", id: "inv-c", label: "INV-001", date: "2026-12-01" },
+    },
+    {
+      kind: "invoice-payment",
+      customerId: "cust-a",
+      amount: serializeMoney(parseMoney("120.00", "GBP")),
+      source: { kind: "transaction", id: "tx-c", label: "Payment", date: "2026-12-02" },
+    },
+    {
+      kind: "credit-note",
+      customerId: "cust-a",
+      amount: serializeMoney(parseMoney("120.00", "GBP")),
+      taxAmount: serializeMoney(parseMoney("20.00", "GBP")),
+      source: { kind: "invoice", id: "cn-c", label: "CN-001", date: "2026-12-03" },
+    },
+    {
+      kind: "invoice",
+      customerId: "cust-b",
+      amount: serializeMoney(parseMoney("50.00", "GBP")),
+      source: { kind: "invoice", id: "inv-b", label: "INV-002", date: "2026-12-04" },
+    },
+  ],
+  "GBP",
+);
+if (
+  creditedBalances.length !== 5 ||
+  creditedBalances.find((line) => line.account === "cash")?.amount.minorUnits !== "12000" ||
+  creditedBalances.find((line) => line.account === "receivables")?.amount.minorUnits !== "5000" ||
+  creditedBalances.find((line) => line.account === "customer-credits")?.amount.minorUnits !==
+    "12000" ||
+  creditedBalances.find((line) => line.account === "tax-payable")?.amount.minorUnits !== "0" ||
+  creditedBalances.find((line) => line.account === "earnings")?.amount.minorUnits !== "5000"
+)
+  throw new Error("Expected separate receivables and customer-credits across customers.");
+const refundedBalances = balanceSheet(
+  [
+    {
+      kind: "credit-note",
+      customerId: "cust-a",
+      amount: serializeMoney(parseMoney("120.00", "GBP")),
+      source: { kind: "invoice", id: "cn-r", label: "CN-002", date: "2026-12-03" },
+    },
+    {
+      kind: "customer-refund",
+      customerId: "cust-a",
+      amount: serializeMoney(parseMoney("120.00", "GBP")),
+      source: { kind: "transaction", id: "ref-r", label: "Refund", date: "2026-12-04" },
+    },
+  ],
+  "GBP",
+);
+if (
+  refundedBalances.length !== 3 ||
+  refundedBalances.find((line) => line.account === "receivables")?.amount.minorUnits !== "0" ||
+  refundedBalances.find((line) => line.account === "overdraft")?.amount.minorUnits !== "12000" ||
+  refundedBalances.find((line) => line.account === "earnings")?.amount.minorUnits !== "-12000"
+)
+  throw new Error("Expected customer-refund to settle customer-credits.");
+
 const taxedInvoice = validateInvoiceTerms({
   customer: "Example Client",
   description: "Consulting",

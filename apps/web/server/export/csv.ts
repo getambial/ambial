@@ -60,6 +60,7 @@ const accountLabels: Record<Sheet["lines"][number]["account"], string> = {
   "tax-receivable": "VAT reclaimable",
   "director-payable": "Amounts owed to directors",
   "tax-payable": "VAT payable",
+  "customer-credits": "Customer credits owed",
   "owner-capital": "Owner’s capital introduced",
   "owner-drawings": "Owner’s drawings",
   earnings: "Retained profit / loss",
@@ -75,7 +76,7 @@ const groups: { label: string; total: string; accounts: Sheet["lines"][number]["
   {
     label: "Liabilities",
     total: "Total liabilities",
-    accounts: ["director-payable", "tax-payable", "overdraft"],
+    accounts: ["director-payable", "tax-payable", "customer-credits", "overdraft"],
   },
   {
     label: "Equity",

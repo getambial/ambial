@@ -29,7 +29,7 @@ export default async function CompanyPage({ params }: { params: Promise<{ compan
       notFound();
     throw error;
   });
-  const activeInvoices = invoices.filter((item) => !item.voided);
+  const activeInvoices = invoices.filter((item) => !item.voided && !item.creditNote);
   const { overdue, activity } = overviewInvoices(activeInvoices, asOf);
   const events = [
     ...activity,

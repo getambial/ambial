@@ -32,10 +32,11 @@ import type { InvoiceActions } from "./invoice-actions";
 import { InvoiceDetail } from "./invoice-detail";
 import { InvoiceStatus } from "./invoice-status";
 
-type InvoiceFilterStatus = "" | "draft" | "issued" | "paid" | "void";
+type InvoiceFilterStatus = "" | "draft" | "issued" | "paid" | "credited" | "void";
 
 function statusOf(item: InvoiceSummary): Exclude<InvoiceFilterStatus, ""> {
   if (item.voided) return "void";
+  if (item.creditNote) return "credited";
   if (item.invoice.payment) return "paid";
   if (item.invoice.issuedAt) return "issued";
   return "draft";
@@ -81,7 +82,8 @@ export function InvoicesScreen({
     savedInvoice &&
     savedInvoice.id === selected &&
     (savedInvoice.version > (serverRecord?.version ?? 0) ||
-      Boolean(savedInvoice.voided && !serverRecord?.voided))
+      Boolean(savedInvoice.voided && !serverRecord?.voided) ||
+      Boolean(savedInvoice.creditNote && !serverRecord?.creditNote))
       ? savedInvoice
       : serverRecord;
   function saved(next: InvoiceRecord) {
@@ -98,6 +100,7 @@ export function InvoicesScreen({
     return [
       item.invoice.customer,
       item.number ?? t("invoices.draft"),
+      item.creditNote?.number,
       item.invoice.description,
       item.invoice.amount,
       invoiceCurrency(item.invoice),
@@ -183,6 +186,7 @@ export function InvoicesScreen({
                 <option value="draft">{t("invoices.draft")}</option>
                 <option value="issued">{t("invoices.issued")}</option>
                 <option value="paid">{t("invoices.paid")}</option>
+                <option value="credited">{t("invoices.credited")}</option>
                 <option value="void">{t("invoices.void")}</option>
               </NativeSelect>
             </div>
@@ -206,7 +210,9 @@ export function InvoicesScreen({
                           {item.invoice.customer}
                         </TableRowLink>
                         <p className="text-caption text-muted-foreground">
-                          {item.number ?? t("invoices.draft")} · {item.invoice.description}
+                          {item.number ?? t("invoices.draft")}
+                          {item.creditNote ? ` · ${item.creditNote.number}` : ""} ·{" "}
+                          {item.invoice.description}
                         </p>
                       </TableCell>
                       <TableCell className="max-sm:hidden">

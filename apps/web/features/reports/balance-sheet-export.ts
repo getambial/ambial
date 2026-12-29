@@ -19,6 +19,7 @@ export const accountLabels = {
   "tax-receivable": "reports.taxReceivable",
   "director-payable": "reports.directorPayable",
   "tax-payable": "reports.taxPayable",
+  "customer-credits": "reports.customerCredits",
   "owner-capital": "reports.ownerCapital",
   "owner-drawings": "reports.ownerDrawings",
   earnings: "reports.earnings",
@@ -34,7 +35,7 @@ export const balanceSheetGroups = [
   {
     label: "reports.liabilities",
     total: "reports.totalLiabilities",
-    accounts: ["director-payable", "tax-payable", "overdraft"],
+    accounts: ["director-payable", "tax-payable", "customer-credits", "overdraft"],
   },
   {
     label: "reports.equity",

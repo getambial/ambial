@@ -61,6 +61,16 @@ export function voidInvoice(
   return invoiceStore(getDatabase()).voidInvoice(userId, companyId, id, version, reason);
 }
 
+export function issueCreditNote(
+  userId: string,
+  companyId: string,
+  invoiceId: string,
+  version: number,
+  input: { issueDate: string; reason: string },
+) {
+  return invoiceStore(getDatabase()).issueCreditNote(userId, companyId, invoiceId, version, input);
+}
+
 export function saveCustomer(userId: string, companyId: string, customer: BillingCustomer) {
   return invoiceStore(getDatabase()).saveCustomer(userId, companyId, customer);
 }
@@ -71,4 +81,8 @@ export function saveSeller(userId: string, companyId: string, seller: BillingPar
 
 export function getPublicInvoice(token: string) {
   return invoiceStore(getDatabase()).getPublicInvoice(token);
+}
+
+export function getPublicCreditNote(token: string) {
+  return invoiceStore(getDatabase()).getPublicCreditNote(token);
 }

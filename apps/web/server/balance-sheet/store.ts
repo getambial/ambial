@@ -28,11 +28,15 @@ export async function queryBalanceSheetSnapshot(
   const currencies = new Set<Currency>(records.bank.map((row) => row.evidence.amount.currency));
   const events: BalanceEvent[] = [];
   const invoiceAmounts = new Map<string, SerializedMoney>();
+  const invoiceCustomers = new Map<string, string>();
+  const customerKey = (name: string) => name.trim().toLowerCase();
   for (const row of records.invoices) {
     const amount = serializeMoney(parseMoney(row.terms.amount, invoiceCurrency(row.terms)));
     const tax = invoiceTaxAmount(row.terms);
+    const customerId = customerKey(row.terms.customer);
     currencies.add(amount.currency);
     invoiceAmounts.set(row.id, amount);
+    invoiceCustomers.set(row.id, customerId);
     if (!row.terms.issuedAt || (row.terms.payment && !row.transaction_id)) {
       issues.add("unsupported");
     }
@@ -40,7 +44,23 @@ export async function queryBalanceSheetSnapshot(
       kind: "invoice",
       amount,
       ...(tax.minorUnits > 0n ? { taxAmount: serializeMoney(tax) } : {}),
+      customerId,
       source: { kind: "invoice", id: row.id, label: row.number, date: row.terms.issueDate },
+    });
+  }
+  for (const row of records.creditNotes) {
+    const amount = { currency: row.currency, minorUnits: row.gross_minor_units };
+    const taxAmount =
+      BigInt(row.tax_minor_units) > 0n
+        ? { currency: row.currency, minorUnits: row.tax_minor_units }
+        : undefined;
+    currencies.add(row.currency);
+    events.push({
+      kind: "credit-note",
+      amount,
+      ...(taxAmount ? { taxAmount } : {}),
+      customerId: invoiceCustomers.get(row.invoice_id) ?? customerKey(row.customer),
+      source: { kind: "invoice", id: row.invoice_id, label: row.number, date: row.issue_date },
     });
   }
   for (const row of records.personal) {
@@ -99,7 +119,7 @@ export async function queryBalanceSheetSnapshot(
   }
   checkStatementHistory(records.bank, issues, records.openingBalances);
   for (const row of records.bank) {
-    const event = bankEvent(row, invoiceAmounts, issues);
+    const event = bankEvent(row, invoiceAmounts, issues, invoiceCustomers);
     if (event) events.push(event);
   }
   if (currencies.size > 1) issues.add("multiple-currencies");

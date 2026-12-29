@@ -659,4 +659,314 @@ describe("balanceSheet", () => {
       ).toThrow(/requested currency/);
     }
   });
+
+  it("reverses unpaid and paid invoices via credit-note with VAT split while preserving Assets === Liabilities + Equity", () => {
+    const assertEquation = (events: BalanceEvent[], currency: "GBP" | "JPY" | "KWD" = "GBP") => {
+      const lines = balanceSheet(events, currency);
+      for (const line of lines) {
+        expect(line.amount.currency).toBe(currency);
+        expect(
+          line.entries.reduce((total, entry) => total + BigInt(entry.amount.minorUnits), 0n),
+        ).toBe(BigInt(line.amount.minorUnits));
+      }
+      const byAccount = new Map(lines.map((l) => [l.account, BigInt(l.amount.minorUnits)]));
+      const assets =
+        (byAccount.get("cash") ?? 0n) +
+        (byAccount.get("receivables") ?? 0n) +
+        (byAccount.get("director-receivable") ?? 0n) +
+        (byAccount.get("tax-receivable") ?? 0n);
+      const liabilitiesAndEquity =
+        (byAccount.get("director-payable") ?? 0n) +
+        (byAccount.get("tax-payable") ?? 0n) +
+        (byAccount.get("customer-credits") ?? 0n) +
+        (byAccount.get("overdraft") ?? 0n) +
+        (byAccount.get("owner-capital") ?? 0n) +
+        (byAccount.get("owner-drawings") ?? 0n) +
+        (byAccount.get("earnings") ?? 0n);
+      expect(assets).toBe(liabilitiesAndEquity);
+      return Object.fromEntries(lines.map((line) => [line.account, line.amount.minorUnits]));
+    };
+
+    const gbp = (minorUnits: string) => ({ currency: "GBP" as const, minorUnits });
+
+    // 1) Unpaid VAT invoice + full VAT credit note clears receivables, tax-payable, and earnings to zero
+    const inv: BalanceEvent = { ...event("invoice", "120000", "inv-1"), taxAmount: gbp("20000") };
+    const cn: BalanceEvent = { ...event("credit-note", "120000", "cn-1"), taxAmount: gbp("20000") };
+    expect(assertEquation([inv, cn])).toEqual({
+      receivables: "0",
+      "tax-payable": "0",
+      earnings: "0",
+    });
+
+    // 2) Paid VAT invoice + full VAT credit note moves negative receivable to customer-credits liability
+    const pay = event("invoice-payment", "120000", "pay-1");
+    expect(assertEquation([inv, pay, cn])).toEqual({
+      cash: "120000",
+      "customer-credits": "120000",
+      "tax-payable": "0",
+      earnings: "0",
+    });
+    expect(
+      balanceSheet([inv, pay, cn], "GBP")
+        .find((l) => l.account === "customer-credits")
+        ?.entries.map((e) => [e.source.id, e.amount.minorUnits]),
+    ).toEqual([
+      ["inv-1", "-120000"],
+      ["pay-1", "120000"],
+      ["cn-1", "120000"],
+    ]);
+
+    // 3) Standalone credit note in a later period flips tax control to tax-receivable and receivables to customer-credits
+    const standaloneLines = balanceSheet([cn], "GBP");
+    expect(assertEquation([cn])).toEqual({
+      "tax-receivable": "20000",
+      "customer-credits": "120000",
+      earnings: "-100000",
+    });
+    expect(
+      standaloneLines
+        .find((l) => l.account === "earnings")
+        ?.entries.map((e) => [e.source.id, e.amount.minorUnits]),
+    ).toEqual([["cn-1", "-100000"]]);
+
+    // 4) Credit note pushing a positive taxControl into tax-receivable flips entry signs cleanly
+    const smallInv: BalanceEvent = {
+      ...event("invoice", "60000", "inv-small"),
+      taxAmount: gbp("10000"),
+      customerId: "cust-a",
+    };
+    const bigCn: BalanceEvent = {
+      ...event("credit-note", "120000", "cn-big"),
+      taxAmount: gbp("20000"),
+      customerId: "cust-a",
+    };
+    const flippedLines = balanceSheet([smallInv, bigCn], "GBP");
+    expect(assertEquation([smallInv, bigCn])).toEqual({
+      "tax-receivable": "10000",
+      "customer-credits": "60000",
+      earnings: "-50000",
+    });
+    expect(
+      flippedLines
+        .find((l) => l.account === "tax-receivable")
+        ?.entries.map((e) => [e.source.id, e.amount.minorUnits]),
+    ).toEqual([
+      ["inv-small", "-10000"],
+      ["cn-big", "20000"],
+    ]);
+
+    // 5) Distinct customerIds keep receivables and customer-credits separate (no cross-customer netting)
+    const custAInv: BalanceEvent = {
+      ...event("invoice", "50000", "inv-a"),
+      customerId: "cust-a",
+    };
+    const custBInv: BalanceEvent = {
+      ...event("invoice", "12000", "inv-b"),
+      customerId: "cust-b",
+    };
+    const custBPay: BalanceEvent = {
+      ...event("invoice-payment", "12000", "pay-b"),
+      customerId: "cust-b",
+    };
+    const custBCn: BalanceEvent = {
+      ...event("credit-note", "12000", "cn-b"),
+      customerId: "cust-b",
+    };
+    expect(assertEquation([custAInv, custBInv, custBPay, custBCn])).toEqual({
+      cash: "12000",
+      receivables: "50000",
+      "customer-credits": "12000",
+      earnings: "50000",
+    });
+
+    // 6) Same customer nets credit note against their own unpaid receivable
+    const custACn: BalanceEvent = {
+      ...event("credit-note", "20000", "cn-a"),
+      customerId: "cust-a",
+    };
+    expect(assertEquation([custAInv, custACn])).toEqual({
+      receivables: "30000",
+      earnings: "30000",
+    });
+
+    // 7) Partial credit note on a paid invoice retains uncredited earnings and VAT
+    const partialCn: BalanceEvent = {
+      ...event("credit-note", "36000", "cn-partial"),
+      taxAmount: gbp("6000"),
+      customerId: "cust-p",
+    };
+    expect(
+      assertEquation([
+        { ...inv, customerId: "cust-p" },
+        { ...pay, customerId: "cust-p" },
+        partialCn,
+      ]),
+    ).toEqual({
+      cash: "120000",
+      "customer-credits": "36000",
+      "tax-payable": "14000",
+      earnings: "70000",
+    });
+
+    // 8) customer-refund settles customer-credits partially, in full, and into wallet overdraft
+    const partialRefund: BalanceEvent = {
+      ...event("customer-refund", "5000", "ref-1"),
+      customerId: "cust-b",
+      walletId: "main",
+    };
+    const restRefund: BalanceEvent = {
+      ...event("customer-refund", "7000", "ref-2"),
+      customerId: "cust-b",
+      walletId: "main",
+    };
+    expect(
+      assertEquation([custBInv, { ...custBPay, walletId: "main" }, custBCn, partialRefund]),
+    ).toEqual({
+      cash: "7000",
+      "customer-credits": "7000",
+      earnings: "0",
+    });
+    expect(
+      assertEquation([
+        custBInv,
+        { ...custBPay, walletId: "main" },
+        custBCn,
+        partialRefund,
+        restRefund,
+      ]),
+    ).toEqual({
+      cash: "0",
+      receivables: "0",
+      earnings: "0",
+    });
+    expect(
+      assertEquation([
+        { ...custBCn, customerId: "cust-b" },
+        { ...event("customer-refund", "12000", "ref-od"), customerId: "cust-b", walletId: "main" },
+      ]),
+    ).toEqual({
+      receivables: "0",
+      overdraft: "12000",
+      earnings: "-12000",
+    });
+
+    // 9) taxAmount boundary cases on credit-note: omitted, zero, and tax-only (taxAmount === amount)
+    expect(assertEquation([event("credit-note", "10000", "cn-notax")])).toEqual({
+      "customer-credits": "10000",
+      earnings: "-10000",
+    });
+    expect(
+      assertEquation([{ ...event("credit-note", "10000", "cn-zero-tax"), taxAmount: gbp("0") }]),
+    ).toEqual({
+      "customer-credits": "10000",
+      earnings: "-10000",
+    });
+    expect(
+      assertEquation([{ ...event("credit-note", "2000", "cn-tax-only"), taxAmount: gbp("2000") }]),
+    ).toEqual({
+      "tax-receivable": "2000",
+      "customer-credits": "2000",
+    });
+
+    // 10) 0-decimal JPY, 3-decimal KWD, and > MAX_SAFE_INTEGER
+    expect(
+      assertEquation(
+        [
+          {
+            kind: "invoice",
+            amount: { currency: "JPY", minorUnits: "1100" },
+            taxAmount: { currency: "JPY", minorUnits: "100" },
+            source: { kind: "invoice", id: "jpy-inv", label: "INV", date: "2026-01-01" },
+          },
+          {
+            kind: "credit-note",
+            amount: { currency: "JPY", minorUnits: "550" },
+            taxAmount: { currency: "JPY", minorUnits: "50" },
+            source: { kind: "invoice", id: "jpy-cn", label: "CN", date: "2026-01-02" },
+          },
+        ],
+        "JPY",
+      ),
+    ).toEqual({ receivables: "550", "tax-payable": "50", earnings: "500" });
+
+    expect(
+      assertEquation(
+        [
+          {
+            kind: "credit-note",
+            amount: { currency: "KWD", minorUnits: "10500" },
+            taxAmount: { currency: "KWD", minorUnits: "500" },
+            source: { kind: "invoice", id: "kwd-cn", label: "CN", date: "2026-01-02" },
+          },
+        ],
+        "KWD",
+      ),
+    ).toEqual({ "tax-receivable": "500", "customer-credits": "10500", earnings: "-10000" });
+
+    expect(
+      assertEquation([
+        {
+          ...event("credit-note", "1080863910568919160", "big-cn"),
+          taxAmount: gbp("180143985094819860"),
+        },
+      ]),
+    ).toEqual({
+      "tax-receivable": "180143985094819860",
+      "customer-credits": "1080863910568919160",
+      earnings: "-900719925474099300",
+    });
+
+    // 11) Input validation & non-mutation on credit-note and customer-refund
+    const frozenCn = Object.freeze({
+      kind: "credit-note" as const,
+      amount: Object.freeze({ currency: "GBP" as const, minorUnits: "1200" }),
+      taxAmount: Object.freeze({ currency: "GBP" as const, minorUnits: "200" }),
+      customerId: "cust-z",
+      source: Object.freeze({
+        kind: "invoice" as const,
+        id: "cn-frozen",
+        label: "CN-F",
+        date: "2026-04-10",
+      }),
+    });
+    const frozenResult = balanceSheet([frozenCn], "GBP");
+    expect(frozenResult.find((l) => l.account === "customer-credits")?.entries[0]?.source).not.toBe(
+      frozenCn.source,
+    );
+
+    expect(() =>
+      balanceSheet([{ ...event("credit-note", "1000", "bad"), taxAmount: gbp("1001") }], "GBP"),
+    ).toThrow(/between zero and the event amount/);
+    expect(() =>
+      balanceSheet([{ ...event("credit-note", "1000", "bad"), taxAmount: gbp("-1") }], "GBP"),
+    ).toThrow(/between zero and the event amount/);
+    expect(() =>
+      balanceSheet(
+        [
+          {
+            ...event("credit-note", "1000", "bad"),
+            taxAmount: { currency: "EUR", minorUnits: "100" },
+          },
+        ],
+        "GBP",
+      ),
+    ).toThrow(/requested currency/);
+    expect(() =>
+      balanceSheet(
+        [
+          {
+            kind: "credit-note",
+            amount: { currency: "EUR", minorUnits: "1000" },
+            source: { kind: "invoice", id: "bad", label: "CN", date: "2026-04-10" },
+          },
+        ],
+        "GBP",
+      ),
+    ).toThrow(/requested currency/);
+    expect(() => balanceSheet([event("credit-note", "0", "bad")], "GBP")).toThrow(/positive/);
+    expect(() => balanceSheet([event("credit-note", "-100", "bad")], "GBP")).toThrow(/positive/);
+    expect(() =>
+      balanceSheet([{ ...event("customer-refund", "1000", "bad"), taxAmount: gbp("100") }], "GBP"),
+    ).toThrow(/only supported on invoice, credit-note, expense and refund events/);
+  });
 });

@@ -8,6 +8,7 @@ vi.mock("./actions", () => ({
   saveCustomerAction: vi.fn(),
   issueInvoiceAction: vi.fn(),
   voidInvoiceAction: vi.fn(),
+  issueCreditNoteAction: vi.fn(),
 }));
 vi.mock("@/server/session", () => ({ getUser: async () => ({ id: "founder" }) }));
 vi.mock("@/server/companies", () => ({

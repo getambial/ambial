@@ -7,6 +7,7 @@ import { getCompany } from "@/server/companies";
 import { listInvoices, loadEditorDefaults, loadInvoice } from "@/server/invoices";
 import { getUser } from "@/server/session";
 import {
+  issueCreditNoteAction,
   issueInvoiceAction,
   saveCustomerAction,
   saveDraftAction,
@@ -48,6 +49,7 @@ export default async function InvoicesPage({
         issue: issueInvoiceAction.bind(null, companyId),
         saveCustomer: saveCustomerAction.bind(null, companyId),
         voidInvoice: voidInvoiceAction.bind(null, companyId),
+        issueCreditNote: issueCreditNoteAction.bind(null, companyId),
       }}
     />
   );

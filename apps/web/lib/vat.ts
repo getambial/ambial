@@ -88,7 +88,7 @@ export function computeExpenseVat(gross: Money, rate: TaxRate): ExpenseVatBreakd
 
 export type VatReturnAuditEntry = {
   id: string;
-  sourceKind: "invoice" | "bank-expense" | "personal-expense";
+  sourceKind: "invoice" | "credit-note" | "bank-expense" | "personal-expense";
   sourceId: string;
   label: string;
   date: string;
@@ -105,7 +105,7 @@ export type VatReturnAuditEntry = {
 };
 
 export type VatReturnUnratedItem = {
-  sourceKind: "invoice" | "bank-expense" | "personal-expense";
+  sourceKind: "invoice" | "credit-note" | "bank-expense" | "personal-expense";
   id: string;
   label: string;
   date: string;
@@ -113,7 +113,7 @@ export type VatReturnUnratedItem = {
 };
 
 export type VatReturnMissingFxItem = {
-  sourceKind: "invoice" | "bank-expense" | "personal-expense";
+  sourceKind: "invoice" | "credit-note" | "bank-expense" | "personal-expense";
   id: string;
   label: string;
   date: string;

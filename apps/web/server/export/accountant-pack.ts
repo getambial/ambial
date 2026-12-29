@@ -111,6 +111,17 @@ type PeriodInvoiceRow = {
   due_date: string;
   paid_date: string | null;
   voided_at: string | null;
+  credit_note_number: string | null;
+};
+
+type PeriodCreditNoteRow = {
+  number: string;
+  original_invoice_number: string;
+  issue_date: string;
+  customer: string;
+  reason: string;
+  currency: Currency;
+  gross_minor_units: string;
 };
 
 export function accountantPackStore(
@@ -169,14 +180,27 @@ export function accountantPackStore(
                     to_char(m.approved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
                     left(i.terms->'payment'->>'approvedAt', 10)
                   ) AS paid_date,
-                  to_char(v.voided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS voided_at
+                  to_char(v.voided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS voided_at,
+                  cn.number AS credit_note_number
            FROM invoice i
            LEFT JOIN active_invoice_payment_match m ON m.company_id = i.company_id AND m.invoice_id = i.id
            LEFT JOIN invoice_void v ON v.company_id = i.company_id AND v.invoice_id = i.id
+           LEFT JOIN invoice_credit_note cn ON cn.company_id = i.company_id AND cn.invoice_id = i.id
            WHERE i.company_id = $1
              AND i.number IS NOT NULL
              AND i.terms->>'issueDate' BETWEEN $2 AND $3
            ORDER BY i.terms->>'issueDate' DESC, i.id`,
+          [companyId, period.from, period.to],
+        );
+
+        const creditNoteResult = await client.query<PeriodCreditNoteRow>(
+          `SELECT cn.number, i.number AS original_invoice_number, cn.issue_date::text,
+                  coalesce(cn.terms->>'customer', '') AS customer,
+                  cn.reason, cn.currency, cn.gross_minor_units::text
+           FROM invoice_credit_note cn
+           JOIN invoice i ON i.company_id = cn.company_id AND i.id = cn.invoice_id
+           WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
+           ORDER BY cn.issue_date DESC, cn.id`,
           [companyId, period.from, period.to],
         );
 
@@ -214,6 +238,7 @@ export function accountantPackStore(
           bankStatements,
           periodTransactions,
           periodInvoices: invoiceResult.rows,
+          periodCreditNotes: creditNoteResult.rows,
           receipts: receiptResult.rows,
         };
       });
@@ -226,6 +251,7 @@ export function accountantPackStore(
         bankStatements,
         periodTransactions,
         periodInvoices,
+        periodCreditNotes,
         receipts,
       } = snapshot;
 
@@ -373,20 +399,42 @@ export function accountantPackStore(
       );
       zipEntries["transactions.csv"] = [strToU8(transactionsCsv), { level: 6 }];
 
-      const invoiceRows: (string | { decimal: string })[][] = periodInvoices.map((item) => {
-        const amount = serializeMoney(parseMoney(item.amount, item.currency));
-        return [
-          item.number,
-          item.issue_date,
-          item.due_date,
-          item.customer,
-          item.description,
-          item.currency,
-          decimal(amount),
-          item.voided_at ? "Void" : item.paid_date ? "Paid" : "Unpaid",
-          item.voided_at ? "" : (item.paid_date ?? ""),
-        ];
-      });
+      const invoiceRows: (string | { decimal: string })[][] = [
+        ...periodInvoices.map((item) => {
+          const amount = serializeMoney(parseMoney(item.amount, item.currency));
+          return [
+            item.number,
+            item.issue_date,
+            item.due_date,
+            item.customer,
+            item.description,
+            item.currency,
+            decimal(amount),
+            item.voided_at
+              ? "Void"
+              : item.credit_note_number
+                ? `Credited (${item.credit_note_number})`
+                : item.paid_date
+                  ? "Paid"
+                  : "Unpaid",
+            item.voided_at ? "" : (item.paid_date ?? ""),
+          ];
+        }),
+        ...periodCreditNotes.map((cn) => [
+          cn.number,
+          cn.issue_date,
+          "",
+          cn.customer,
+          `Credit note for ${cn.original_invoice_number}: ${cn.reason}`,
+          cn.currency,
+          decimal({
+            currency: cn.currency,
+            minorUnits: (-BigInt(cn.gross_minor_units)).toString(),
+          }),
+          "Credit note",
+          "",
+        ]),
+      ];
       const invoicesCsv = buildCsv(
         [
           "Invoice number",

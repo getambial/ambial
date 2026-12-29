@@ -76,6 +76,11 @@ export async function monthlySales(client: PoolClient, companyId: string, period
        FROM invoice i WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
          AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
        UNION ALL
+       SELECT to_char(cn.issue_date, 'YYYY-MM') AS month, cn.currency,
+         -(cn.net_minor_units::numeric / 100.0) AS amount
+       FROM invoice_credit_note cn
+       WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
+       UNION ALL
        SELECT to_char(treatment_date, 'YYYY-MM') AS month, currency,
          (minor_units::numeric / 100.0) AS amount
        FROM active_statement_treatment

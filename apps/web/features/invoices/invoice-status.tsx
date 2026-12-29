@@ -7,6 +7,7 @@ const statusLabels = {
   unpaid: t("invoices.unpaid"),
   overdue: t("invoices.overdue"),
   paid: t("invoices.paid"),
+  credited: t("invoices.credited"),
   void: t("invoices.void"),
 };
 const statusTones: Record<keyof typeof statusLabels, BadgeTone> = {
@@ -15,6 +16,7 @@ const statusTones: Record<keyof typeof statusLabels, BadgeTone> = {
   unpaid: "neutral",
   overdue: "warning",
   paid: "success",
+  credited: "accent",
   void: "danger",
 };
 
