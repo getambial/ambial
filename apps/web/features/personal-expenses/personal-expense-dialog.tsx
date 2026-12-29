@@ -1,6 +1,6 @@
 "use client";
 
-import { deserializeMoney, parseMoney, serializeMoney } from "@ambial/core/money";
+import { deserializeMoney, moneyDecimal, parseMoney, serializeMoney } from "@ambial/core/money";
 import { appCurrencies } from "@/lib/currencies";
 import { useId, useState, type FormEvent } from "react";
 import { recordPersonalExpenseAction } from "@/app/app/companies/[companyId]/transactions/personal-expense-actions";
@@ -37,16 +37,27 @@ export function PersonalExpenseDialog({
     ? getCountryVatRates(shell.company.businessProfile?.countryCode)
     : [];
   const today = new Date().toISOString().slice(0, 10);
+  const extracted = receipt?.extracted;
+  const extractedCurrency = extracted?.total
+    ? appCurrencies.find((value) => value === extracted.total?.currency)
+    : undefined;
+  const extractedAmount =
+    extracted?.total && extractedCurrency && BigInt(extracted.total.minorUnits) > 0n
+      ? moneyDecimal(deserializeMoney(extracted.total))
+      : "";
+  const hasPrefill = Boolean(
+    extracted?.supplier || (extracted?.date && extracted.date <= today) || extractedAmount,
+  );
   const [proposal, setProposal] = useState<RecordPersonalExpenseInput | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [error, setError] = useState("");
   const [fields, setFields] = useState({
-    supplier: "",
-    date: today,
-    amount: "",
-    currency: "GBP",
+    supplier: extracted?.supplier ?? "",
+    date: extracted?.date && extracted.date <= today ? extracted.date : today,
+    amount: extractedAmount,
+    currency: (extractedCurrency ?? "GBP") as string,
     category: "",
     vatRateId: "",
     purpose: "",
@@ -188,6 +199,13 @@ export function PersonalExpenseDialog({
           </>
         ) : (
           <form onSubmit={review} className="grid gap-4">
+            {hasPrefill && extracted && (
+              <p className="rounded-md border border-border bg-subtle/60 px-3 py-2 text-caption text-muted-foreground">
+                {extracted.source === "pdf-text"
+                  ? t("personal.prefilledFromReceiptPdf")
+                  : t("personal.prefilledFromReceiptFilename")}
+              </p>
+            )}
             <TextField
               id={`${id}-supplier`}
               label={t("personal.supplier")}

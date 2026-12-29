@@ -72,4 +72,21 @@ export default {
   previewOfFile: "Preview of {fileName}",
   importStatementPrompt: "Import a statement to link this receipt to a payment. {link}",
   dropReceiptsHere: "Drop PDF, JPG or PNG receipts anywhere to upload",
+  extractedDetails: "Extracted details",
+  extractedFromPdf:
+    "Extracted locally from PDF text. Check against the original file before confirming.",
+  extractedFromFilename:
+    "Inferred locally from the file name. Check against the original file before confirming.",
+  extractedTotal: "Total",
+  extractedVat: "VAT",
+  extractedReference: "Reference",
+  matchSuggested: "Match suggested",
+  suggestedBankMatchHelp: "Suggested from the receipt details. Review before linking.",
+  linkSuggestedTransaction: "Review link",
+  matchReasonExactAmount: "Exact amount",
+  matchReasonSameDate: "Same date",
+  matchReasonNearbyDate: "Nearby date",
+  matchReasonReference: "Reference match",
+  matchReasonVendor: "Merchant match",
+  suggestedOptionSuffix: " · Suggested",
 } as const;

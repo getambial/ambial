@@ -5,7 +5,7 @@ import { t } from "@/i18n";
 import { deserializeMoney } from "@ambial/core/money";
 import { FileText, Upload } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { MoneyAmount } from "@/components/money/money-amount";
 import {
   Badge,
@@ -32,6 +32,7 @@ import { PersonalExpenseDialog } from "@/features/personal-expenses/personal-exp
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import type { PersonalExpense } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
+import { suggestTransactionsForReceipt } from "@/lib/receipt-matching";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -69,6 +70,9 @@ export function DocumentsScreen({
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState<"link" | "unlink" | "personal" | null>(null);
+  const [preselectedTransaction, setPreselectedTransaction] = useState<
+    ImportedStatementRow | undefined
+  >(undefined);
   const query = params.get("q") ?? "";
   const filterParam = params.get("filter");
   const filter = filters.some((option) => option.id === filterParam) ? filterParam : "all";
@@ -82,6 +86,8 @@ export function DocumentsScreen({
     const personal = personalExpenses.find((expense) => expense.id === receipt.personalExpenseId);
     return [
       receipt.fileName,
+      receipt.extracted?.supplier,
+      receipt.extracted?.reference,
       transaction?.description,
       transaction?.reference,
       personal?.supplier,
@@ -96,6 +102,23 @@ export function DocumentsScreen({
   const personalExpense = personalExpenses.find(
     (expense) => expense.id === selected?.personalExpenseId,
   );
+  const linkedTransactionIds = useMemo(
+    () =>
+      new Set(
+        receipts.flatMap((receipt) => (receipt.transactionId ? [receipt.transactionId] : [])),
+      ),
+    [receipts],
+  );
+  const suggestionsByReceiptId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof suggestTransactionsForReceipt>>();
+    for (const receipt of receipts) {
+      if (receipt.transactionId || receipt.personalExpenseId) continue;
+      const matches = suggestTransactionsForReceipt(receipt, transactions, linkedTransactionIds);
+      if (matches.length > 0) map.set(receipt.id, matches);
+    }
+    return map;
+  }, [receipts, transactions, linkedTransactionIds]);
+  const suggestions = selected ? (suggestionsByReceiptId.get(selected.id) ?? []) : [];
   const { panelRef, rememberListPosition } = useDetailPanelReveal(selected?.id);
 
   function href(changes: Record<string, string | undefined>) {
@@ -109,10 +132,12 @@ export function DocumentsScreen({
   }
   function update(changes: Record<string, string | undefined>) {
     setDialog(null);
+    setPreselectedTransaction(undefined);
     router.replace(href(changes), { scroll: false });
   }
   function changed(receipt: Receipt) {
     setDialog(null);
+    setPreselectedTransaction(undefined);
     setNotice(
       receipt.transactionId ? t("documents.receiptLinked") : t("documents.receiptUnlinked"),
     );
@@ -297,6 +322,14 @@ export function DocumentsScreen({
                         (expense) => expense.id === receipt.personalExpenseId,
                       );
                       const current = receipt.id === selectedId;
+                      const isLinked = Boolean(receipt.transactionId || receipt.personalExpenseId);
+                      const hasSuggestion = !isLinked && suggestionsByReceiptId.has(receipt.id);
+                      const extractedSummary = [
+                        receipt.extracted?.supplier,
+                        receipt.extracted?.date ? formatDate(receipt.extracted.date) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
                       return (
                         <TableRow key={receipt.id} interactive selected={current}>
                           <TableCell>
@@ -319,7 +352,7 @@ export function DocumentsScreen({
                                       supplier: personal.supplier,
                                       date: formatDate(personal.date),
                                     })
-                                  : null}
+                                  : extractedSummary || null}
                             </div>
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-muted-foreground max-md:hidden">
@@ -330,19 +363,21 @@ export function DocumentsScreen({
                               <MoneyAmount value={deserializeMoney(linked.amount)} />
                             ) : personal ? (
                               <MoneyAmount value={deserializeMoney(personal.amount)} />
+                            ) : receipt.extracted?.total ? (
+                              <span className="text-muted-foreground">
+                                <MoneyAmount value={deserializeMoney(receipt.extracted.total)} />
+                              </span>
                             ) : null}
                           </TableCell>
                           <TableCell className="max-sm:hidden">
                             <Badge
-                              tone={
-                                receipt.transactionId || receipt.personalExpenseId
-                                  ? "success"
-                                  : "neutral"
-                              }
+                              tone={isLinked ? "success" : hasSuggestion ? "accent" : "neutral"}
                             >
-                              {receipt.transactionId || receipt.personalExpenseId
+                              {isLinked
                                 ? t("documents.linked")
-                                : t("documents.unmatched")}
+                                : hasSuggestion
+                                  ? t("documents.matchSuggested")
+                                  : t("documents.unmatched")}
                             </Badge>
                           </TableCell>
                         </TableRow>
@@ -361,25 +396,44 @@ export function DocumentsScreen({
                 receipt={selected}
                 transaction={transaction}
                 personalExpense={personalExpense}
+                suggestions={suggestions}
                 canRecordPersonalExpense={canRecordPersonalExpense}
-                onPaidPersonally={() => setDialog("personal")}
+                onPaidPersonally={() => {
+                  setPreselectedTransaction(undefined);
+                  setDialog("personal");
+                }}
                 hasTransactions={transactions.length > 0}
                 onClose={() => update({ document: undefined })}
-                onLink={() => setDialog("link")}
-                onUnlink={() => setDialog("unlink")}
+                onLink={() => {
+                  setPreselectedTransaction(undefined);
+                  setDialog("link");
+                }}
+                onLinkSuggested={(suggestedTx) => {
+                  setPreselectedTransaction(suggestedTx);
+                  setDialog("link");
+                }}
+                onUnlink={() => {
+                  setPreselectedTransaction(undefined);
+                  setDialog("unlink");
+                }}
               />
             </div>
           )}
         </div>
         {selected && (dialog === "link" || dialog === "unlink") && (
           <ReceiptLinkDialog
-            key={`${selected.id}:${dialog}`}
+            key={`${selected.id}:${dialog}:${preselectedTransaction?.id ?? ""}`}
             receipt={selected}
             companyId={companyId}
             companyName={companyName}
             transactions={transactions}
+            transaction={dialog === "link" ? preselectedTransaction : undefined}
+            suggestions={dialog === "link" ? suggestions : []}
             unlink={dialog === "unlink"}
-            onClose={() => setDialog(null)}
+            onClose={() => {
+              setDialog(null);
+              setPreselectedTransaction(undefined);
+            }}
             onChanged={changed}
           />
         )}

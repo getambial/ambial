@@ -10,7 +10,7 @@ vi.mock("server-only", () => ({}));
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
 const pdf = Buffer.from("%PDF-1.4\nSynthetic receipt\n%%EOF");
-function file(name = "receipt.pdf", bytes = pdf, type = "application/pdf") {
+function file(name = "receipt.pdf", bytes: Uint8Array = pdf, type = "application/pdf") {
   return new File([new Uint8Array(bytes)], name, { type });
 }
 
@@ -395,4 +395,99 @@ describe.skipIf(!databaseUrl)("Company receipts", () => {
     );
     expect(get).toHaveBeenCalledTimes(1);
   });
+
+  it("extracts and persists local PDF metadata on upload and falls back gracefully for images", async () => {
+    const digitalPdf = buildTextPdf([
+      "TAX INVOICE",
+      "Acme Cloud Ltd",
+      "Invoice No: INV-2026-0412",
+      "Invoice Date: 12 April 2026",
+      "Subtotal GBP 100.00",
+      "VAT 20% GBP 20.00",
+      "Amount due GBP 120.00",
+    ]);
+
+    const uploadedPdf = await store.uploadReceipt(
+      user,
+      companyId,
+      file("acme-invoice.pdf", digitalPdf, "application/pdf"),
+    );
+
+    const expectedExtracted = {
+      source: "pdf-text",
+      supplier: "Acme Cloud Ltd",
+      date: "2026-04-12",
+      total: { currency: "GBP", minorUnits: "12000" },
+      vat: { currency: "GBP", minorUnits: "2000" },
+      reference: "INV-2026-0412",
+    };
+
+    expect(uploadedPdf.extracted).toEqual(expectedExtracted);
+    expect(
+      (await store.readReceiptFile(user, companyId, uploadedPdf.id)).receipt.extracted,
+    ).toEqual(expectedExtracted);
+    expect(
+      (await store.listReceipts(user, companyId)).find((item) => item.id === uploadedPdf.id)
+        ?.extracted,
+    ).toEqual(expectedExtracted);
+
+    // Valid PNG image skips PDF parsing and falls back to filename hints cleanly.
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+      0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8,
+      0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00,
+      0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const uploadedPng = await store.uploadReceipt(
+      user,
+      companyId,
+      file("2026-05-01_vercel_hosting.png", pngBytes, "image/png"),
+    );
+    expect(uploadedPng.extracted).toEqual({
+      source: "filename",
+      supplier: "vercel hosting",
+      date: "2026-05-01",
+    });
+  });
 });
+
+/**
+ * Builds a minimal standards-compliant single-page PDF containing plain text lines so `unpdf`
+ * exercises real local PDF text extraction in Postgres integration tests without binary fixtures.
+ */
+function buildTextPdf(lines: readonly string[]): Buffer {
+  const escaped = lines.map((line) => line.replace(/[()\\]/g, "\\$&"));
+  const textOps = [
+    "BT",
+    "/F1 12 Tf",
+    "72 740 Td",
+    ...escaped.flatMap((line, index) =>
+      index === 0 ? [`(${line}) Tj`] : ["0 -16 Td", `(${line}) Tj`],
+    ),
+    "ET",
+  ].join("\n");
+
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    `4 0 obj\n<< /Length ${Buffer.byteLength(textOps, "latin1")} >>\nstream\n${textOps}\nendstream\nendobj\n`,
+    "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+  ];
+
+  let body = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(body, "latin1"));
+    body += obj;
+  }
+  const xrefOffset = Buffer.byteLength(body, "latin1");
+  body += `xref\n0 ${objects.length + 1}\n`;
+  body += "0000000000 65535 f \n";
+  for (let i = 1; i < offsets.length; i += 1) {
+    body += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return Buffer.from(body, "latin1");
+}

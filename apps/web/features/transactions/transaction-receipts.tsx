@@ -1,9 +1,11 @@
 "use client";
 
+import { deserializeMoney } from "@ambial/core/money";
 import { t } from "@/i18n";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { MoneyAmount } from "@/components/money/money-amount";
 import {
   Button,
   ButtonLink,
@@ -15,8 +17,28 @@ import {
 import { uploadReceipt } from "@/features/documents/receipt-client";
 import { ReceiptLinkDialog } from "@/features/documents/receipt-link-dialog";
 import type { Receipt } from "@/lib/receipts";
+import {
+  hasClearTopMatch,
+  type ReceiptMatchReason,
+  suggestReceiptsForTransaction,
+} from "@/lib/receipt-matching";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { formatDate } from "@/lib/format";
+
+function matchReasonLabel(reason: ReceiptMatchReason): string {
+  switch (reason) {
+    case "exact-amount":
+      return t("documents.matchReasonExactAmount");
+    case "same-date":
+      return t("documents.matchReasonSameDate");
+    case "nearby-date":
+      return t("documents.matchReasonNearbyDate");
+    case "reference-match":
+      return t("documents.matchReasonReference");
+    case "vendor-match":
+      return t("documents.matchReasonVendor");
+  }
+}
 
 export function TransactionReceipts({
   companyId,
@@ -34,7 +56,6 @@ export function TransactionReceipts({
   const input = useRef<HTMLInputElement>(null);
   const [choosing, setChoosing] = useState(false);
   const [query, setQuery] = useState("");
-  const [receiptId, setReceiptId] = useState("");
   const [confirmation, setConfirmation] = useState<{ receipt: Receipt; unlink: boolean } | null>(
     null,
   );
@@ -43,12 +64,37 @@ export function TransactionReceipts({
   const [notice, setNotice] = useState("");
   const current = receipts;
   const linked = current.filter((item) => item.transactionId === row.id);
-  const available = current.filter(
-    (item) =>
-      item.transactionId === null &&
-      !item.personalExpenseId &&
-      item.fileName.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  const suggestions = useMemo(
+    () => (linked.length === 0 ? suggestReceiptsForTransaction(row, current) : []),
+    [linked.length, row, current],
   );
+  const suggestionRank = useMemo(
+    () => new Map(suggestions.map((suggestion, index) => [suggestion.receipt.id, index])),
+    [suggestions],
+  );
+  const [receiptId, setReceiptId] = useState(() =>
+    hasClearTopMatch(suggestions) ? (suggestions[0]?.receipt.id ?? "") : "",
+  );
+  const search = query.trim().toLocaleLowerCase();
+  const available = current
+    .filter(
+      (item) =>
+        item.transactionId === null &&
+        !item.personalExpenseId &&
+        [item.fileName, item.extracted?.supplier, item.extracted?.reference]
+          .filter(Boolean)
+          .join(" ")
+          .toLocaleLowerCase()
+          .includes(search),
+    )
+    .sort((a, b) => {
+      const rankA = suggestionRank.get(a.id);
+      const rankB = suggestionRank.get(b.id);
+      if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
+      if (rankA !== undefined) return -1;
+      if (rankB !== undefined) return 1;
+      return 0;
+    });
   const selected = available.find((item) => item.id === receiptId);
 
   async function upload(file: File) {
@@ -97,6 +143,59 @@ export function TransactionReceipts({
               </li>
             ))}
           </ul>
+        ) : suggestions.length > 0 ? (
+          <div className="grid gap-2.5">
+            <p className="text-caption text-muted-foreground">
+              {t("transactions.suggestedReceiptHelp")}
+            </p>
+            <ul className="m-0 grid list-none gap-2 p-0">
+              {suggestions.map((suggestion) => (
+                <li
+                  key={suggestion.receipt.id}
+                  className="grid gap-2.5 rounded-md border border-border bg-subtle/40 p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-body font-medium">
+                        {suggestion.receipt.fileName}
+                      </div>
+                      <div className="text-caption text-muted-foreground">
+                        {[
+                          suggestion.receipt.extracted?.supplier,
+                          suggestion.receipt.extracted?.date
+                            ? formatDate(suggestion.receipt.extracted.date)
+                            : formatDate(suggestion.receipt.uploadedAt),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    {suggestion.receipt.extracted?.total && (
+                      <div className="shrink-0 text-body font-medium tabular-nums">
+                        <MoneyAmount value={deserializeMoney(suggestion.receipt.extracted.total)} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="m-0 text-caption text-muted-foreground">
+                      {suggestion.reasons.map(matchReasonLabel).join(" · ")}
+                    </p>
+                    <Button
+                      size="xs"
+                      className="shrink-0"
+                      variant="secondary"
+                      onClick={() => {
+                        setError("");
+                        setConfirmation({ receipt: suggestion.receipt, unlink: false });
+                      }}
+                    >
+                      {t("documents.linkSuggestedTransaction")}
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : (
           <p className="text-caption text-muted-foreground">
             {t("transactions.noReceiptAttached")}
@@ -139,7 +238,7 @@ export function TransactionReceipts({
           <div className="grid gap-3">
             <SearchField
               label={t("transactions.searchReceipts")}
-              placeholder={t("transactions.searchFileName")}
+              placeholder={t("transactions.searchFileNameOrSupplier")}
               value={query}
               onChange={(event) => {
                 setQuery(event.currentTarget.value);
@@ -158,6 +257,9 @@ export function TransactionReceipts({
               {available.map((receipt) => (
                 <option key={receipt.id} value={receipt.id}>
                   {receipt.fileName} · {formatDate(receipt.uploadedAt)}
+                  {suggestionRank.has(receipt.id)
+                    ? t("transactions.suggestedReceiptOptionSuffix")
+                    : ""}
                 </option>
               ))}
             </NativeSelect>
