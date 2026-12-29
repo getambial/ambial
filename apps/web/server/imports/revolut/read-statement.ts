@@ -130,8 +130,10 @@ export function readRevolutStatement(input: string): StatementRow[] {
       },
     });
   } catch (error) {
-    if (error instanceof CsvError)
-      throw new Error(t("server.revolutCsvMalformed", { line: error.lines }));
+    if (error instanceof CsvError) {
+      const line = typeof error.lines === "number" ? error.lines : String(error.lines ?? "");
+      throw new Error(t("server.revolutCsvMalformed", { line }));
+    }
     throw error;
   }
   if (!sawHeader) throw new Error(t("server.revolutHeaderMissing"));
