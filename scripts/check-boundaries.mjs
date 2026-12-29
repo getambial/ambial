@@ -24,6 +24,18 @@ function checkImport(file, specifier) {
       !inside(local, path.join(core, "money"))
     )
       return "Ledger imports may only use ledger or money";
+    if (
+      inside(file, path.join(core, "tax")) &&
+      !inside(local, path.join(core, "tax")) &&
+      !inside(local, path.join(core, "money"))
+    )
+      return "Tax imports may only use tax or money";
+    if (
+      inside(file, path.join(core, "fx")) &&
+      !inside(local, path.join(core, "fx")) &&
+      !inside(local, path.join(core, "money"))
+    )
+      return "FX imports may only use fx or money";
   }
   if (local && inside(file, web) && !inside(local, web)) return "Use workspace exports";
   if (

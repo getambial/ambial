@@ -8,7 +8,7 @@ npm install @ambial/core
 
 > **Note**: `@ambial/core` is currently in `0.x` while Ambial adds VAT and additional country rules; minor versions may include API changes.
 
-`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/ledger`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
+`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/ledger`, `@ambial/core/tax`, `@ambial/core/fx`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
 
 ## `@ambial/core/money`
 
@@ -78,6 +78,55 @@ const entry = createJournalEntry(chart, {
 
 trialBalance(chart, [entry], "2026-04-30").byCurrency[0]?.balanced; // true
 balanceSheet(chart, [entry], "2026-04-30").byCurrency[0]?.balanced; // true
+```
+
+## `@ambial/core/tax`
+
+Country-agnostic tax calculation and period aggregation built on `@ambial/core/money`:
+
+- `createTaxRate` & `createTaxSchedule`: exact decimal percentages and treatments (`standard`, `reduced`, `zero`, `exempt`, `reverse-charge`, `outside-scope`) with default input-tax recoverability.
+- `calculateLineTax` & `calculateDocumentTax`: exclusive and inclusive tax calculations preserving `net + tax === gross`, supporting both `per-line` and `per-rate` group rounding as well as reverse-charge self-assessment.
+- `summarizeTaxPeriod`: per-currency period aggregation separating in-scope sales/purchases, output tax, recoverable vs non-recoverable input tax, reverse charge, outside-scope totals, and net tax payable.
+
+```ts
+import { parseMoney } from "@ambial/core/money";
+import { calculateLineTax, createTaxRate } from "@ambial/core/tax";
+
+const standard = createTaxRate({
+  id: "std-20",
+  code: "STD20",
+  name: "Standard 20%",
+  percentage: "20",
+  treatment: "standard",
+});
+
+calculateLineTax({ amount: parseMoney("10.00", "GBP"), rate: standard, mode: "inclusive" });
+// net: £8.33, tax: £1.67, gross: £10.00
+```
+
+## `@ambial/core/fx`
+
+Provider-agnostic multi-currency FX rate table, exact conversion, and realised/unrealised FX accounting:
+
+- `createFxRateTable`: validates daily observations and resolves identity, direct, exact rational inverse, and 2-leg pivot-triangulated rates within a configurable staleness window.
+- `convertMoney` & `tryConvertMoney`: exact `bigint` conversion scaled across 0-, 2-, and 3-decimal ISO 4217 currencies with explicit rounding modes and full rate audit trails.
+- `realizedFxGainLoss`, `realizedFxFromTable`, and `unrealizedFxRevaluation`: exact settlement FX gain/loss for receivables/payables and period-end mark-to-market revaluation for open foreign monetary positions.
+
+```ts
+import { convertMoney, createFxRateTable } from "@ambial/core/fx";
+import { moneyDecimal, parseMoney } from "@ambial/core/money";
+
+const table = createFxRateTable([
+  { date: "2026-03-31", from: "EUR", to: "GBP", rate: "0.90" },
+  { date: "2026-03-31", from: "EUR", to: "USD", rate: "1.125" },
+]);
+
+moneyDecimal(
+  convertMoney(table, parseMoney("100.00", "USD"), "GBP", "2026-03-31", {
+    pivotCurrencies: ["EUR"],
+  }).converted,
+);
+// "80.00"
 ```
 
 ## `@ambial/core/invoices`
