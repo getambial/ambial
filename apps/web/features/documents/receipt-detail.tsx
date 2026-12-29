@@ -123,6 +123,8 @@ export function ReceiptDetail({
           : []),
       ]
     : [];
+  const isLinked = Boolean(receipt.transactionId || receipt.personalExpenseId);
+  const hasSuggestions = !isLinked && suggestions.length > 0;
   return (
     <>
       <DetailPanel
@@ -130,10 +132,12 @@ export function ReceiptDetail({
         eyebrow={t("documents.receipt")}
         title={receipt.fileName}
         meta={
-          <Badge tone={receipt.transactionId || receipt.personalExpenseId ? "success" : "neutral"}>
-            {receipt.transactionId || receipt.personalExpenseId
+          <Badge tone={isLinked ? "success" : hasSuggestions ? "accent" : "neutral"}>
+            {isLinked
               ? t("documents.linked")
-              : t("documents.unmatched")}
+              : hasSuggestions
+                ? t("documents.matchSuggested")
+                : t("documents.unmatched")}
           </Badge>
         }
         onClose={onClose}
@@ -157,7 +161,11 @@ export function ReceiptDetail({
             </ButtonLink>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button variant="primary" onClick={onLink} disabled={!hasTransactions}>
+              <Button
+                variant={hasSuggestions ? "secondary" : "primary"}
+                onClick={onLink}
+                disabled={!hasTransactions}
+              >
                 {t("documents.findTransaction")}
               </Button>
               {canRecordPersonalExpense && onPaidPersonally && (
@@ -167,6 +175,53 @@ export function ReceiptDetail({
           )
         }
       >
+        {hasSuggestions && (
+          <DetailSection title={t("documents.bankTransaction")}>
+            <div className="grid gap-2.5">
+              <p className="text-caption text-muted-foreground">
+                {t("documents.suggestedBankMatchHelp")}
+              </p>
+              <ul className="m-0 grid list-none gap-2.5 p-0">
+                {suggestions.map((suggestion, index) => (
+                  <li
+                    key={suggestion.transaction.id}
+                    className="grid gap-2.5 rounded-md border border-border bg-subtle/40 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-body font-medium">
+                          {suggestion.transaction.description}
+                        </div>
+                        <div className="text-caption text-muted-foreground">
+                          {formatDate(suggestion.transaction.completedDate)} ·{" "}
+                          {suggestion.transaction.account}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-body font-medium tabular-nums">
+                        <MoneyAmount value={deserializeMoney(suggestion.transaction.amount)} />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="m-0 text-caption text-muted-foreground">
+                        {suggestion.reasons.map(matchReasonLabel).join(" · ")}
+                      </p>
+                      {onLinkSuggested && (
+                        <Button
+                          size="xs"
+                          className="shrink-0"
+                          variant={index === 0 ? "primary" : "secondary"}
+                          onClick={() => onLinkSuggested(suggestion.transaction)}
+                        >
+                          {t("documents.linkSuggestedTransaction")}
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </DetailSection>
+        )}
         <ReceiptPreview companyId={companyId} receipt={receipt} />
         {extracted && extractedItems.length > 0 && (
           <DetailSection title={t("documents.extractedDetails")}>
@@ -178,115 +233,72 @@ export function ReceiptDetail({
             </p>
           </DetailSection>
         )}
-        {!receipt.transactionId && !receipt.personalExpenseId && suggestions.length > 0 && (
-          <DetailSection title={t("documents.suggestedBankMatch")}>
-            <ul className="grid gap-2.5">
-              {suggestions.map((suggestion, index) => (
-                <li
-                  key={suggestion.transaction.id}
-                  className="grid gap-2 rounded-md border border-border bg-subtle/40 p-3"
+        {!hasSuggestions && (
+          <DetailSection
+            title={t(personalExpense ? "documents.personalExpense" : "documents.bankTransaction")}
+            action={
+              personalExpense || receipt.transactionId ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    personalExpense
+                      ? setReview({ expense: personalExpense, mode: "unlink" })
+                      : onUnlink()
+                  }
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="truncate text-body font-medium">
-                        {suggestion.transaction.description}
-                      </div>
-                      <div className="text-caption text-muted-foreground">
-                        {formatDate(suggestion.transaction.completedDate)} ·{" "}
-                        {suggestion.transaction.account}
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-body font-medium tabular-nums">
-                      <MoneyAmount value={deserializeMoney(suggestion.transaction.amount)} />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      {suggestion.reasons.map((reason) => (
-                        <Badge key={reason} tone="neutral">
-                          {matchReasonLabel(reason)}
-                        </Badge>
-                      ))}
-                    </div>
-                    {onLinkSuggested && (
-                      <Button
-                        size="xs"
-                        variant={index === 0 ? "primary" : "secondary"}
-                        onClick={() => onLinkSuggested(suggestion.transaction)}
-                      >
-                        {t("documents.linkSuggestedTransaction")}
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
+                  {t("documents.unlinkReceipt")}
+                </Button>
+              ) : undefined
+            }
+          >
+            {personalExpense ? (
+              <SummaryList
+                items={[
+                  { label: t("documents.supplier"), value: personalExpense.supplier },
+                  { label: t("documents.paidBy"), value: personalExpense.paidByName },
+                  { label: t("documents.date"), value: formatDate(personalExpense.date) },
+                  { label: t("documents.category"), value: personalExpense.categoryName },
+                  { label: t("documents.businessPurpose"), value: personalExpense.purpose },
+                  {
+                    label: t("documents.amount"),
+                    value: <MoneyAmount value={deserializeMoney(personalExpense.amount)} />,
+                  },
+                ]}
+              />
+            ) : transaction ? (
+              <SummaryList
+                items={[
+                  { label: t("documents.statementLine"), value: transaction.description },
+                  { label: t("documents.date"), value: formatDate(transaction.completedDate) },
+                  {
+                    label: t("documents.wallet"),
+                    value: `${transaction.account} · ${transaction.amount.currency}`,
+                  },
+                  {
+                    label: t("documents.amount"),
+                    value: <MoneyAmount value={deserializeMoney(transaction.amount)} />,
+                  },
+                ]}
+              />
+            ) : (
+              <p className="text-body text-muted-foreground">
+                {hasTransactions
+                  ? t("documents.chooseThePaymentThisReceiptBelongsTo")
+                  : rich("documents.importStatementPrompt", {
+                      link: (
+                        <a
+                          className="text-foreground underline underline-offset-4"
+                          href={path("/bank-accounts/import")}
+                        >
+                          {t("documents.importStatement")}
+                        </a>
+                      ),
+                    })}
+              </p>
+            )}
           </DetailSection>
         )}
-        <DetailSection
-          title={t(personalExpense ? "documents.personalExpense" : "documents.bankTransaction")}
-          action={
-            personalExpense || receipt.transactionId ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() =>
-                  personalExpense
-                    ? setReview({ expense: personalExpense, mode: "unlink" })
-                    : onUnlink()
-                }
-              >
-                {t("documents.unlinkReceipt")}
-              </Button>
-            ) : undefined
-          }
-        >
-          {personalExpense ? (
-            <SummaryList
-              items={[
-                { label: t("documents.supplier"), value: personalExpense.supplier },
-                { label: t("documents.paidBy"), value: personalExpense.paidByName },
-                { label: t("documents.date"), value: formatDate(personalExpense.date) },
-                { label: t("documents.category"), value: personalExpense.categoryName },
-                { label: t("documents.businessPurpose"), value: personalExpense.purpose },
-                {
-                  label: t("documents.amount"),
-                  value: <MoneyAmount value={deserializeMoney(personalExpense.amount)} />,
-                },
-              ]}
-            />
-          ) : transaction ? (
-            <SummaryList
-              items={[
-                { label: t("documents.statementLine"), value: transaction.description },
-                { label: t("documents.date"), value: formatDate(transaction.completedDate) },
-                {
-                  label: t("documents.wallet"),
-                  value: `${transaction.account} · ${transaction.amount.currency}`,
-                },
-                {
-                  label: t("documents.amount"),
-                  value: <MoneyAmount value={deserializeMoney(transaction.amount)} />,
-                },
-              ]}
-            />
-          ) : (
-            <p className="text-body text-muted-foreground">
-              {hasTransactions
-                ? t("documents.chooseThePaymentThisReceiptBelongsTo")
-                : rich("documents.importStatementPrompt", {
-                    link: (
-                      <a
-                        className="text-foreground underline underline-offset-4"
-                        href={path("/bank-accounts/import")}
-                      >
-                        {t("documents.importStatement")}
-                      </a>
-                    ),
-                  })}
-            </p>
-          )}
-        </DetailSection>
         {!receipt.transactionId && !receipt.personalExpenseId && personalExpenses.length > 0 && (
           <DetailSection title={t("documents.recordedPersonalExpense")}>
             <Button size="sm" onClick={() => setChoosingExpense(!choosingExpense)}>

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Receipt } from "./receipts";
-import { hasClearTopMatch, suggestTransactionsForReceipt } from "./receipt-matching";
+import {
+  hasClearTopMatch,
+  suggestReceiptsForTransaction,
+  suggestTransactionsForReceipt,
+} from "./receipt-matching";
 import type { ImportedStatementRow } from "./statement-import";
 
 function makeTx(overrides: Partial<ImportedStatementRow> & { id: string }): ImportedStatementRow {
@@ -185,5 +189,55 @@ describe("suggestTransactionsForReceipt", () => {
     );
 
     expect(suggestions).toEqual([]);
+  });
+});
+
+describe("suggestReceiptsForTransaction", () => {
+  it("ranks unmatched matching receipts for a transaction and excludes already-linked receipts", () => {
+    const tx = makeTx({
+      id: "tx-fx",
+      completedDate: "2026-05-04",
+      description: "Northstar Cloud",
+      amount: { currency: "GBP", minorUnits: "-1582" },
+      originalAmount: { currency: "USD", minorUnits: "-2000" },
+    });
+    const matching = makeReceipt({
+      id: "rcpt-match",
+      fileName: "northstar_may.pdf",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Northstar Cloud Inc",
+        date: "2026-05-03",
+        total: { currency: "USD", minorUnits: "2000" },
+      },
+    });
+    const alreadyLinked = makeReceipt({
+      id: "rcpt-linked",
+      transactionId: "tx-other",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Northstar Cloud Inc",
+        date: "2026-05-03",
+        total: { currency: "USD", minorUnits: "2000" },
+      },
+    });
+    const unrelated = makeReceipt({
+      id: "rcpt-unrelated",
+      fileName: "coffee.pdf",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Coffee Shop",
+        date: "2026-05-04",
+        total: { currency: "GBP", minorUnits: "450" },
+      },
+    });
+
+    const suggestions = suggestReceiptsForTransaction(tx, [unrelated, alreadyLinked, matching]);
+
+    expect(suggestions.map((item) => item.receipt.id)).toEqual(["rcpt-match"]);
+    expect(suggestions[0]?.reasons).toEqual(
+      expect.arrayContaining(["exact-amount", "nearby-date", "vendor-match"]),
+    );
+    expect(hasClearTopMatch(suggestions)).toBe(true);
   });
 });

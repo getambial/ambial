@@ -109,13 +109,16 @@ export function DocumentsScreen({
       ),
     [receipts],
   );
-  const suggestions = useMemo(
-    () =>
-      selected && !selected.transactionId && !selected.personalExpenseId
-        ? suggestTransactionsForReceipt(selected, transactions, linkedTransactionIds)
-        : [],
-    [selected, transactions, linkedTransactionIds],
-  );
+  const suggestionsByReceiptId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof suggestTransactionsForReceipt>>();
+    for (const receipt of receipts) {
+      if (receipt.transactionId || receipt.personalExpenseId) continue;
+      const matches = suggestTransactionsForReceipt(receipt, transactions, linkedTransactionIds);
+      if (matches.length > 0) map.set(receipt.id, matches);
+    }
+    return map;
+  }, [receipts, transactions, linkedTransactionIds]);
+  const suggestions = selected ? (suggestionsByReceiptId.get(selected.id) ?? []) : [];
   const { panelRef, rememberListPosition } = useDetailPanelReveal(selected?.id);
 
   function href(changes: Record<string, string | undefined>) {
@@ -319,6 +322,14 @@ export function DocumentsScreen({
                         (expense) => expense.id === receipt.personalExpenseId,
                       );
                       const current = receipt.id === selectedId;
+                      const isLinked = Boolean(receipt.transactionId || receipt.personalExpenseId);
+                      const hasSuggestion = !isLinked && suggestionsByReceiptId.has(receipt.id);
+                      const extractedSummary = [
+                        receipt.extracted?.supplier,
+                        receipt.extracted?.date ? formatDate(receipt.extracted.date) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
                       return (
                         <TableRow key={receipt.id} interactive selected={current}>
                           <TableCell>
@@ -341,7 +352,7 @@ export function DocumentsScreen({
                                       supplier: personal.supplier,
                                       date: formatDate(personal.date),
                                     })
-                                  : null}
+                                  : extractedSummary || null}
                             </div>
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-muted-foreground max-md:hidden">
@@ -352,19 +363,21 @@ export function DocumentsScreen({
                               <MoneyAmount value={deserializeMoney(linked.amount)} />
                             ) : personal ? (
                               <MoneyAmount value={deserializeMoney(personal.amount)} />
+                            ) : receipt.extracted?.total ? (
+                              <span className="text-muted-foreground">
+                                <MoneyAmount value={deserializeMoney(receipt.extracted.total)} />
+                              </span>
                             ) : null}
                           </TableCell>
                           <TableCell className="max-sm:hidden">
                             <Badge
-                              tone={
-                                receipt.transactionId || receipt.personalExpenseId
-                                  ? "success"
-                                  : "neutral"
-                              }
+                              tone={isLinked ? "success" : hasSuggestion ? "accent" : "neutral"}
                             >
-                              {receipt.transactionId || receipt.personalExpenseId
+                              {isLinked
                                 ? t("documents.linked")
-                                : t("documents.unmatched")}
+                                : hasSuggestion
+                                  ? t("documents.matchSuggested")
+                                  : t("documents.unmatched")}
                             </Badge>
                           </TableCell>
                         </TableRow>

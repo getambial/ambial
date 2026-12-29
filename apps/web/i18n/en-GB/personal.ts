@@ -70,4 +70,7 @@ export default {
   alreadyLinked: "This receipt is already linked. Open it in Documents to review its link.",
   linked: "Receipt linked.",
   openReceipt: "Open receipt",
+  prefilledFromReceiptPdf: "Pre-filled locally from PDF text. Check the details before recording.",
+  prefilledFromReceiptFilename:
+    "Pre-filled locally from the receipt file name. Check the details before recording.",
 } as const;

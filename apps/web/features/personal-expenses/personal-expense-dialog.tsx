@@ -45,6 +45,9 @@ export function PersonalExpenseDialog({
     extracted?.total && extractedCurrency && BigInt(extracted.total.minorUnits) > 0n
       ? moneyDecimal(deserializeMoney(extracted.total))
       : "";
+  const hasPrefill = Boolean(
+    extracted?.supplier || (extracted?.date && extracted.date <= today) || extractedAmount,
+  );
   const [proposal, setProposal] = useState<RecordPersonalExpenseInput | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
@@ -196,6 +199,13 @@ export function PersonalExpenseDialog({
           </>
         ) : (
           <form onSubmit={review} className="grid gap-4">
+            {hasPrefill && extracted && (
+              <p className="rounded-md border border-border bg-subtle/60 px-3 py-2 text-caption text-muted-foreground">
+                {extracted.source === "pdf-text"
+                  ? t("personal.prefilledFromReceiptPdf")
+                  : t("personal.prefilledFromReceiptFilename")}
+              </p>
+            )}
             <TextField
               id={`${id}-supplier`}
               label={t("personal.supplier")}
