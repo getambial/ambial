@@ -7,7 +7,7 @@ export * from "./charts.ts";
 export * from "./fields.ts";
 export * from "./vat.ts";
 
-export const ukCountryPack: CountryPack = Object.freeze({
+export const gbCountryPack: CountryPack = Object.freeze({
   countryCode: "GB",
   name: "United Kingdom",
   defaultCurrency: "GBP",

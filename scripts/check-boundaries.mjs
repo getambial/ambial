@@ -54,6 +54,13 @@ function checkImport(file, specifier) {
     const isCoreSubpath = specifier.startsWith("@ambial/core/");
     if (!isCoreSubpath && (!local || !inside(local, packDir)))
       return "Country pack imports must stay inside the country pack or @ambial/core/*";
+    // Keep per-country subdirectories isolated from one another and from root barrel index.ts
+    if (local && packDir === path.join(packagesDir, "countries/src")) {
+      const relFile = path.relative(packDir, file).split(path.sep);
+      if (relFile.length > 1 && !inside(local, path.join(packDir, relFile[0]))) {
+        return `Country module ${relFile[0]} cannot import outside its own directory (${specifier})`;
+      }
+    }
   }
   if (local && inside(file, web) && !inside(local, web)) return "Use workspace exports";
   if (

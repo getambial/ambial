@@ -30,4 +30,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: node scripts/check-core-package.mjs
-      - run: node scripts/check-uk-package.mjs
+      - run: node scripts/check-countries-package.mjs
