@@ -194,7 +194,18 @@ export function compareMoney<C extends Currency>(first: Money<C>, second: Money<
   return 0;
 }
 
+const validRoundingModes = new Set<RoundingMode>([
+  "half-away-from-zero",
+  "half-even",
+  "floor",
+  "ceil",
+  "trunc",
+]);
+
 function divideWithRounding(numerator: bigint, denominator: bigint, mode: RoundingMode): bigint {
+  if (!validRoundingModes.has(mode)) {
+    throw new TypeError(`Unsupported rounding mode: ${String(mode)}`);
+  }
   if (denominator <= 0n) throw new RangeError("Denominator must be positive");
   const quotient = numerator / denominator;
   const remainder = numerator % denominator;
@@ -224,6 +235,26 @@ function divideWithRounding(numerator: bigint, denominator: bigint, mode: Roundi
   }
 }
 
+function expandScientificNumber(value: number): string {
+  const raw = value.toString();
+  if (!/[eE]/.test(raw)) return raw;
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(raw);
+  if (!match) return "";
+  const sign = match[1] ?? "";
+  const intPart = match[2] ?? "0";
+  const fracPart = match[3] ?? "";
+  const exp = Number(match[4]);
+  const digits = intPart + fracPart;
+  const decimalPos = intPart.length + exp;
+  if (decimalPos <= 0) {
+    return `${sign}0.${"0".repeat(-decimalPos)}${digits}`;
+  }
+  if (decimalPos >= digits.length) {
+    return `${sign}${digits}${"0".repeat(decimalPos - digits.length)}`;
+  }
+  return `${sign}${digits.slice(0, decimalPos)}.${digits.slice(decimalPos)}`;
+}
+
 function parseExactFactor(factor: string | number | bigint): {
   numerator: bigint;
   denominator: bigint;
@@ -232,7 +263,7 @@ function parseExactFactor(factor: string | number | bigint): {
   const text =
     typeof factor === "number"
       ? Number.isFinite(factor)
-        ? factor.toString()
+        ? expandScientificNumber(factor)
         : ""
       : typeof factor === "string"
         ? factor.trim()

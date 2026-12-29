@@ -13,6 +13,22 @@ import {
   trialBalance,
 } from "./index.ts";
 
+function expectLedgerErrorCode(fn: () => unknown, code: string): void {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(LedgerValidationError);
+    expect((error as LedgerValidationError).code).toBe(code);
+    return;
+  }
+  throw new Error(`Expected LedgerValidationError(${code}) to be thrown`);
+}
+
+function must<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`Expected ${label}`);
+  return value;
+}
+
 const standardChart = createChartOfAccounts([
   { id: "bank-gbp", code: "1000", name: "Bank GBP", type: "asset", currency: "GBP" },
   { id: "bank-eur", code: "1010", name: "Bank EUR", type: "asset", currency: "EUR" },
@@ -363,5 +379,685 @@ describe("end-to-end multi-currency company year through trial balance, P&L, bal
         retainedEarningsAccountId: "retained-earnings",
       }),
     ).toBeNull();
+  });
+});
+
+describe("contra-accounts across all five account types", () => {
+  const contraChart = createChartOfAccounts([
+    { id: "bank", code: "1000", name: "Bank GBP", type: "asset", currency: "GBP" },
+    { id: "equipment", code: "1500", name: "Computer Equipment", type: "asset" },
+    {
+      id: "accum-depr",
+      code: "1510",
+      name: "Accumulated Depreciation",
+      type: "asset",
+      normalBalance: "credit",
+    },
+    { id: "note-payable", code: "2100", name: "Notes Payable", type: "liability" },
+    {
+      id: "note-discount",
+      code: "2110",
+      name: "Discount on Notes Payable",
+      type: "liability",
+      normalBalance: "debit",
+    },
+    { id: "share-capital", code: "3000", name: "Share Capital", type: "equity" },
+    { id: "retained-earnings", code: "3100", name: "Retained Earnings", type: "equity" },
+    {
+      id: "dividends",
+      code: "3200",
+      name: "Dividends Declared",
+      type: "equity",
+      normalBalance: "debit",
+    },
+    { id: "sales", code: "4000", name: "Sales", type: "income" },
+    {
+      id: "sales-discounts",
+      code: "4010",
+      name: "Sales Discounts",
+      type: "income",
+      normalBalance: "debit",
+    },
+    { id: "software", code: "5100", name: "Software", type: "expense" },
+    {
+      id: "supplier-rebates",
+      code: "5110",
+      name: "Supplier Rebates",
+      type: "expense",
+      normalBalance: "credit",
+    },
+    { id: "depreciation", code: "5400", name: "Depreciation Expense", type: "expense" },
+  ]);
+
+  it("nets contra-accounts in P&L, balance sheet, and closing entries while preserving normal ledger balances", () => {
+    const entries = [
+      // Share capital £2,000
+      createJournalEntry(contraChart, {
+        id: "c-1",
+        date: "2026-01-01",
+        description: "Share capital",
+        lines: [
+          { accountId: "bank", direction: "debit", amount: parseMoney("2000.00", "GBP") },
+          { accountId: "share-capital", direction: "credit", amount: parseMoney("2000.00", "GBP") },
+        ],
+      }),
+      // Buy equipment £1,000 cash
+      createJournalEntry(contraChart, {
+        id: "c-2",
+        date: "2026-01-10",
+        description: "Buy laptop",
+        lines: [
+          { accountId: "equipment", direction: "debit", amount: parseMoney("1000.00", "GBP") },
+          { accountId: "bank", direction: "credit", amount: parseMoney("1000.00", "GBP") },
+        ],
+      }),
+      // Issue £500 note payable at £20 discount (£480 cash received)
+      createJournalEntry(contraChart, {
+        id: "c-3",
+        date: "2026-01-15",
+        description: "Issue discounted note",
+        lines: [
+          { accountId: "bank", direction: "debit", amount: parseMoney("480.00", "GBP") },
+          { accountId: "note-discount", direction: "debit", amount: parseMoney("20.00", "GBP") },
+          { accountId: "note-payable", direction: "credit", amount: parseMoney("500.00", "GBP") },
+        ],
+      }),
+      // Sale £1,000 with £50 sales discount (£950 cash received)
+      createJournalEntry(contraChart, {
+        id: "c-4",
+        date: "2026-02-01",
+        description: "Invoice paid with early-payment discount",
+        lines: [
+          { accountId: "bank", direction: "debit", amount: parseMoney("950.00", "GBP") },
+          { accountId: "sales-discounts", direction: "debit", amount: parseMoney("50.00", "GBP") },
+          { accountId: "sales", direction: "credit", amount: parseMoney("1000.00", "GBP") },
+        ],
+      }),
+      // Software £300 paid, then £40 supplier rebate received
+      createJournalEntry(contraChart, {
+        id: "c-5",
+        date: "2026-03-01",
+        description: "Annual software",
+        lines: [
+          { accountId: "software", direction: "debit", amount: parseMoney("300.00", "GBP") },
+          { accountId: "bank", direction: "credit", amount: parseMoney("300.00", "GBP") },
+        ],
+      }),
+      createJournalEntry(contraChart, {
+        id: "c-6",
+        date: "2026-03-10",
+        description: "Supplier rebate",
+        lines: [
+          { accountId: "bank", direction: "debit", amount: parseMoney("40.00", "GBP") },
+          {
+            accountId: "supplier-rebates",
+            direction: "credit",
+            amount: parseMoney("40.00", "GBP"),
+          },
+        ],
+      }),
+      // Depreciation £200
+      createJournalEntry(contraChart, {
+        id: "c-7",
+        date: "2026-12-31",
+        description: "Annual depreciation",
+        lines: [
+          { accountId: "depreciation", direction: "debit", amount: parseMoney("200.00", "GBP") },
+          { accountId: "accum-depr", direction: "credit", amount: parseMoney("200.00", "GBP") },
+        ],
+      }),
+      // Dividends £300 (contra-equity)
+      createJournalEntry(contraChart, {
+        id: "c-8",
+        date: "2026-12-31",
+        description: "Interim dividend",
+        lines: [
+          { accountId: "dividends", direction: "debit", amount: parseMoney("300.00", "GBP") },
+          { accountId: "bank", direction: "credit", amount: parseMoney("300.00", "GBP") },
+        ],
+      }),
+    ];
+
+    // Account ledgers for all 5 contra-accounts show positive normal balances in their own direction
+    for (const [id, expected] of [
+      ["accum-depr", "200.00"],
+      ["note-discount", "20.00"],
+      ["dividends", "300.00"],
+      ["sales-discounts", "50.00"],
+      ["supplier-rebates", "40.00"],
+    ] as const) {
+      const ledger = accountLedger(contraChart, entries, id);
+      expect(moneyDecimal(must(ledger.byCurrency[0], `${id} ledger`).closingBalance)).toBe(
+        expected,
+      );
+    }
+
+    // Trial balance stays balanced and shows each contra-account positively in its normal direction
+    const tb = trialBalance(contraChart, entries, "2026-12-31");
+    expect(tb.byCurrency[0]?.balanced).toBe(true);
+    const deprRow = must(
+      tb.byCurrency[0]?.rows.find((r) => r.account.id === "accum-depr"),
+      "accum-depr trial balance row",
+    );
+    expect(moneyDecimal(deprRow.netCredit)).toBe("200.00");
+    expect(moneyDecimal(deprRow.balance)).toBe("200.00");
+    const discountRow = must(
+      tb.byCurrency[0]?.rows.find((r) => r.account.id === "sales-discounts"),
+      "sales-discounts trial balance row",
+    );
+    expect(moneyDecimal(discountRow.netDebit)).toBe("50.00");
+    expect(moneyDecimal(discountRow.balance)).toBe("50.00");
+
+    // Income Statement: Sales 1000 - Discounts 50 = 950; Expenses: Software 300 - Rebates 40 + Depr 200 = 460; Net = 490
+    const pnl = incomeStatement(contraChart, entries, { from: "2026-01-01", to: "2026-12-31" });
+    const gbpPnl = must(pnl.byCurrency[0], "GBP P&L");
+    expect(
+      moneyDecimal(
+        must(
+          gbpPnl.income.find((i) => i.account.id === "sales-discounts"),
+          "sales-discounts line",
+        ).amount,
+      ),
+    ).toBe("-50.00");
+    expect(
+      moneyDecimal(
+        must(
+          gbpPnl.expenses.find((e) => e.account.id === "supplier-rebates"),
+          "supplier-rebates line",
+        ).amount,
+      ),
+    ).toBe("-40.00");
+    expect(moneyDecimal(gbpPnl.totalIncome)).toBe("950.00");
+    expect(moneyDecimal(gbpPnl.totalExpenses)).toBe("460.00");
+    expect(moneyDecimal(gbpPnl.netIncome)).toBe("490.00");
+
+    // Balance Sheet:
+    // Assets: Bank (2000 - 1000 + 480 + 950 - 300 + 40 - 300 = 1870) + Equipment 1000 - AccumDepr 200 = 2670
+    // Liabilities: Note 500 - Discount 20 = 480
+    // Equity: Share Capital 2000 - Dividends 300 + Current Earnings 490 = 2190
+    // 2670 === 480 + 2190
+    const bs = balanceSheet(contraChart, entries, "2026-12-31");
+    const gbpBs = must(bs.byCurrency[0], "GBP balance sheet");
+    expect(gbpBs.balanced).toBe(true);
+    expect(
+      moneyDecimal(
+        must(
+          gbpBs.assets.find((a) => a.account.id === "accum-depr"),
+          "accum-depr bs line",
+        ).amount,
+      ),
+    ).toBe("-200.00");
+    expect(
+      moneyDecimal(
+        must(
+          gbpBs.liabilities.find((l) => l.account.id === "note-discount"),
+          "note-discount line",
+        ).amount,
+      ),
+    ).toBe("-20.00");
+    expect(
+      moneyDecimal(
+        must(
+          gbpBs.equity.find((e) => e.account.id === "dividends"),
+          "dividends line",
+        ).amount,
+      ),
+    ).toBe("-300.00");
+    expect(moneyDecimal(gbpBs.totalAssets)).toBe("2670.00");
+    expect(moneyDecimal(gbpBs.totalLiabilities)).toBe("480.00");
+    expect(moneyDecimal(gbpBs.currentEarnings)).toBe("490.00");
+    expect(moneyDecimal(gbpBs.totalEquity)).toBe("2190.00");
+
+    // Closing into contra-equity (dividends) is rejected with exact code
+    expectLedgerErrorCode(
+      () =>
+        createClosingEntry(contraChart, entries, {
+          id: "c-close-bad",
+          date: "2026-12-31",
+          retainedEarningsAccountId: "dividends",
+        }),
+      "invalid-retained-earnings-account",
+    );
+
+    // Year-end close zeroes sales, sales-discounts, software, supplier-rebates, depreciation and transfers +490 to Retained Earnings
+    const closing = createClosingEntry(contraChart, entries, {
+      id: "c-close",
+      date: "2026-12-31",
+      retainedEarningsAccountId: "retained-earnings",
+    });
+    if (!closing) throw new Error("Expected closing entry");
+
+    const afterClose = [...entries, closing];
+    const bsAfter = must(
+      balanceSheet(contraChart, afterClose, "2026-12-31").byCurrency[0],
+      "post-close GBP balance sheet",
+    );
+    expect(bsAfter.balanced).toBe(true);
+    expect(moneyDecimal(bsAfter.currentEarnings)).toBe("0.00");
+    expect(
+      moneyDecimal(
+        must(
+          bsAfter.equity.find((e) => e.account.id === "retained-earnings"),
+          "retained earnings line",
+        ).amount,
+      ),
+    ).toBe("490.00");
+    expect(
+      createClosingEntry(contraChart, afterClose, {
+        id: "c-close-2",
+        date: "2026-12-31",
+        retainedEarningsAccountId: "retained-earnings",
+      }),
+    ).toBeNull();
+
+    // Reversing the closing entry preserves isClosing so P&L is not doubled and BS returns profit to currentEarnings
+    const closingReversal = reverseJournalEntry(contraChart, closing, {
+      id: "c-close-rev",
+      date: "2026-12-31",
+    });
+    expect(closingReversal.isClosing).toBe(true);
+    const afterReversal = [...afterClose, closingReversal];
+    expect(
+      moneyDecimal(
+        must(
+          incomeStatement(contraChart, afterReversal, { from: "2026-01-01", to: "2026-12-31" })
+            .byCurrency[0],
+          "post-reversal GBP P&L",
+        ).netIncome,
+      ),
+    ).toBe("490.00");
+    const bsReverted = must(
+      balanceSheet(contraChart, afterReversal, "2026-12-31").byCurrency[0],
+      "reverted GBP balance sheet",
+    );
+    expect(bsReverted.balanced).toBe(true);
+    expect(moneyDecimal(bsReverted.currentEarnings)).toBe("490.00");
+    expect(bsReverted.equity.find((e) => e.account.id === "retained-earnings")).toBeUndefined();
+  });
+});
+
+describe("multi-year rollover, net-loss close, and net-zero close", () => {
+  it("rolls losses and zero-profit years cleanly into retained earnings without contaminating subsequent years", () => {
+    const year1Entries = [
+      createJournalEntry(standardChart, {
+        id: "y1-cap",
+        date: "2025-01-01",
+        description: "Initial capital",
+        lines: [
+          { accountId: "bank-gbp", direction: "debit", amount: parseMoney("1000.00", "GBP") },
+          { accountId: "share-capital", direction: "credit", amount: parseMoney("1000.00", "GBP") },
+        ],
+      }),
+      createJournalEntry(standardChart, {
+        id: "y1-sales",
+        date: "2025-04-01",
+        description: "Year 1 sales",
+        lines: [
+          { accountId: "bank-gbp", direction: "debit", amount: parseMoney("500.00", "GBP") },
+          { accountId: "sales", direction: "credit", amount: parseMoney("500.00", "GBP") },
+        ],
+      }),
+      createJournalEntry(standardChart, {
+        id: "y1-exp",
+        date: "2025-05-01",
+        description: "Year 1 expenses",
+        lines: [
+          { accountId: "software", direction: "debit", amount: parseMoney("800.00", "GBP") },
+          { accountId: "bank-gbp", direction: "credit", amount: parseMoney("800.00", "GBP") },
+        ],
+      }),
+    ];
+
+    // Year 1 closes at a £300 net loss -> debits Retained Earnings
+    const y1Close = createClosingEntry(standardChart, year1Entries, {
+      id: "y1-close",
+      date: "2025-12-31",
+      retainedEarningsAccountId: "retained-earnings",
+    });
+    if (!y1Close) throw new Error("Expected Year 1 close");
+    expect(y1Close.lines.find((l) => l.accountId === "retained-earnings")).toMatchObject({
+      direction: "debit",
+      amount: parseMoney("300.00", "GBP"),
+    });
+
+    // Year 2 breaks even (£1,000 sales, £1,000 expenses -> £0 net)
+    const year2Entries = [
+      ...year1Entries,
+      y1Close,
+      createJournalEntry(standardChart, {
+        id: "y2-sales",
+        date: "2026-02-01",
+        description: "Year 2 sales",
+        lines: [
+          { accountId: "bank-gbp", direction: "debit", amount: parseMoney("1000.00", "GBP") },
+          { accountId: "sales", direction: "credit", amount: parseMoney("1000.00", "GBP") },
+        ],
+      }),
+      createJournalEntry(standardChart, {
+        id: "y2-exp",
+        date: "2026-03-01",
+        description: "Year 2 expenses",
+        lines: [
+          { accountId: "software", direction: "debit", amount: parseMoney("1000.00", "GBP") },
+          { accountId: "bank-gbp", direction: "credit", amount: parseMoney("1000.00", "GBP") },
+        ],
+      }),
+    ];
+
+    const y2Close = createClosingEntry(standardChart, year2Entries, {
+      id: "y2-close",
+      date: "2026-12-31",
+      retainedEarningsAccountId: "retained-earnings",
+    });
+    if (!y2Close) throw new Error("Expected Year 2 close");
+    // Net profit is 0 so Retained Earnings receives no zero-amount line
+    expect(y2Close.lines.find((l) => l.accountId === "retained-earnings")).toBeUndefined();
+
+    // Year 3 earns £1,600 net profit (open)
+    const allEntries = [
+      ...year2Entries,
+      y2Close,
+      createJournalEntry(standardChart, {
+        id: "y3-sales",
+        date: "2027-02-01",
+        description: "Year 3 sales",
+        lines: [
+          { accountId: "bank-gbp", direction: "debit", amount: parseMoney("2000.00", "GBP") },
+          { accountId: "sales", direction: "credit", amount: parseMoney("2000.00", "GBP") },
+        ],
+      }),
+      createJournalEntry(standardChart, {
+        id: "y3-exp",
+        date: "2027-03-01",
+        description: "Year 3 expenses",
+        lines: [
+          { accountId: "software", direction: "debit", amount: parseMoney("400.00", "GBP") },
+          { accountId: "bank-gbp", direction: "credit", amount: parseMoney("400.00", "GBP") },
+        ],
+      }),
+    ];
+
+    const bsY3 = must(
+      balanceSheet(standardChart, allEntries, "2027-12-31").byCurrency[0],
+      "Year 3 GBP balance sheet",
+    );
+    expect(bsY3.balanced).toBe(true);
+    expect(
+      moneyDecimal(
+        must(
+          bsY3.equity.find((e) => e.account.id === "retained-earnings"),
+          "Year 3 retained earnings",
+        ).amount,
+      ),
+    ).toBe("-300.00");
+    expect(moneyDecimal(bsY3.currentEarnings)).toBe("1600.00");
+    expect(moneyDecimal(bsY3.totalEquity)).toBe("2300.00"); // 1000 - 300 + 1600
+    expect(moneyDecimal(bsY3.totalAssets)).toBe("2300.00"); // 1000 + 500 - 800 + 1000 - 1000 + 2000 - 400
+  });
+});
+
+describe("ledger ordering, boundary conditions, and integrity guards", () => {
+  it("sorts out-of-order entries deterministically and preserves opening balance with zero movements in range", () => {
+    const later = createJournalEntry(standardChart, {
+      id: "ord-2",
+      date: "2026-06-15",
+      description: "Second deposit",
+      lines: [
+        { accountId: "bank-gbp", direction: "debit", amount: parseMoney("250.00", "GBP") },
+        { accountId: "sales", direction: "credit", amount: parseMoney("250.00", "GBP") },
+      ],
+    });
+    const earlier = createJournalEntry(standardChart, {
+      id: "ord-1",
+      date: "2026-01-10",
+      description: "First deposit",
+      lines: [
+        { accountId: "bank-gbp", direction: "debit", amount: parseMoney("100.00", "GBP") },
+        { accountId: "sales", direction: "credit", amount: parseMoney("100.00", "GBP") },
+      ],
+    });
+
+    // Pass out-of-order: [later, earlier]
+    const full = must(
+      accountLedger(standardChart, [later, earlier], "bank-gbp").byCurrency[0],
+      "full GBP bank ledger",
+    );
+    expect(full.movements.map((m) => m.entryId)).toEqual(["ord-1", "ord-2"]);
+    expect(full.movements.map((m) => moneyDecimal(m.runningBalance))).toEqual(["100.00", "350.00"]);
+
+    // Quiet window between Feb and May has zero movements but carries opening balance £100 forward
+    const quiet = must(
+      accountLedger(standardChart, [later, earlier], "bank-gbp", {
+        from: "2026-02-01",
+        to: "2026-05-31",
+      }).byCurrency[0],
+      "quiet GBP bank ledger",
+    );
+    expect(moneyDecimal(quiet.openingBalance)).toBe("100.00");
+    expect(quiet.movements).toHaveLength(0);
+    expect(moneyDecimal(quiet.closingBalance)).toBe("100.00");
+  });
+
+  it("rejects duplicate entry ids, invalid inputs, and malformed directions/balances with stable error codes", () => {
+    expectLedgerErrorCode(
+      () =>
+        createChartOfAccounts([
+          {
+            id: "bad",
+            code: "1000",
+            name: "Bad",
+            type: "asset",
+            // @ts-expect-error testing runtime guard
+            normalBalance: "sideways",
+          },
+        ]),
+      "invalid-normal-balance",
+    );
+
+    expectLedgerErrorCode(
+      () =>
+        createJournalEntry(standardChart, {
+          id: "one-line",
+          date: "2026-01-01",
+          description: "Too short",
+          lines: [
+            { accountId: "bank-gbp", direction: "debit", amount: parseMoney("10.00", "GBP") },
+          ],
+        }),
+      "insufficient-lines",
+    );
+
+    expectLedgerErrorCode(
+      () =>
+        createJournalEntry(standardChart, {
+          id: "zero-amt",
+          date: "2026-01-01",
+          description: "Zero",
+          lines: [
+            { accountId: "bank-gbp", direction: "debit", amount: parseMoney("0.00", "GBP") },
+            { accountId: "sales", direction: "credit", amount: parseMoney("0.00", "GBP") },
+          ],
+        }),
+      "non-positive-amount",
+    );
+
+    expectLedgerErrorCode(
+      () =>
+        createJournalEntry(standardChart, {
+          id: "neg-amt",
+          date: "2026-01-01",
+          description: "Negative",
+          lines: [
+            { accountId: "bank-gbp", direction: "debit", amount: parseMoney("-10.00", "GBP") },
+            { accountId: "sales", direction: "credit", amount: parseMoney("-10.00", "GBP") },
+          ],
+        }),
+      "non-positive-amount",
+    );
+
+    expectLedgerErrorCode(
+      () =>
+        createJournalEntry(standardChart, {
+          id: "bad-dir",
+          date: "2026-01-01",
+          description: "Invalid direction",
+          lines: [
+            {
+              accountId: "bank-gbp",
+              // @ts-expect-error testing runtime guard
+              direction: "left",
+              amount: parseMoney("10.00", "GBP"),
+            },
+            { accountId: "sales", direction: "credit", amount: parseMoney("10.00", "GBP") },
+          ],
+        }),
+      "invalid-direction",
+    );
+
+    const valid = createJournalEntry(standardChart, {
+      id: "dup-1",
+      date: "2024-02-29", // valid leap-year calendar date
+      description: "Valid leap-day entry",
+      lines: [
+        { accountId: "bank-gbp", direction: "debit", amount: parseMoney("10.00", "GBP") },
+        { accountId: "sales", direction: "credit", amount: parseMoney("10.00", "GBP") },
+      ],
+    });
+    expectLedgerErrorCode(
+      () => trialBalance(standardChart, [valid, valid], "2026-12-31"),
+      "duplicate-entry-id",
+    );
+    expectLedgerErrorCode(
+      () => balanceSheet(standardChart, [valid, valid], "2026-12-31"),
+      "duplicate-entry-id",
+    );
+    expectLedgerErrorCode(
+      () =>
+        incomeStatement(standardChart, [valid, valid], { from: "2024-01-01", to: "2026-12-31" }),
+      "duplicate-entry-id",
+    );
+    expectLedgerErrorCode(
+      () => accountLedger(standardChart, [valid, valid], "bank-gbp"),
+      "duplicate-entry-id",
+    );
+    expectLedgerErrorCode(
+      () => incomeStatement(standardChart, [valid], { from: "2026-12-31", to: "2026-01-01" }),
+      "invalid-period",
+    );
+
+    // Empty-string date filters must throw invalid-date instead of silently being ignored
+    expectLedgerErrorCode(
+      () => accountLedger(standardChart, [valid], "bank-gbp", { from: "" }),
+      "invalid-date",
+    );
+    expectLedgerErrorCode(
+      () => accountLedger(standardChart, [valid], "bank-gbp", { to: "" }),
+      "invalid-date",
+    );
+    expectLedgerErrorCode(
+      () =>
+        createClosingEntry(standardChart, [valid], {
+          id: "c-empty-from",
+          date: "2024-12-31",
+          from: "",
+          retainedEarningsAccountId: "retained-earnings",
+        }),
+      "invalid-date",
+    );
+
+    // Closing date must equal period end `to`, and cannot collide with an existing entry id
+    expectLedgerErrorCode(
+      () =>
+        createClosingEntry(standardChart, [valid], {
+          id: "c-backdated",
+          date: "2024-06-30",
+          to: "2024-12-31",
+          retainedEarningsAccountId: "retained-earnings",
+        }),
+      "invalid-period",
+    );
+    expectLedgerErrorCode(
+      () =>
+        createClosingEntry(standardChart, [valid], {
+          id: "c-forward-dated",
+          date: "2025-01-01",
+          to: "2024-12-31",
+          retainedEarningsAccountId: "retained-earnings",
+        }),
+      "invalid-period",
+    );
+    expectLedgerErrorCode(
+      () =>
+        createClosingEntry(standardChart, [valid], {
+          id: "dup-1",
+          date: "2024-12-31",
+          retainedEarningsAccountId: "retained-earnings",
+        }),
+      "duplicate-entry-id",
+    );
+  });
+
+  it("handles 3-decimal KWD, values above MAX_SAFE_INTEGER, archived P&L close, and rejects archived retained earnings", () => {
+    const activeChart = createChartOfAccounts([
+      { id: "bank", code: "1000", name: "Bank", type: "asset" },
+      { id: "re", code: "3100", name: "Retained Earnings", type: "equity" },
+      { id: "old-sales", code: "4000", name: "Legacy Sales", type: "income" },
+    ]);
+    const bigEntry = createJournalEntry(activeChart, {
+      id: "big-kwd",
+      date: "2026-06-15",
+      description: "High-precision KWD sale",
+      lines: [
+        {
+          accountId: "bank",
+          direction: "debit",
+          amount: parseMoney("9007199254740993.125", "KWD"),
+        },
+        {
+          accountId: "old-sales",
+          direction: "credit",
+          amount: parseMoney("9007199254740993.125", "KWD"),
+        },
+      ],
+    });
+
+    // Archiving the P&L account later still permits closing it into active Retained Earnings
+    const archivedPnlChart = createChartOfAccounts([
+      { id: "bank", code: "1000", name: "Bank", type: "asset" },
+      { id: "re", code: "3100", name: "Retained Earnings", type: "equity" },
+      { id: "old-sales", code: "4000", name: "Legacy Sales", type: "income", archived: true },
+    ]);
+    const close = createClosingEntry(archivedPnlChart, [bigEntry], {
+      id: "close-kwd",
+      date: "2026-12-31",
+      from: "2026-01-01",
+      to: "2026-12-31",
+      retainedEarningsAccountId: "re",
+    });
+    if (!close) throw new Error("Expected closing entry for KWD");
+    const bs = must(
+      balanceSheet(archivedPnlChart, [bigEntry, close], "2026-12-31").byCurrency[0],
+      "KWD balance sheet",
+    );
+    expect(bs.balanced).toBe(true);
+    expect(moneyDecimal(bs.totalAssets)).toBe("9007199254740993.125");
+    expect(moneyDecimal(bs.totalEquity)).toBe("9007199254740993.125");
+    expect(moneyDecimal(bs.currentEarnings)).toBe("0.000");
+
+    // Closing into an archived Retained Earnings account is rejected
+    const archivedReChart = createChartOfAccounts([
+      { id: "bank", code: "1000", name: "Bank", type: "asset" },
+      { id: "re", code: "3100", name: "Retained Earnings", type: "equity", archived: true },
+      { id: "old-sales", code: "4000", name: "Legacy Sales", type: "income" },
+    ]);
+    expectLedgerErrorCode(
+      () =>
+        createClosingEntry(archivedReChart, [bigEntry], {
+          id: "close-archived-re",
+          date: "2026-12-31",
+          retainedEarningsAccountId: "re",
+        }),
+      "archived-account",
+    );
   });
 });
