@@ -350,4 +350,20 @@ export default {
   suggestedReceiptHelp: "Matching receipt found in Documents. Review before linking.",
   suggestedReceiptOptionSuffix: " · Suggested",
   searchFileNameOrSupplier: "Search file name, supplier or reference",
+  ownerDrawings: "Owner’s drawings",
+  ownerCapital: "Owner’s capital",
+  anOwnerDrawing: "Owner’s drawings (personal withdrawal)",
+  ownerCapitalOption: "Owner’s capital introduced (my personal funds)",
+  reviewOwnerDrawings: "Review drawings",
+  reviewOwnerCapital: "Review capital",
+  ownerDrawingsHelp:
+    "Drawings are personal withdrawals from your business bank account. They reduce cash and owner’s equity, and are not an allowable business expense.",
+  ownerCapitalHelp:
+    "Capital introduced is personal money you put into your business bank account. It increases cash and owner’s equity, and is not taxable business income.",
+  recordOwnerDrawingsTitle: "Record owner’s drawings for {companyName}?",
+  recordOwnerDrawingsEffect:
+    "Record {amount} as owner’s drawings from {companyName}. This reduces cash and owner’s equity. Drawings are not a profit and loss expense.",
+  recordOwnerCapitalTitle: "Record owner’s capital introduced for {companyName}?",
+  recordOwnerCapitalEffect:
+    "Record {amount} as owner’s capital introduced to {companyName}. This increases cash and owner’s equity and is not business income.",
 } as const;

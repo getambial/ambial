@@ -41,7 +41,7 @@ it("requires an explicit supported country and business type", async () => {
     form(),
     form("GB"),
     form("US", "limited-company"),
-    form("GB", "sole-trader"),
+    form("GB", "partnership"),
   ]) {
     expect(await createCompanyAction({ error: "" }, data)).toEqual({
       error: "Choose a supported country and business type.",
@@ -54,9 +54,16 @@ it("creates the selected company profile under the signed-in person", async () =
   await expect(createCompanyAction({ error: "" }, form("GB", "limited-company"))).rejects.toThrow(
     "redirect:/app/companies/new-company",
   );
-  expect(boundary.createCompany).toHaveBeenCalledExactlyOnceWith(
-    "signed-in-user",
-    "Synthetic company",
-    { countryCode: "GB", businessType: "limited-company" },
+  expect(boundary.createCompany).toHaveBeenCalledWith("signed-in-user", "Synthetic company", {
+    countryCode: "GB",
+    businessType: "limited-company",
+  });
+
+  await expect(createCompanyAction({ error: "" }, form("GB", "sole-trader"))).rejects.toThrow(
+    "redirect:/app/companies/new-company",
   );
+  expect(boundary.createCompany).toHaveBeenLastCalledWith("signed-in-user", "Synthetic company", {
+    countryCode: "GB",
+    businessType: "sole-trader",
+  });
 });

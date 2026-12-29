@@ -184,7 +184,7 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
     await expect(
       settings.saveCompanySettings(user, company.id, {
         // @ts-expect-error A forged action payload can contain an unsupported business type.
-        businessProfile: { countryCode: "GB", businessType: "sole-trader" },
+        businessProfile: { countryCode: "GB", businessType: "partnership" },
         seller,
       }),
     ).rejects.toMatchObject({ code: "validation" });
@@ -200,7 +200,7 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
       ["GB", null],
       [null, "limited-company"],
       ["US", "limited-company"],
-      ["GB", "sole-trader"],
+      ["GB", "partnership"],
     ])
       await expect(
         database.query("UPDATE company SET country_code=$2,business_type=$3 WHERE id=$1", [

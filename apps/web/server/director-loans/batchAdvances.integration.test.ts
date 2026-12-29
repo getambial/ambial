@@ -57,7 +57,7 @@ describe.skipIf(!databaseUrl)("Persistent batch director loan advances", () => {
         ...row,
         directorLoan: false,
         paymentEligible: true,
-        eligibleTreatments: ["other-income", "expense-refund"],
+        eligibleTreatments: ["other-income", "expense-refund", "owner-capital"],
       })),
     ).toEqual(evidence);
   });

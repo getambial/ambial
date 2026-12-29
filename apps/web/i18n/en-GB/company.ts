@@ -3,7 +3,7 @@ export default {
   selectACountry: "Select a country",
   businessType: "Business type",
   selectABusinessType: "Select a business type",
-  supportedBusinessHint: "Ambial currently supports UK limited companies.",
+  supportedBusinessHint: "Ambial currently supports UK limited companies and sole traders.",
   companyName: "Company name",
   companyNameHint: "Use the name you want to see in your books.",
   createCompany: "Create company",
@@ -139,6 +139,8 @@ export default {
   openingBalances: "Opening balances",
   openingBalancesHelp:
     "Set starting balances when migrating an existing company so your balance sheet and director’s loan account reconcile from day one.",
+  openingBalancesHelpSimple:
+    "Set starting bank wallet balances when migrating existing books so your balance sheet reconciles from day one.",
   walletOpeningBalances: "Bank wallets",
   noWalletsForOpening: "Import a bank statement first to detect your wallets.",
   openingDate: "Opening date",

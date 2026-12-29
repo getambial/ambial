@@ -242,7 +242,11 @@ export function OpeningBalancesSettings({
         <CardTitle>{t("company.openingBalances")}</CardTitle>
       </CardHeader>
       <CardBody className="grid gap-5">
-        <p className="text-caption text-muted-foreground">{t("company.openingBalancesHelp")}</p>
+        <p className="text-caption text-muted-foreground">
+          {supportsDirectorLoan
+            ? t("company.openingBalancesHelp")
+            : t("company.openingBalancesHelpSimple")}
+        </p>
         {notice && <Feedback tone="success" title={notice} />}
         <div className="grid gap-3">
           <h3 className="text-body font-medium">{t("company.walletOpeningBalances")}</h3>

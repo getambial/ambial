@@ -12,6 +12,8 @@ const labels = {
   "other-income": "transactions.otherIncome",
   "expense-refund": "transactions.expenseRefund",
   dividend: "transactions.dividend",
+  "owner-drawings": "transactions.ownerDrawings",
+  "owner-capital": "transactions.ownerCapital",
   "tax-payment": "transactions.taxPayment",
   imported: "transactions.imported",
 } as const;

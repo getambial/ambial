@@ -60,6 +60,8 @@ const accountLabels: Record<Sheet["lines"][number]["account"], string> = {
   "tax-receivable": "VAT reclaimable",
   "director-payable": "Amounts owed to directors",
   "tax-payable": "VAT payable",
+  "owner-capital": "Owner’s capital introduced",
+  "owner-drawings": "Owner’s drawings",
   earnings: "Retained profit / loss",
   overdraft: "Bank overdraft",
 };
@@ -75,7 +77,11 @@ const groups: { label: string; total: string; accounts: Sheet["lines"][number]["
     total: "Total liabilities",
     accounts: ["director-payable", "tax-payable", "overdraft"],
   },
-  { label: "Equity", total: "Total equity", accounts: ["earnings"] },
+  {
+    label: "Equity",
+    total: "Total equity",
+    accounts: ["owner-capital", "owner-drawings", "earnings"],
+  },
 ];
 
 function sumLines(currency: Currency, lines: Sheet["lines"]): { decimal: string } {

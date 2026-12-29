@@ -30,6 +30,7 @@ export default {
   quarterFourMonths: "Oct to Dec",
   unitedKingdom: "United Kingdom",
   limitedCompany: "Limited company",
+  soleTrader: "Sole trader",
   categoryMaterials: "Materials & supplies",
   categoryOffice: "Office & communications",
   categoryPremises: "Premises & utilities",

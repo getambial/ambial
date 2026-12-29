@@ -147,6 +147,31 @@ if (
 )
   throw new Error("Expected GBP 72.00 receivable split into GBP 60.00 earnings and GBP 12.00 tax.");
 
+const soleTraderBalances = balanceSheet(
+  [
+    {
+      kind: "owner-capital",
+      amount: serializeMoney(parseMoney("100.00", "GBP")),
+      source: { kind: "transaction", id: "cap-1", label: "Owner capital", date: "2026-12-01" },
+    },
+    {
+      kind: "owner-drawings",
+      amount: serializeMoney(parseMoney("40.00", "GBP")),
+      source: { kind: "transaction", id: "draw-1", label: "Owner drawings", date: "2026-12-02" },
+    },
+  ],
+  "GBP",
+);
+if (
+  soleTraderBalances.length !== 3 ||
+  soleTraderBalances.find((line) => line.account === "cash")?.amount.minorUnits !== "6000" ||
+  soleTraderBalances.find((line) => line.account === "owner-capital")?.amount.minorUnits !==
+    "10000" ||
+  soleTraderBalances.find((line) => line.account === "owner-drawings")?.amount.minorUnits !==
+    "-4000"
+)
+  throw new Error("Expected balanced sole trader owner capital and drawings.");
+
 const taxedInvoice = validateInvoiceTerms({
   customer: "Example Client",
   description: "Consulting",

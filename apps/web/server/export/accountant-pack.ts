@@ -83,7 +83,11 @@ function transactionClassification(row: ImportedStatementRow): {
           ? "Other income"
           : row.treatment.kind === "dividend"
             ? "Dividend"
-            : "Tax payment";
+            : row.treatment.kind === "owner-drawings"
+              ? "Owner’s drawings"
+              : row.treatment.kind === "owner-capital"
+                ? "Owner’s capital introduced"
+                : "Tax payment";
     return { status: label, reference: row.treatment.note ?? "" };
   }
   if (row.exchange) {
@@ -456,11 +460,15 @@ export function accountantPackStore(
           decimal(entry.amount),
         ]);
       }
-      const directorLoansCsv = buildCsv(
-        ["Row type", "Date", "Kind", "Description", "Currency", "Amount"],
-        loanRows,
-      );
-      zipEntries["director-loans.csv"] = [strToU8(directorLoansCsv), { level: 6 }];
+      const includeDirectorLoans =
+        meta.business_type !== "sole-trader" || directorLoans.entries.length > 0;
+      if (includeDirectorLoans) {
+        const directorLoansCsv = buildCsv(
+          ["Row type", "Date", "Kind", "Description", "Currency", "Amount"],
+          loanRows,
+        );
+        zipEntries["director-loans.csv"] = [strToU8(directorLoansCsv), { level: 6 }];
+      }
 
       const statementRows: (string | { decimal: string })[][] = bankStatements.map((row) => [
         row.account,
@@ -571,7 +579,11 @@ export function accountantPackStore(
         `- expenses.csv: Itemised approved bank expenses, personal expenses, Stripe fees and expense refunds.`,
         `- transactions.csv: All imported bank statement rows in the period with classification status and receipt links.`,
         `- invoices.csv: All issued invoices in the period with payment status.`,
-        `- director-loans.csv: Cumulative director loan account balances and movements through ${period.to}.`,
+        ...(includeDirectorLoans
+          ? [
+              `- director-loans.csv: Cumulative director loan account balances and movements through ${period.to}.`,
+            ]
+          : []),
         `- bank-statements.csv: Opening, money in, money out and closing balances per wallet.`,
         ...(balanceSheetCsv
           ? [`- balance-sheet.csv: Balance sheet as at ${period.to}.`]

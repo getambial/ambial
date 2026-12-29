@@ -190,7 +190,11 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
 
     expect(await expenses.countPendingReview(userId, companyId)).toBe(5);
     expect(bySource("tx-ref").eligibleTreatments).toEqual(["expense-refund", "other-income"]);
-    expect(bySource("tx-div").eligibleTreatments).toEqual(["dividend", "tax-payment"]);
+    expect(bySource("tx-div").eligibleTreatments).toEqual([
+      "dividend",
+      "owner-drawings",
+      "tax-payment",
+    ]);
 
     // Cross-company isolation
     await expect(

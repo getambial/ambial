@@ -19,6 +19,8 @@ export const accountLabels = {
   "tax-receivable": "reports.taxReceivable",
   "director-payable": "reports.directorPayable",
   "tax-payable": "reports.taxPayable",
+  "owner-capital": "reports.ownerCapital",
+  "owner-drawings": "reports.ownerDrawings",
   earnings: "reports.earnings",
   overdraft: "reports.overdraft",
 } as const satisfies Record<Sheet["lines"][number]["account"], MessageKey>;
@@ -34,7 +36,11 @@ export const balanceSheetGroups = [
     total: "reports.totalLiabilities",
     accounts: ["director-payable", "tax-payable", "overdraft"],
   },
-  { label: "reports.equity", total: "reports.totalEquity", accounts: ["earnings"] },
+  {
+    label: "reports.equity",
+    total: "reports.totalEquity",
+    accounts: ["owner-capital", "owner-drawings", "earnings"],
+  },
 ] as const;
 
 export const liabilitiesAndEquityAccounts: readonly Sheet["lines"][number]["account"][] = [

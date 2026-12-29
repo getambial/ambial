@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { buttonVariants, PageTabs } from "@/components/ui";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { isSoleTrader } from "@/lib/business-profile";
 import type { ReportPeriod } from "@/lib/reports";
 import { cn } from "@/lib/utils";
 
@@ -31,16 +32,15 @@ export function ReportHeader({
   const pathname = usePathname();
   const showVatReturn =
     company.businessProfile?.countryCode === "GB" || Boolean(company.vatSettings?.registered);
-  const pages = showVatReturn
-    ? ([
-        basePages[0],
-        basePages[1],
-        basePages[2],
-        ["/vat-return", "reports.vatReturn"] as const,
-        basePages[3],
-        basePages[4],
-      ] as const)
-    : basePages;
+  const showDirectorLoans = !isSoleTrader(company.businessProfile);
+  const pages = [
+    basePages[0],
+    basePages[1],
+    basePages[2],
+    ...(showVatReturn ? ([["/vat-return", "reports.vatReturn"]] as const) : []),
+    ...(showDirectorLoans ? [basePages[3]] : []),
+    basePages[4],
+  ] as const;
   const exportQuery = new URLSearchParams({ from: period.from, to: period.to });
   const exportHref = path(`/reports/export?${exportQuery}`);
   return (

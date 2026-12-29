@@ -18,6 +18,8 @@ export default {
   categorySaveConflict: "A category changed. Reload your settings before saving.",
   companyCategoriesUnavailable: "Company categories unavailable.",
   businessProfileUnsupported: "Choose a supported country and business type.",
+  businessProfileSwitchConflict:
+    "Business type cannot be changed because existing company-specific records depend on the current profile.",
   vatSettingsInvalid: "Check your VAT registration settings.",
   vatCountryRequired: "Confirm your company country before enabling VAT registration.",
   vatRateInvalid: "Choose a valid VAT rate for this company.",
@@ -104,6 +106,8 @@ export default {
   treatmentApprovalConflict: "This confirmation does not match the recorded classification.",
   treatmentDividendProfileRequired:
     "Confirm a UK limited company profile in Settings before recording dividends.",
+  treatmentOwnerEquityProfileRequired:
+    "Confirm a UK sole trader profile in Settings before recording owner’s drawings or capital introduced.",
   treatmentNotFound: "This classification is no longer active. Reload to review it.",
   reversalReasonRequired:
     "Enter a reason between 1 and 500 characters to reverse this classification.",

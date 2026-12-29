@@ -26,6 +26,7 @@ import { CompanyPage } from "@/features/shell/company-page";
 import {
   type BusinessProfile,
   isBusinessProfile,
+  isSoleTrader,
   supportsDirectorLoan,
 } from "@/lib/business-profile";
 import type { CategoryList, CompanySettingsInput } from "@/lib/categories";
@@ -94,6 +95,12 @@ export function CompanySettings({
     setError("");
   }
   const activeCountryCode = profileDraft.countryCode || savedProfile.countryCode || null;
+  const activeBusinessType = profileDraft.businessType || savedProfile.businessType || null;
+  const hideCompanyNumber = isSoleTrader(
+    activeCountryCode === "GB" && activeBusinessType === "sole-trader"
+      ? { countryCode: "GB", businessType: "sole-trader" }
+      : null,
+  );
   const supportsVat = Boolean(getCountryTaxSchedule(activeCountryCode));
   const companyNumberSpec = getCountryFieldSpec(activeCountryCode, "company-number", "company");
   const vatNumberSpec = getCountryFieldSpec(activeCountryCode, "vat-number", "company");
@@ -261,16 +268,18 @@ export function CompanySettings({
                 <CardTitle>{t("company.registration")}</CardTitle>
               </CardHeader>
               <CardBody className="grid gap-4">
-                <TextField
-                  id={`${id}-company-number`}
-                  label={t("company.companyRegistrationNumber")}
-                  placeholder={
-                    companyNumberSpec?.placeholder ?? t("company.registrationNumberPlaceholder")
-                  }
-                  hint={companyNumberSpec?.hint}
-                  value={draft.companyNumber ?? ""}
-                  onChange={(e) => update("companyNumber", e.currentTarget.value)}
-                />
+                {!hideCompanyNumber && (
+                  <TextField
+                    id={`${id}-company-number`}
+                    label={t("company.companyRegistrationNumber")}
+                    placeholder={
+                      companyNumberSpec?.placeholder ?? t("company.registrationNumberPlaceholder")
+                    }
+                    hint={companyNumberSpec?.hint}
+                    value={draft.companyNumber ?? ""}
+                    onChange={(e) => update("companyNumber", e.currentTarget.value)}
+                  />
+                )}
                 <TextField
                   id={`${id}-vat`}
                   label={t("company.vatNumber")}

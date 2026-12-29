@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { deserializeMoney } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
+import { type BusinessProfile, supportsOwnerEquity } from "../../lib/business-profile";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import {
   type BankTreatment,
@@ -27,6 +28,8 @@ const validKinds = new Set<BankTreatmentKind>([
   "expense-refund",
   "dividend",
   "tax-payment",
+  "owner-drawings",
+  "owner-capital",
 ]);
 
 function validateReason(reason: unknown): string {
@@ -48,6 +51,19 @@ async function requireUkLtdProfile(client: PoolClient, companyId: string) {
       throw new BankTreatmentError("validation", t("server.treatmentDividendProfileRequired"));
     }
     throw error;
+  }
+}
+
+async function requireSoleTraderProfile(client: PoolClient, companyId: string) {
+  const result = await client.query<{ businessProfile: BusinessProfile | null }>(
+    `SELECT CASE WHEN country_code IS NULL THEN NULL
+       ELSE jsonb_build_object('countryCode', country_code, 'businessType', business_type)
+       END AS "businessProfile"
+     FROM company WHERE id = $1`,
+    [companyId],
+  );
+  if (!supportsOwnerEquity(result.rows[0]?.businessProfile)) {
+    throw new BankTreatmentError("validation", t("server.treatmentOwnerEquityProfileRequired"));
   }
 }
 
@@ -151,6 +167,9 @@ export function bankTreatmentStore(database: Pool) {
 
         if (input.kind === "dividend") {
           await requireUkLtdProfile(client, companyId);
+        }
+        if (input.kind === "owner-drawings" || input.kind === "owner-capital") {
+          await requireSoleTraderProfile(client, companyId);
         }
 
         let categoryId: string | null = null;
