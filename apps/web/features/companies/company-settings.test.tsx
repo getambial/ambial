@@ -163,3 +163,53 @@ it("loads the confirmed profile and cancels profile edits with the rest of the f
   expect(businessType.value).toBe("limited-company");
   expect(save).not.toHaveBeenCalled();
 });
+
+it("uses GB country-pack placeholders, blocks invalid UK VAT numbers, and normalises valid UK fields", async () => {
+  const company = { id: "studio", name: "Example Studio" };
+  const save = vi.fn(async (changes: CompanySettingsInput) => ({ data: changes }));
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <CompanySettings
+        companyName={company.name}
+        businessProfile={{ countryCode: "GB", businessType: "limited-company" }}
+        seller={null}
+        categories={{ revision: 1, items: [] }}
+        save={save}
+      />
+    </ShellProvider>,
+  );
+
+  const crnInput = screen.getByLabelText("Company registration number") as HTMLInputElement;
+  const vatInput = screen.getByLabelText("VAT number") as HTMLInputElement;
+  const sortCodeInput = screen.getByLabelText("Sort code") as HTMLInputElement;
+  const accountNumberInput = screen.getByLabelText("Account number") as HTMLInputElement;
+  const postcodeInput = screen.getByLabelText("Postcode") as HTMLInputElement;
+
+  expect(crnInput.placeholder).toBe("01234567");
+  expect(vatInput.placeholder).toBe("GB123456782");
+  expect(sortCodeInput.placeholder).toBe("04-00-75");
+  expect(accountNumberInput.placeholder).toBe("12345678");
+  expect(postcodeInput.placeholder).toBe("SW1A 1AA");
+
+  fireEvent.change(vatInput, { target: { value: "GB123456789" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText(/failed the HMRC check-digit check/i);
+  expect(save).not.toHaveBeenCalled();
+
+  fireEvent.change(crnInput, { target: { value: "sc 123456" } });
+  fireEvent.change(vatInput, { target: { value: "364 6989 38" } });
+  fireEvent.change(sortCodeInput, { target: { value: "040075" } });
+  fireEvent.change(accountNumberInput, { target: { value: "1234 5678" } });
+  fireEvent.change(postcodeInput, { target: { value: "sw1a1aa" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Saved");
+
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0]?.[0].seller).toMatchObject({
+    companyNumber: "SC123456",
+    vatNumber: "GB364698938",
+    sortCode: "04-00-75",
+    accountNumber: "12345678",
+    postalCode: "SW1A 1AA",
+  });
+});

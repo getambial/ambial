@@ -1,9 +1,12 @@
 import { t } from "@/i18n";
+import { getCountryPack } from "./country-packs";
+
+const gbPack = getCountryPack("GB");
 
 export const businessCountries = [
   {
     code: "GB",
-    name: t("controls.unitedKingdom"),
+    name: gbPack?.name ?? t("controls.unitedKingdom"),
     businessTypes: [{ value: "limited-company", label: t("controls.limitedCompany") }],
   },
 ] as const;

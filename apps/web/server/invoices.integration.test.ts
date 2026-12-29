@@ -386,4 +386,42 @@ describe.skipIf(!databaseUrl)("Persistent company invoices", () => {
       store.issue(user, companyId, draft.id, draft.version, draft.invoice),
     ).rejects.toMatchObject({ code: "validation" });
   });
+
+  it("normalises UK customer postcodes, rejects invalid UK postcodes, and keeps international customer addresses untouched", async () => {
+    if (!terms.buyer) throw new Error("Missing fixture buyer.");
+    const ukCustomer = await store.saveCustomer(user, companyId, {
+      ...terms.buyer,
+      id: "customer-uk",
+      country: "United Kingdom",
+      postalCode: "sw1a1aa",
+    });
+    expect(ukCustomer.postalCode).toBe("SW1A 1AA");
+
+    await expect(
+      store.saveCustomer(user, companyId, {
+        ...terms.buyer,
+        id: "customer-uk-bad",
+        country: "United Kingdom",
+        postalCode: "94107",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    const usCustomer = await store.saveCustomer(user, companyId, {
+      ...terms.buyer,
+      id: "customer-us",
+      city: "San Francisco",
+      country: "United States",
+      postalCode: "94107",
+    });
+    expect(usCustomer.postalCode).toBe("94107");
+
+    const frCustomer = await store.saveCustomer(user, companyId, {
+      ...terms.buyer,
+      id: "customer-fr",
+      city: "Paris",
+      country: "France",
+      postalCode: "75001",
+    });
+    expect(frCustomer.postalCode).toBe("75001");
+  });
 });

@@ -181,6 +181,9 @@ importers:
       '@ambial/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@ambial/countries':
+        specifier: workspace:*
+        version: link:../../packages/countries
       '@base-ui/react':
         specifier: 1.8.0
         version: 1.8.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)

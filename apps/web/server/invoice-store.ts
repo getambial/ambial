@@ -1,4 +1,8 @@
 import { validateSellerLogo } from "@/lib/company-logo";
+import {
+  validateAndNormalizePartyAddress,
+  validateAndNormalizeSellerByCountry,
+} from "@/lib/country-packs";
 import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
 import { t } from "@/i18n/server";
 import "server-only";
@@ -103,9 +107,14 @@ export async function persistSeller(
   companyId: string,
   seller: BillingParty,
 ): Promise<BillingParty> {
+  const companyResult = await client.query<{ country_code: string | null }>(
+    "SELECT country_code FROM company WHERE id = $1",
+    [companyId],
+  );
+  const countryCode = companyResult.rows[0]?.country_code ?? null;
   const details = validated(() => {
     validateSellerLogo(seller);
-    return validateBillingParty(seller);
+    return validateAndNormalizeSellerByCountry(validateBillingParty(seller), countryCode);
   });
   await client.query(
     "INSERT INTO company_billing (company_id, details) VALUES ($1, $2) ON CONFLICT (company_id) DO UPDATE SET details = EXCLUDED.details",
@@ -339,7 +348,9 @@ export function invoiceStore(database: Pool) {
       customer: BillingCustomer,
     ): Promise<BillingCustomer> {
       return scoped(userId, companyId, async (client) => {
-        const details = validated(() => validateBillingCustomer(customer));
+        const details = validated(() =>
+          validateAndNormalizePartyAddress(validateBillingCustomer(customer)),
+        );
         await client.query(
           "INSERT INTO billing_customer (company_id, id, details) VALUES ($1, $2, $3) ON CONFLICT (company_id, id) DO UPDATE SET details = EXCLUDED.details",
           [companyId, details.id, JSON.stringify(details)],

@@ -6,6 +6,7 @@ import { t } from "@/i18n";
 
 import { validateBillingParty, type BillingParty } from "@ambial/core/invoices";
 import { validateSellerLogo } from "@/lib/company-logo";
+import { getCountryFieldSpec, validateAndNormalizeSellerByCountry } from "@/lib/country-packs";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   Button,
@@ -86,6 +87,15 @@ export function CompanySettings({
     setSaved(false);
     setError("");
   }
+  const activeCountryCode = profileDraft.countryCode || savedProfile.countryCode || null;
+  const companyNumberSpec = getCountryFieldSpec(activeCountryCode, "company-number", "company");
+  const vatNumberSpec = getCountryFieldSpec(activeCountryCode, "vat-number", "company");
+  const sortCodeSpec = getCountryFieldSpec(activeCountryCode, "sort-code", "bank-account");
+  const accountNumberSpec = getCountryFieldSpec(
+    activeCountryCode,
+    "account-number",
+    "bank-account",
+  );
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || processingLogo) return;
@@ -102,7 +112,10 @@ export function CompanySettings({
       }
       if (sellerDirty) {
         validateSellerLogo(draft);
-        changes.seller = validateBillingParty(draft);
+        changes.seller = validateAndNormalizeSellerByCountry(
+          validateBillingParty(draft),
+          activeCountryCode,
+        );
       }
       if (categoriesDirty) changes.categories = categoryDraft;
       const result = await save(changes);
@@ -233,14 +246,18 @@ export function CompanySettings({
                 <TextField
                   id={`${id}-company-number`}
                   label={t("company.companyRegistrationNumber")}
-                  placeholder={t("company.registrationNumberPlaceholder")}
+                  placeholder={
+                    companyNumberSpec?.placeholder ?? t("company.registrationNumberPlaceholder")
+                  }
+                  hint={companyNumberSpec?.hint}
                   value={draft.companyNumber ?? ""}
                   onChange={(e) => update("companyNumber", e.currentTarget.value)}
                 />
                 <TextField
                   id={`${id}-vat`}
                   label={t("company.vatNumber")}
-                  placeholder={t("company.vatNumberPlaceholder")}
+                  placeholder={vatNumberSpec?.placeholder ?? t("company.vatNumberPlaceholder")}
+                  hint={vatNumberSpec?.hint}
                   value={draft.vatNumber ?? ""}
                   onChange={(e) => update("vatNumber", e.currentTarget.value)}
                 />
@@ -285,16 +302,24 @@ export function CompanySettings({
                 <CardTitle>{t("company.bankDetails")}</CardTitle>
               </CardHeader>
               <CardBody className="grid gap-4 sm:grid-cols-2">
-                {bankDetailFields.map(({ key, label, placeholder }) => (
-                  <TextField
-                    key={key}
-                    id={`${id}-${key}`}
-                    label={label}
-                    placeholder={placeholder}
-                    value={draft[key] ?? ""}
-                    onChange={(e) => update(key, e.currentTarget.value)}
-                  />
-                ))}
+                {bankDetailFields.map(({ key, label, placeholder }) => {
+                  const specPlaceholder =
+                    key === "sortCode"
+                      ? sortCodeSpec?.placeholder
+                      : key === "accountNumber"
+                        ? accountNumberSpec?.placeholder
+                        : undefined;
+                  return (
+                    <TextField
+                      key={key}
+                      id={`${id}-${key}`}
+                      label={label}
+                      placeholder={specPlaceholder ?? placeholder}
+                      value={draft[key] ?? ""}
+                      onChange={(e) => update(key, e.currentTarget.value)}
+                    />
+                  );
+                })}
               </CardBody>
             </Card>
             <ExpenseCategorySettings

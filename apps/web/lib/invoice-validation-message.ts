@@ -3,6 +3,7 @@ import { createMoney, isCurrency, MoneyInputError } from "@ambial/core/money";
 import { formatMoney } from "@/components/money/format-money";
 import { t, type MessageKey } from "@/i18n";
 import { CompanyLogoError } from "@/lib/company-logo";
+import { CountryFieldValidationError } from "@/lib/country-packs";
 
 const validationMessages = {
   "quantity-decimal": "invoices.validationQuantityDecimal",
@@ -33,6 +34,7 @@ const validationMessages = {
 } satisfies Record<InvoiceValidationCode, MessageKey>;
 
 export function invoiceValidationMessage(error: unknown, fallback: string): string {
+  if (error instanceof CountryFieldValidationError) return error.message;
   if (error instanceof CompanyLogoError)
     return t(
       error.code === "logo-size" ? "invoices.validationLogoSize" : "invoices.validationLogoFormat",
