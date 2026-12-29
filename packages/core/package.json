@@ -1,6 +1,6 @@
 {
   "name": "@ambial/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency exact-integer multi-currency accounting primitives, FX valuation and balance sheet reporting.",
   "homepage": "https://github.com/getambial/ambial/tree/main/packages/core",
   "repository": {
@@ -34,6 +34,7 @@
     "./ledger": "./src/ledger/index.ts",
     "./tax": "./src/tax/index.ts",
     "./fx": "./src/fx/index.ts",
+    "./country": "./src/country/index.ts",
     "./invoices": "./src/invoices/index.ts",
     "./expenses": "./src/expenses/index.ts",
     "./reporting": "./src/reporting/index.ts",
@@ -71,6 +72,10 @@
       "./fx": {
         "types": "./dist/fx/index.d.ts",
         "import": "./dist/fx/index.js"
+      },
+      "./country": {
+        "types": "./dist/country/index.d.ts",
+        "import": "./dist/country/index.js"
       },
       "./invoices": {
         "types": "./dist/invoices/index.d.ts",

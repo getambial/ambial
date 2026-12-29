@@ -1,0 +1,55 @@
+name: Publish @ambial/uk to npm
+
+on:
+  push:
+    tags:
+      - "uk-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # npm >= 11.5.1 is required for tokenless npm Trusted Publishing (OIDC)
+      - name: Ensure latest npm for OIDC Trusted Publishing
+        run: npm install -g npm@latest
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ambial/uk typecheck
+      - run: pnpm --filter @ambial/uk test
+      - run: pnpm check:uk
+
+      - name: Verify release tag and published @ambial/core compatibility
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const ukPkg = JSON.parse(fs.readFileSync("packages/uk/package.json", "utf8"));
+            const corePkg = JSON.parse(fs.readFileSync("packages/core/package.json", "utf8"));
+            const ref = process.env.GITHUB_REF_NAME || "";
+            if (ref.startsWith("uk-v") && ref.slice(4) !== ukPkg.version) {
+              throw new Error(`Tag ${ref} does not match packages/uk version ${ukPkg.version}`);
+            }
+            const published = execFileSync("npm", ["view", `@ambial/core@${corePkg.version}`, "version"], { encoding: "utf8" }).trim();
+            if (published !== corePkg.version) {
+              throw new Error(`Required @ambial/core@${corePkg.version} is not published on npm yet.`);
+            }
+          '
+
+      - name: Pack and publish @ambial/uk via OIDC
+        run: |
+          pnpm --filter @ambial/uk pack --pack-destination /tmp/ambial-uk-pack
+          npm publish --access public --provenance /tmp/ambial-uk-pack/ambial-uk-*.tgz

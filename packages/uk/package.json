@@ -1,0 +1,72 @@
+{
+  "name": "@ambial/uk",
+  "version": "0.1.0",
+  "description": "United Kingdom country pack for @ambial/core: UK Ltd and Sole Trader charts of accounts, HMRC VAT Boxes 1-9, and UK field validators.",
+  "homepage": "https://github.com/getambial/ambial/tree/main/packages/uk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getambial/ambial.git",
+    "directory": "packages/uk"
+  },
+  "bugs": {
+    "url": "https://github.com/getambial/ambial/issues"
+  },
+  "keywords": [
+    "accounting",
+    "bookkeeping",
+    "uk",
+    "hmrc",
+    "vat",
+    "mtd",
+    "chart-of-accounts",
+    "companies-house",
+    "typescript"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "type": "module",
+  "dependencies": {
+    "@ambial/core": "workspace:^"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./charts": "./src/charts.ts",
+    "./vat": "./src/vat.ts",
+    "./fields": "./src/fields.ts"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "pnpm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "license": "MIT",
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true,
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./charts": {
+        "types": "./dist/charts.d.ts",
+        "import": "./dist/charts.js"
+      },
+      "./vat": {
+        "types": "./dist/vat.d.ts",
+        "import": "./dist/vat.js"
+      },
+      "./fields": {
+        "types": "./dist/fields.d.ts",
+        "import": "./dist/fields.js"
+      }
+    }
+  }
+}

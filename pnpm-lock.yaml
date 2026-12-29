@@ -257,6 +257,12 @@ importers:
 
   packages/core: {}
 
+  packages/uk:
+    dependencies:
+      '@ambial/core':
+        specifier: workspace:^
+        version: link:../core
+
 packages:
 
   '@alloc/quick-lru@5.3.0':
