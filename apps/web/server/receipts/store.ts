@@ -3,9 +3,10 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import type { Receipt } from "../../lib/receipts";
+import type { Receipt, ReceiptExtractedMetadata } from "../../lib/receipts";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
 import { type ReceiptBlobStore, readStoredReceiptBytes, receiptStorageKey } from "./blob-store";
+import { extractReceiptMetadata } from "./extract";
 import { receiptFile } from "./file";
 import { ReceiptError } from "./receipt-error";
 
@@ -16,8 +17,10 @@ type ReceiptRow = {
   uploaded_at: Date;
   transaction_id: string | null;
   personal_expense_id: string | null;
+  extracted_metadata: ReceiptExtractedMetadata | null;
 };
-const columns = "id, file_name, content_type, uploaded_at, transaction_id, personal_expense_id";
+const columns =
+  "id, file_name, content_type, uploaded_at, transaction_id, personal_expense_id, extracted_metadata";
 function receipt(row: ReceiptRow): Receipt {
   return {
     id: row.id,
@@ -26,6 +29,7 @@ function receipt(row: ReceiptRow): Receipt {
     uploadedAt: row.uploaded_at.toISOString(),
     transactionId: row.transaction_id,
     personalExpenseId: row.personal_expense_id,
+    ...(row.extracted_metadata ? { extracted: row.extracted_metadata } : {}),
   };
 }
 function unavailable() {
@@ -93,6 +97,8 @@ export function receiptStore(database: Pool, blobStore: ReceiptBlobStore | null 
     async uploadReceipt(userId: string, companyId: string, file: File): Promise<Receipt> {
       const { bytes, contentType, fileName } = await receiptFile(file);
       const hash = createHash("sha256").update(bytes).digest("hex");
+      const extracted = await extractReceiptMetadata(bytes, contentType, fileName);
+      const extractedJson = extracted ? JSON.stringify(extracted) : null;
 
       if (blobStore) {
         // Check membership and existing duplicate before writing to external object storage.
@@ -110,11 +116,20 @@ export function receiptStore(database: Pool, blobStore: ReceiptBlobStore | null 
 
         return scoped(userId, companyId, async (client) => {
           const inserted = await client.query<ReceiptRow>(
-            `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by)
-             VALUES ($1,$2,$3,$4,$5,NULL,$6,$7)
+            `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)
+             VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8::jsonb)
              ON CONFLICT (company_id, file_hash) DO NOTHING
              RETURNING ${columns}`,
-            [randomUUID(), companyId, fileName, contentType, hash, storageKey, userId],
+            [
+              randomUUID(),
+              companyId,
+              fileName,
+              contentType,
+              hash,
+              storageKey,
+              userId,
+              extractedJson,
+            ],
           );
           if (inserted.rows[0]) return receipt(inserted.rows[0]);
           const found = await client.query<ReceiptRow>(
@@ -129,11 +144,11 @@ export function receiptStore(database: Pool, blobStore: ReceiptBlobStore | null 
 
       return scoped(userId, companyId, async (client) => {
         const inserted = await client.query<ReceiptRow>(
-          `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by)
-           VALUES ($1,$2,$3,$4,$5,$6,NULL,$7)
+          `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)
+           VALUES ($1,$2,$3,$4,$5,$6,NULL,$7,$8::jsonb)
            ON CONFLICT (company_id, file_hash) DO NOTHING
            RETURNING ${columns}`,
-          [randomUUID(), companyId, fileName, contentType, hash, bytes, userId],
+          [randomUUID(), companyId, fileName, contentType, hash, bytes, userId, extractedJson],
         );
         if (inserted.rows[0]) return receipt(inserted.rows[0]);
         const existing = await client.query<ReceiptRow>(

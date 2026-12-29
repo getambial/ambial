@@ -8,6 +8,7 @@ import { MoneyAmount } from "@/components/money/money-amount";
 import { formatMoney } from "@/components/money/format-money";
 import { Button, Dialog, Feedback, NativeSelect, SearchField, SummaryList } from "@/components/ui";
 import type { Receipt } from "@/lib/receipts";
+import { hasClearTopMatch, type ReceiptMatchSuggestion } from "@/lib/receipt-matching";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { formatDate } from "@/lib/format";
 import { setReceiptLink } from "./receipt-client";
@@ -19,6 +20,7 @@ export function ReceiptLinkDialog({
   companyName,
   transactions,
   transaction,
+  suggestions = [],
   unlink,
   onClose,
   onChanged,
@@ -28,33 +30,49 @@ export function ReceiptLinkDialog({
   companyName: string;
   transactions: ImportedStatementRow[];
   transaction?: ImportedStatementRow;
+  suggestions?: ReceiptMatchSuggestion[];
   unlink: boolean;
   onClose: () => void;
   onChanged: (receipt: Receipt) => void;
 }) {
   const selectId = useId();
   const [query, setQuery] = useState("");
-  const [transactionId, setTransactionId] = useState(transaction?.id ?? "");
+  const [transactionId, setTransactionId] = useState(
+    transaction?.id ??
+      (hasClearTopMatch(suggestions) ? (suggestions[0]?.transaction.id ?? "") : ""),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const selected = transactions.find(
     (row) => row.id === (unlink ? receipt.transactionId : transactionId),
   );
-  const search = query.trim().toLocaleLowerCase();
-  const rows = transactions.filter((row) =>
-    [
-      row.description,
-      row.reference,
-      row.account,
-      row.completedDate,
-      formatDate(row.completedDate),
-      row.amount.currency,
-      moneyDecimal(deserializeMoney(row.amount)),
-    ]
-      .join(" ")
-      .toLocaleLowerCase()
-      .includes(search),
+  const suggestionRank = new Map(
+    suggestions.map((suggestion, index) => [suggestion.transaction.id, index]),
   );
+  const search = query.trim().toLocaleLowerCase();
+  const rows = transactions
+    .filter((row) =>
+      [
+        row.description,
+        row.reference,
+        row.account,
+        row.completedDate,
+        formatDate(row.completedDate),
+        row.amount.currency,
+        moneyDecimal(deserializeMoney(row.amount)),
+      ]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(search),
+    )
+    .sort((a, b) => {
+      const rankA = suggestionRank.get(a.id);
+      const rankB = suggestionRank.get(b.id);
+      if (rankA !== undefined && rankB !== undefined) return rankA - rankB;
+      if (rankA !== undefined) return -1;
+      if (rankB !== undefined) return 1;
+      return 0;
+    });
 
   async function confirm() {
     if (!unlink && !selected) return;
@@ -107,6 +125,7 @@ export function ReceiptLinkDialog({
                   <option key={row.id} value={row.id}>
                     {formatDate(row.completedDate)} · {row.description} · {row.account} ·{" "}
                     {formatMoney(deserializeMoney(row.amount))}
+                    {suggestionRank.has(row.id) ? t("documents.suggestedOptionSuffix") : ""}
                   </option>
                 ))}
               </NativeSelect>

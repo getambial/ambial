@@ -13,6 +13,7 @@ export function ExpenseReviewFields({
   categories,
   category,
   onCategoryChange,
+  suggestionHint,
   description,
   onDescriptionChange,
   vatRates = [],
@@ -23,6 +24,7 @@ export function ExpenseReviewFields({
   categories: ExpenseCategoryChoice[];
   category: string;
   onCategoryChange: (value: string) => void;
+  suggestionHint?: string;
   description: string;
   onDescriptionChange: (value: string) => void;
   vatRates?: readonly TaxRate[];
@@ -81,6 +83,7 @@ export function ExpenseReviewFields({
             {t("transactions.categoryRequiredHelp")}
           </p>
         )}
+        {suggestionHint && <p className="text-caption text-muted-foreground">{suggestionHint}</p>}
       </div>
       {vatRates.length > 0 && onVatRateChange ? (
         <div className="grid gap-1.5">

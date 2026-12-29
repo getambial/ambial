@@ -10,6 +10,7 @@ import { approveExpensesAction } from "@/app/app/companies/[companyId]/transacti
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, SummaryList } from "@/components/ui";
 import { useCompany, useShell } from "@/features/shell/shell-context";
+import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice, RecordExpensesInput } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { ImportedStatementRow } from "@/lib/statement-import";
@@ -22,12 +23,14 @@ type Review = { input: RecordExpensesInput; rows: ImportedStatementRow[]; totals
 export function BulkExpenseReview({
   rows,
   categories,
+  suggestedCategory = null,
   onRecorded,
   onClose,
   onBack,
 }: {
   rows: ImportedStatementRow[];
   categories: ExpenseCategoryChoice[];
+  suggestedCategory?: CategorySuggestion | null;
   onRecorded: (count: number) => void;
   onClose: () => void;
   onBack: () => void;
@@ -35,7 +38,8 @@ export function BulkExpenseReview({
   const { companyId, companyName } = useCompany();
   const { company } = useShell();
   const router = useRouter();
-  const [categoryId, setCategoryId] = useState("");
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const categoryId = selectedCategoryId ?? suggestedCategory?.categoryId ?? "";
   const [vatRateId, setVatRateId] = useState("");
   const [description, setDescription] = useState("");
   const [review, setReview] = useState<Review | null>(null);
@@ -111,7 +115,12 @@ export function BulkExpenseReview({
           <ExpenseReviewFields
             categories={categories}
             category={categoryId}
-            onCategoryChange={setCategoryId}
+            onCategoryChange={setSelectedCategoryId}
+            suggestionHint={
+              suggestedCategory && categoryId === suggestedCategory.categoryId
+                ? t("transactions.suggestedFromHistory", { count: suggestedCategory.matchCount })
+                : undefined
+            }
             description={description}
             onDescriptionChange={setDescription}
             vatRates={vatRates}

@@ -3,7 +3,7 @@
 import { deserializeMoney, moneyDecimal } from "@ambial/core/money";
 import { Plus, Upload } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   Button,
   ButtonLink,
@@ -19,6 +19,10 @@ import { CompanyPage } from "@/features/shell/company-page";
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { supportsDirectorLoan } from "@/lib/business-profile";
+import {
+  buildMerchantCategoryHistory,
+  suggestCategoryForTransaction,
+} from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense } from "@/lib/personal-expenses";
@@ -97,6 +101,13 @@ export function TransactionsScreen({
         .includes(search),
   );
   const selected = rows.find((row) => row.id === params.get("item"));
+  const categoryHistory = useMemo(
+    () => buildMerchantCategoryHistory(transactions, categories),
+    [transactions, categories],
+  );
+  const selectedCategorySuggestion = selected
+    ? suggestCategoryForTransaction(selected, categoryHistory)
+    : null;
 
   function href(changes: Record<string, string | undefined>) {
     const next = new URLSearchParams(params);
@@ -278,12 +289,14 @@ export function TransactionsScreen({
                       categories={categories}
                       receipts={receipts}
                       row={selected}
+                      suggestedCategory={selectedCategorySuggestion}
                       onClose={() => update({ item: undefined })}
                       onCompleted={advanceAfterCompletion}
                     />
                   )
                 }
                 categories={categories}
+                categoryHistory={categoryHistory}
                 onDepositsRecorded={(count) => setNotice(t("bulkDeposits.recorded", { count }))}
                 onCategoriesChanged={(count) =>
                   setNotice(t("transactions.categoriesChanged", { count }))

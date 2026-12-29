@@ -19,6 +19,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { supportsDirectorLoan } from "@/lib/business-profile";
+import { type CategorySuggestion, suggestCategoryForSelection } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { ImportedStatementRow } from "@/lib/statement-import";
@@ -38,6 +39,7 @@ export function TransactionTable({
   detail,
   dismissDetail,
   categories,
+  categoryHistory,
   onRecorded,
   onDepositsRecorded,
   onCategoriesChanged,
@@ -49,6 +51,7 @@ export function TransactionTable({
   detail?: ReactNode;
   dismissDetail: () => void;
   categories: ExpenseCategoryChoice[];
+  categoryHistory?: ReadonlyMap<string, CategorySuggestion>;
   onRecorded: (count: number) => void;
   onDepositsRecorded?: (count: number) => void;
   onCategoriesChanged?: (count: number) => void;
@@ -351,6 +354,9 @@ export function TransactionTable({
             <BulkExpenseReview
               rows={selectedRows}
               categories={categories}
+              suggestedCategory={
+                categoryHistory ? suggestCategoryForSelection(selectedRows, categoryHistory) : null
+              }
               onClose={() => changeSelection(new Set())}
               onBack={() => setMobileReview(false)}
               onRecorded={(count) => {

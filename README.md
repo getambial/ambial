@@ -8,10 +8,21 @@ Website: [ambial.co](https://www.ambial.co)
 
 - **Bank & payout imports**: Auto-detects Revolut Business CSVs, imports Stripe Itemized Payout Reconciliation CSVs (splitting net payouts into gross sales, refunds and processing fees), and includes a column mapper for any generic bank CSV (Starling, Monzo, Wise, Tide, high-street banks). Duplicate rows are skipped automatically.
 - **Multi-currency wallets & FX**: Tracks balances in each wallet’s native currency (`GBP`, `EUR`, `USD`), pairs currency exchanges across wallets, and values `EUR` and `USD` activity into `GBP` using ECB reference rates.
-- **Human-reviewed transactions**: Single and bulk expense approval, category corrections with immutable history, UK limited company treatments (expense refunds, other income, dividends, tax payments), and immutable reversals across all bank classifications.
-- **Invoices**: Draft, edit and issue sequentially numbered invoices with unguessable share/print links, bank payment matching, and immutable voiding for unpaid issued invoices.
-- **Receipts & personal expenses**: Upload PDF, JPEG and PNG receipts (stored in PostgreSQL by default, or optionally offloaded to S3 / Cloudflare R2), link them to bank payments or personally paid expenses, and track Director’s Loan Account advances, repayments and opening balances.
-- **Reports & year-end export**: Profit and loss (with `GBP` sterling valuation), Balance sheet (with sterling cash valuation), Bank statements, Director loans, and a one-click **Accountant pack ZIP** containing CSV reports and linked receipts from a single read-only database snapshot.
+- **Human-reviewed transactions**: Single and bulk expense approval with merchant-history category suggestions learned from your company’s own approved expenses, category corrections with immutable history, UK limited company treatments (expense refunds, other income, dividends, tax payments), and immutable reversals across all bank classifications.
+- **Invoices & UK VAT**: Draft, edit and issue sequentially numbered invoices with per-line VAT rates, unguessable share/print links, bank payment matching, immutable voiding for unpaid issued invoices, and an HMRC VAT Return report (Boxes 1 to 9) with CSV export.
+- **Receipts & personal expenses**: Upload PDF, JPEG and PNG receipts (stored in PostgreSQL by default, or optionally offloaded to S3 / Cloudflare R2), extract supplier, date, total, VAT and reference locally from digital PDFs with smart bank-transaction match suggestions, pre-fill personally paid expenses, and track Director’s Loan Account advances, repayments and opening balances.
+- **Reports & year-end export**: Profit and loss (with `GBP` sterling valuation), Balance sheet (with sterling cash valuation and VAT control accounts), HMRC VAT Return, Bank statements, Director loans, and a one-click **Accountant pack ZIP** containing CSV reports and linked receipts from a single read-only database snapshot.
+
+## Local receipt parsing & smart suggestions
+
+Ambial includes built-in, zero-API automation to speed up day-to-day bookkeeping while keeping every posted entry human-reviewed:
+
+- **Local PDF text extraction**: When you upload a digital PDF receipt or supplier invoice, Ambial extracts text locally on your server using `unpdf` and deterministically parses supplier, date, exact integer total, VAT and invoice reference. No external OCR or AI APIs are called, and no receipt data leaves your server. Image receipts (JPEG/PNG) and scanned PDFs without embedded text fall back cleanly to file-name hints without blocking uploads.
+- **Smart receipt matching**: Unmatched receipts are scored deterministically against unlinked bank transactions using exact amount and currency (checking both settled wallet amounts and original foreign-currency card amounts), date proximity, invoice reference matches, and merchant/file-name overlap. Top matches appear in the receipt panel for one-click link review, and clear top matches are pre-selected in the link dialog.
+- **Personal expense pre-fill**: Recording a personally paid expense from a receipt pre-fills the supplier, date, amount and currency from extracted metadata so you only review, add the category and purpose, and confirm.
+- **Merchant-history category suggestions**: Single and bulk expense review normalise bank merchant descriptions and suggest a category when at least 60% of your company’s previously approved expenses for that merchant use the same active category.
+
+Every suggestion is advisory: Ambial never posts expenses or links receipts silently without explicit confirmation.
 
 ## Self-host with Docker
 
@@ -70,13 +81,15 @@ pnpm dev
 ```sh
 pnpm check                  # Format, lint, boundaries, typecheck, unit tests, production build
 pnpm check:core             # Standalone @ambial/core package tarball check
+pnpm check:countries        # Standalone @ambial/countries package tarball check
 ```
 
 Set `AMBIAL_TEST_DATABASE_URL` to a PostgreSQL connection string (for example `postgresql://ambial:ambial-local@127.0.0.1:55437/ambial`) when running `pnpm test` to include the full database integration suite.
 
 ## Workspace layout
 
-- `packages/core`: Zero-dependency accounting core (`@ambial/core`, MIT-licensed) with `bigint` money, invoices, expenses, exchanges, director loans, reporting and FX valuation. See [`packages/core/README.md`](packages/core/README.md).
+- `packages/core`: Zero-dependency accounting core (`@ambial/core`, MIT-licensed) with `bigint` money, ledger, tax, FX, invoices, expenses, exchanges, director loans and reporting. See [`packages/core/README.md`](packages/core/README.md).
+- `packages/countries`: Country packs (`@ambial/countries`, MIT-licensed), starting with `@ambial/countries/gb` for UK company fields, default Chart of Accounts, VAT rates and HMRC VAT Return Boxes 1 to 9. See [`packages/countries/README.md`](packages/countries/README.md).
 - `apps/web`: Next.js 16 web application (`AGPL-3.0-only`), PostgreSQL migrations (`apps/web/migrations`), Better Auth integration and server stores.
 
 ## Scope
@@ -91,4 +104,4 @@ See [`SECURITY.md`](SECURITY.md) for private vulnerability reporting.
 
 The Ambial web application (`apps/web`) is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). You can run it yourself for free, modify it and share it. If you run a modified version over a network for other users, you must offer them its source code under the same licence.
 
-The standalone accounting core (`packages/core`, published as `@ambial/core`) is licensed under the [MIT License](packages/core/LICENSE) so you can use it freely in any project. Third-party components retain their own licences, and the Ambial name and logo are not licensed for use by other products.
+The standalone accounting core (`packages/core`, published as `@ambial/core`) and country packs (`packages/countries`, published as `@ambial/countries`) are licensed under the [MIT License](packages/core/LICENSE) so you can use them freely in any project. Third-party components retain their own licences, and the Ambial name and logo are not licensed for use by other products.

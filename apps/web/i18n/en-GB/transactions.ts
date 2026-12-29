@@ -345,4 +345,6 @@ export default {
   stripePayoutRefunds: "Refunds",
   stripePayoutFees: "Stripe fees",
   stripePayoutNet: "Net bank deposit",
+  suggestedFromHistory:
+    "Suggested from {count, plural, one {# previous expense} other {# previous expenses}} for this merchant.",
 } as const;

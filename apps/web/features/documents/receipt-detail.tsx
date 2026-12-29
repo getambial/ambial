@@ -22,31 +22,51 @@ import {
 import { useCompany } from "@/features/shell/shell-context";
 import type { PersonalExpense } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
+import type { ReceiptMatchReason, ReceiptMatchSuggestion } from "@/lib/receipt-matching";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { formatDate } from "@/lib/format";
 import { ReceiptPreview } from "./receipt-preview";
+
+function matchReasonLabel(reason: ReceiptMatchReason): string {
+  switch (reason) {
+    case "exact-amount":
+      return t("documents.matchReasonExactAmount");
+    case "same-date":
+      return t("documents.matchReasonSameDate");
+    case "nearby-date":
+      return t("documents.matchReasonNearbyDate");
+    case "reference-match":
+      return t("documents.matchReasonReference");
+    case "vendor-match":
+      return t("documents.matchReasonVendor");
+  }
+}
 
 export function ReceiptDetail({
   receipt,
   transaction,
   personalExpense,
   personalExpenses = [],
+  suggestions = [],
   canRecordPersonalExpense = false,
   onPaidPersonally,
   hasTransactions,
   onClose,
   onLink,
+  onLinkSuggested,
   onUnlink,
 }: {
   receipt: Receipt;
   transaction?: ImportedStatementRow;
   personalExpense?: PersonalExpense;
   personalExpenses?: PersonalExpense[];
+  suggestions?: ReceiptMatchSuggestion[];
   canRecordPersonalExpense?: boolean;
   onPaidPersonally?: () => void;
   hasTransactions: boolean;
   onClose: () => void;
   onLink: () => void;
+  onLinkSuggested?: (transaction: ImportedStatementRow) => void;
   onUnlink: () => void;
 }) {
   const { companyId, path } = useCompany();
@@ -73,6 +93,36 @@ export function ReceiptDetail({
       .includes(query.trim().toLocaleLowerCase()),
   );
   const selectedExpense = choices.find((expense) => expense.id === expenseId);
+  const extracted = receipt.extracted;
+  const extractedItems = extracted
+    ? [
+        ...(extracted.supplier
+          ? [{ label: t("documents.supplier"), value: extracted.supplier }]
+          : []),
+        ...(extracted.date
+          ? [{ label: t("documents.date"), value: formatDate(extracted.date) }]
+          : []),
+        ...(extracted.total
+          ? [
+              {
+                label: t("documents.extractedTotal"),
+                value: <MoneyAmount value={deserializeMoney(extracted.total)} />,
+              },
+            ]
+          : []),
+        ...(extracted.vat
+          ? [
+              {
+                label: t("documents.extractedVat"),
+                value: <MoneyAmount value={deserializeMoney(extracted.vat)} />,
+              },
+            ]
+          : []),
+        ...(extracted.reference
+          ? [{ label: t("documents.extractedReference"), value: extracted.reference }]
+          : []),
+      ]
+    : [];
   return (
     <>
       <DetailPanel
@@ -118,6 +168,61 @@ export function ReceiptDetail({
         }
       >
         <ReceiptPreview companyId={companyId} receipt={receipt} />
+        {extracted && extractedItems.length > 0 && (
+          <DetailSection title={t("documents.extractedDetails")}>
+            <SummaryList items={extractedItems} />
+            <p className="text-caption text-muted-foreground">
+              {extracted.source === "pdf-text"
+                ? t("documents.extractedFromPdf")
+                : t("documents.extractedFromFilename")}
+            </p>
+          </DetailSection>
+        )}
+        {!receipt.transactionId && !receipt.personalExpenseId && suggestions.length > 0 && (
+          <DetailSection title={t("documents.suggestedBankMatch")}>
+            <ul className="grid gap-2.5">
+              {suggestions.map((suggestion, index) => (
+                <li
+                  key={suggestion.transaction.id}
+                  className="grid gap-2 rounded-md border border-border bg-subtle/40 p-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-body font-medium">
+                        {suggestion.transaction.description}
+                      </div>
+                      <div className="text-caption text-muted-foreground">
+                        {formatDate(suggestion.transaction.completedDate)} ·{" "}
+                        {suggestion.transaction.account}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-body font-medium tabular-nums">
+                      <MoneyAmount value={deserializeMoney(suggestion.transaction.amount)} />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {suggestion.reasons.map((reason) => (
+                        <Badge key={reason} tone="neutral">
+                          {matchReasonLabel(reason)}
+                        </Badge>
+                      ))}
+                    </div>
+                    {onLinkSuggested && (
+                      <Button
+                        size="xs"
+                        variant={index === 0 ? "primary" : "secondary"}
+                        onClick={() => onLinkSuggested(suggestion.transaction)}
+                      >
+                        {t("documents.linkSuggestedTransaction")}
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </DetailSection>
+        )}
         <DetailSection
           title={t(personalExpense ? "documents.personalExpense" : "documents.bankTransaction")}
           action={

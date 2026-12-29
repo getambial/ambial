@@ -18,6 +18,7 @@ import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 import { supportsDirectorLoan } from "@/lib/business-profile";
+import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { Receipt } from "@/lib/receipts";
@@ -91,6 +92,7 @@ function ImportedOtherTransactionDetail({
   companyName,
   row,
   categories,
+  suggestedCategory = null,
   onClose,
   onCompleted,
   receipts = [],
@@ -99,6 +101,7 @@ function ImportedOtherTransactionDetail({
   companyName: string;
   row: ImportedStatementRow;
   categories: ExpenseCategoryChoice[];
+  suggestedCategory?: CategorySuggestion | null;
   onClose: () => void;
   onCompleted?: () => void;
   receipts?: Receipt[];
@@ -131,7 +134,9 @@ function ImportedOtherTransactionDetail({
     !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
   );
   const [expenseDescription, setExpenseDescription] = useState("");
-  const [category, setCategory] = useState<string>("");
+  const [category, setCategory] = useState<string>(
+    row.expenseCategory ? "" : (suggestedCategory?.categoryId ?? ""),
+  );
   const [vatRateId, setVatRateId] = useState<string>("");
   const [confirmationCategory, setConfirmationCategory] = useState<ExpenseCategoryChoice | null>(
     null,
@@ -321,6 +326,11 @@ function ImportedOtherTransactionDetail({
               categories={categories}
               category={category}
               onCategoryChange={setCategory}
+              suggestionHint={
+                suggestedCategory && category === suggestedCategory.categoryId
+                  ? t("transactions.suggestedFromHistory", { count: suggestedCategory.matchCount })
+                  : undefined
+              }
               description={expenseDescription}
               onDescriptionChange={setExpenseDescription}
               vatRates={vatRates}
