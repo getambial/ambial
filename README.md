@@ -76,8 +76,8 @@ Set `AMBIAL_TEST_DATABASE_URL` to a PostgreSQL connection string (for example `p
 
 ## Workspace layout
 
-- `packages/core`: Zero-dependency accounting core (`bigint` money, invoices, expenses, exchanges, director loans, reporting and FX valuation). See [`packages/core/README.md`](packages/core/README.md).
-- `apps/web`: Next.js 16 web application, PostgreSQL migrations (`apps/web/migrations`), Better Auth integration and server stores.
+- `packages/core`: Zero-dependency accounting core (`@ambial/core`, MIT-licensed) with `bigint` money, invoices, expenses, exchanges, director loans, reporting and FX valuation. See [`packages/core/README.md`](packages/core/README.md).
+- `apps/web`: Next.js 16 web application (`AGPL-3.0-only`), PostgreSQL migrations (`apps/web/migrations`), Better Auth integration and server stores.
 
 ## Scope
 
@@ -89,4 +89,6 @@ See [`SECURITY.md`](SECURITY.md) for private vulnerability reporting.
 
 ## Licence
 
-Ambial is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). You can run it yourself for free, modify it and share it. If you run a modified version over a network for other users, you must offer them its source code under the same licence. Third-party components retain their own licences, and the Ambial name and logo are not licensed for use by other products.
+The Ambial web application (`apps/web`) is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). You can run it yourself for free, modify it and share it. If you run a modified version over a network for other users, you must offer them its source code under the same licence.
+
+The standalone accounting core (`packages/core`, published as `@ambial/core`) is licensed under the [MIT License](packages/core/LICENSE) so you can use it freely in any project. Third-party components retain their own licences, and the Ambial name and logo are not licensed for use by other products.

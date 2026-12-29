@@ -23,4 +23,4 @@ Ambial is open source under AGPL-3.0-only and maintained primarily by one person
 
 ## Licence
 
-Contributions submitted to this repository are made available under [AGPL-3.0-only](LICENSE).
+Contributions to `apps/web` and repository tooling are made available under [AGPL-3.0-only](LICENSE). Contributions to `packages/core` are made available under [MIT](packages/core/LICENSE).

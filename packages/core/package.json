@@ -1,7 +1,7 @@
 {
   "name": "@ambial/core",
-  "version": "0.0.0",
-  "description": "Exact-integer multi-currency accounting primitives and balance sheet reporting for Ambial.",
+  "version": "0.1.0",
+  "description": "Zero-dependency exact-integer multi-currency accounting primitives, FX valuation and balance sheet reporting.",
   "homepage": "https://github.com/getambial/ambial/tree/main/packages/core",
   "repository": {
     "type": "git",
@@ -11,8 +11,19 @@
   "bugs": {
     "url": "https://github.com/getambial/ambial/issues"
   },
+  "keywords": [
+    "accounting",
+    "bookkeeping",
+    "money",
+    "bigint",
+    "multi-currency",
+    "fx",
+    "balance-sheet",
+    "invoices",
+    "typescript"
+  ],
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=20"
   },
   "type": "module",
   "exports": {
@@ -29,13 +40,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "files": [
     "dist",
-    "LICENSE"
+    "LICENSE",
+    "README.md"
   ],
   "publishConfig": {
     "access": "public",
+    "provenance": true,
     "exports": {
       "./money": {
         "types": "./dist/money/index.d.ts",

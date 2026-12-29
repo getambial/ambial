@@ -1,6 +1,14 @@
-# Ambial Core
+# `@ambial/core`
 
-`@ambial/core` holds framework-independent business rules. It must not depend on UI, database, network, or provider adapters. Expose domain modules through explicit package subpaths.
+Zero-dependency, framework-independent accounting primitives for TypeScript and JavaScript, extracted from [Ambial](https://github.com/getambial/ambial) and licensed under **MIT**.
+
+```sh
+npm install @ambial/core
+```
+
+> **Note**: `@ambial/core` is currently in `0.x` while Ambial adds VAT and additional country rules; minor versions may include API changes.
+
+`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
 
 The initial `@ambial/core/money` module represents signed amounts as `bigint` minor units. GBP, EUR, and USD each use two decimal places. Parse decimal strings at input boundaries; serialize minor units as strings for JSON. Never convert monetary values through floating-point numbers.
 
@@ -55,8 +63,8 @@ Conversion uses exact arithmetic and rounds each entry to the nearest minor unit
 
 `@ambial/core/loans` previews a repayment from a signed withdrawal, the balance on its date and the lowest balance from that date onward. An earlier repayment must leave enough funds to cover later repayments in the same currency.
 
-## Standalone use
+## Licence
 
-From the repository root, run `pnpm install`, then `(cd packages/core && pnpm pack)`. Install the resulting tarball in a JavaScript or TypeScript project with `pnpm add /path/to/ambial-core-0.0.0.tgz`. Use the same subpath imports shown above. The archive includes ES modules, TypeScript declarations and the AGPL-3.0-only licence. It has no runtime dependencies.
+`@ambial/core` is licensed under the [MIT License](LICENSE). The full Ambial web application in this repository is licensed separately under AGPL-3.0-only.
 
 Run `node scripts/check-core-package.mjs` from the repository root to pack the library, install it in a temporary project and exercise all public entry points.
