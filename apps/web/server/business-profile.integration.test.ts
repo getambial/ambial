@@ -209,4 +209,71 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
         ]),
       ).rejects.toMatchObject({ code: "23514" });
   });
+
+  it("validates and normalises UK seller fields via the GB country pack and rolls back invalid saves atomically", async () => {
+    const company = await companies.createCompany(user, "GB validation company", profile);
+    const saved = await settings.saveCompanySettings(user, company.id, {
+      seller: {
+        ...seller,
+        country: "United Kingdom",
+        postalCode: "sw1a1aa",
+        companyNumber: "sc 123456",
+        vatNumber: "364 6989 38",
+        sortCode: "040075",
+        accountNumber: "1234 5678",
+      },
+    });
+    expect(saved.seller).toMatchObject({
+      postalCode: "SW1A 1AA",
+      companyNumber: "SC123456",
+      vatNumber: "GB364698938",
+      sortCode: "04-00-75",
+      accountNumber: "12345678",
+    });
+    const stored = (
+      await database.query("SELECT details FROM company_billing WHERE company_id=$1", [company.id])
+    ).rows[0]?.details;
+    expect(stored).toMatchObject({
+      postalCode: "SW1A 1AA",
+      companyNumber: "SC123456",
+      vatNumber: "GB364698938",
+      sortCode: "04-00-75",
+      accountNumber: "12345678",
+    });
+
+    for (const badFields of [
+      { companyNumber: "1234" },
+      { vatNumber: "GB123456789" },
+      { sortCode: "04-00-7" },
+      { accountNumber: "1234567" },
+      { country: "United Kingdom", postalCode: "NOT A POSTCODE" },
+    ]) {
+      await expect(
+        settings.saveCompanySettings(user, company.id, {
+          seller: { ...seller, country: "United Kingdom", postalCode: "SW1A 1AA", ...badFields },
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+    }
+
+    const atomicCompany = await companies.createCompany(user, "Atomic GB rollback");
+    await expect(
+      settings.saveCompanySettings(user, atomicCompany.id, {
+        businessProfile: profile,
+        seller: {
+          ...seller,
+          country: "United Kingdom",
+          postalCode: "SW1A 1AA",
+          vatNumber: "GB123456789",
+        },
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    expect((await companies.getCompany(user, atomicCompany.id))?.businessProfile).toBeNull();
+    expect(
+      (
+        await database.query("SELECT 1 FROM company_billing WHERE company_id=$1", [
+          atomicCompany.id,
+        ])
+      ).rowCount,
+    ).toBe(0);
+  });
 });

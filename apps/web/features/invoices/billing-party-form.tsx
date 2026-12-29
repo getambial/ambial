@@ -1,5 +1,6 @@
 "use client";
 
+import { validateAndNormalizePartyAddress } from "@/lib/country-packs";
 import { invoiceValidationMessage } from "@/lib/invoice-validation-message";
 
 import { t } from "@/i18n";
@@ -33,6 +34,7 @@ export function BillingPartyForm({
   function update(key: keyof BillingParty, next: string) {
     setDraft((current) => ({ ...current, [key]: next }));
     if (key === "name") setNameError("");
+    setError("");
   }
 
   return (
@@ -48,7 +50,7 @@ export function BillingPartyForm({
         setPending(true);
         setError("");
         try {
-          await onSave({
+          const normalized = validateAndNormalizePartyAddress({
             ...draft,
             name: draft.name.trim(),
             email: draft.email.trim(),
@@ -58,6 +60,7 @@ export function BillingPartyForm({
             postalCode: draft.postalCode.trim(),
             country: draft.country.trim(),
           });
+          await onSave(normalized);
         } catch (reason) {
           setError(invoiceValidationMessage(reason, t("invoices.detailsCouldNotBeSaved")));
         } finally {

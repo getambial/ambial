@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@ambial/core": "workspace:*",
+    "@ambial/countries": "workspace:*",
     "@base-ui/react": "1.8.0",
     "better-auth": "1.7.29",
     "class-variance-authority": "0.7.1",

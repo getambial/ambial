@@ -1,4 +1,5 @@
 import { t } from "@/i18n";
+import { getCountryFieldSpec, resolveAddressCountryCode } from "@/lib/country-packs";
 import type { BillingParty } from "@ambial/core/invoices";
 import { useId } from "react";
 import { TextField } from "@/components/ui";
@@ -14,6 +15,11 @@ export function BillingAddressFields({
   ) => void;
 }) {
   const id = useId();
+  const postcodeSpec = getCountryFieldSpec(
+    resolveAddressCountryCode(draft.country),
+    "postcode",
+    "party-address",
+  );
   return (
     <>
       <TextField
@@ -44,7 +50,7 @@ export function BillingAddressFields({
         <TextField
           id={`${id}-postal-code`}
           label={t("invoices.postcode")}
-          placeholder={t("invoices.postcodePlaceholder")}
+          placeholder={postcodeSpec?.placeholder ?? t("invoices.postcodePlaceholder")}
           autoComplete="postal-code"
           value={draft.postalCode}
           onChange={(event) => update("postalCode", event.currentTarget.value)}
