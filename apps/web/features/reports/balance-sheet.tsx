@@ -24,6 +24,7 @@ import {
   balanceSheetCsv,
   balanceSheetGroups,
   canExportBalanceSheet,
+  liabilitiesAndEquityAccounts,
   totalBalanceSheetLines,
 } from "./balance-sheet-export";
 
@@ -209,12 +210,7 @@ function RecordedBalanceSheet({ balanceSheet }: { balanceSheet: Sheet }) {
             <Amount
               value={totalBalanceSheetLines(
                 currency,
-                lines.filter(
-                  (line) =>
-                    line.account === "director-payable" ||
-                    line.account === "overdraft" ||
-                    line.account === "earnings",
-                ),
+                lines.filter((line) => liabilitiesAndEquityAccounts.includes(line.account)),
               )}
             />
           </TableCell>

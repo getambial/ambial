@@ -144,6 +144,7 @@ export default {
   validationLinesRequired: "Add at least one line to each section.",
   validationLineDescriptionRequired: "Enter a line description.",
   validationLineUnitText: "Enter the unit as text.",
+  validationLineTaxInvalid: "Choose a valid VAT rate for every invoice line.",
   validationCustomerNameRequired: "Enter a customer name.",
   validationDescriptionRequired: "Enter a description.",
   validationCurrencyUnsupported: "Choose GBP, EUR or USD.",

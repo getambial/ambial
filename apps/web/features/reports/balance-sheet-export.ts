@@ -6,7 +6,7 @@ import {
   serializeMoney,
   type Currency,
 } from "@ambial/core/money";
-import { t } from "@/i18n";
+import { t, type MessageKey } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import type { CompanyReport } from "@/lib/reports";
 
@@ -16,24 +16,31 @@ export const accountLabels = {
   cash: "reports.cash",
   receivables: "reports.receivables",
   "director-receivable": "reports.directorReceivable",
+  "tax-receivable": "reports.taxReceivable",
   "director-payable": "reports.directorPayable",
+  "tax-payable": "reports.taxPayable",
   earnings: "reports.earnings",
   overdraft: "reports.overdraft",
-} as const;
+} as const satisfies Record<Sheet["lines"][number]["account"], MessageKey>;
 
 export const balanceSheetGroups = [
   {
     label: "reports.assets",
     total: "reports.totalAssets",
-    accounts: ["cash", "receivables", "director-receivable"],
+    accounts: ["cash", "receivables", "director-receivable", "tax-receivable"],
   },
   {
     label: "reports.liabilities",
     total: "reports.totalLiabilities",
-    accounts: ["director-payable", "overdraft"],
+    accounts: ["director-payable", "tax-payable", "overdraft"],
   },
   { label: "reports.equity", total: "reports.totalEquity", accounts: ["earnings"] },
 ] as const;
+
+export const liabilitiesAndEquityAccounts: readonly Sheet["lines"][number]["account"][] = [
+  ...balanceSheetGroups[1].accounts,
+  ...balanceSheetGroups[2].accounts,
+];
 
 export function totalBalanceSheetLines(currency: Currency, lines: Sheet["lines"]) {
   return serializeMoney(
@@ -68,11 +75,8 @@ export function balanceSheetCsv(sheet: Sheet, asOf: string): string | null {
     for (const line of lines) rows.push([t(accountLabels[line.account]), amount(line.amount)]);
     rows.push([t(group.total), amount(totalBalanceSheetLines(currency, lines))]);
   }
-  const liabilitiesAndEquity = sheet.lines.filter(
-    (line) =>
-      line.account === "director-payable" ||
-      line.account === "overdraft" ||
-      line.account === "earnings",
+  const liabilitiesAndEquity = sheet.lines.filter((line) =>
+    liabilitiesAndEquityAccounts.includes(line.account),
   );
   rows.push([
     t("reports.totalLiabilitiesAndEquity"),

@@ -57,7 +57,9 @@ const accountLabels: Record<Sheet["lines"][number]["account"], string> = {
   cash: "Cash at bank",
   receivables: "Unpaid invoices",
   "director-receivable": "Amounts owed by directors",
+  "tax-receivable": "VAT reclaimable",
   "director-payable": "Amounts owed to directors",
+  "tax-payable": "VAT payable",
   earnings: "Retained profit / loss",
   overdraft: "Bank overdraft",
 };
@@ -66,9 +68,13 @@ const groups: { label: string; total: string; accounts: Sheet["lines"][number]["
   {
     label: "Assets",
     total: "Total assets",
-    accounts: ["cash", "receivables", "director-receivable"],
+    accounts: ["cash", "receivables", "director-receivable", "tax-receivable"],
   },
-  { label: "Liabilities", total: "Total liabilities", accounts: ["director-payable", "overdraft"] },
+  {
+    label: "Liabilities",
+    total: "Total liabilities",
+    accounts: ["director-payable", "tax-payable", "overdraft"],
+  },
   { label: "Equity", total: "Total equity", accounts: ["earnings"] },
 ];
 
@@ -99,11 +105,12 @@ export function formatBalanceSheetCsv(sheet: Sheet, asOf: string): string | null
     }
     rows.push([asOf, currency, group.label, group.total, sumLines(currency, lines)]);
   }
-  const liabilitiesAndEquity = sheet.lines.filter(
-    (line) =>
-      line.account === "director-payable" ||
-      line.account === "overdraft" ||
-      line.account === "earnings",
+  const liabilitiesAndEquityAccounts = [
+    ...(groups[1]?.accounts ?? []),
+    ...(groups[2]?.accounts ?? []),
+  ];
+  const liabilitiesAndEquity = sheet.lines.filter((line) =>
+    liabilitiesAndEquityAccounts.includes(line.account),
   );
   rows.push([
     asOf,

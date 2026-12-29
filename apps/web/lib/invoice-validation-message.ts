@@ -13,6 +13,7 @@ const validationMessages = {
   "lines-required": "invoices.validationLinesRequired",
   "line-description-required": "invoices.validationLineDescriptionRequired",
   "line-unit-text": "invoices.validationLineUnitText",
+  "line-tax-invalid": "invoices.validationLineTaxInvalid",
   "customer-name-required": "invoices.validationCustomerNameRequired",
   "description-required": "invoices.validationDescriptionRequired",
   "currency-unsupported": "invoices.validationCurrencyUnsupported",
