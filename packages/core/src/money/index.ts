@@ -41,7 +41,21 @@ export type SerializedMoney<C extends Currency = Currency> = Readonly<{
   minorUnits: string;
 }>;
 
-export type RoundingMode = "half-away-from-zero" | "half-even" | "floor" | "ceil" | "trunc";
+export const roundingModes = [
+  "half-away-from-zero",
+  "half-even",
+  "floor",
+  "ceil",
+  "trunc",
+] as const;
+
+export type RoundingMode = (typeof roundingModes)[number];
+
+const validRoundingModes = new Set<string>(roundingModes);
+
+export function isRoundingMode(value: unknown): value is RoundingMode {
+  return typeof value === "string" && validRoundingModes.has(value);
+}
 
 function assertCurrency(value: unknown): asserts value is Currency {
   if (!isCurrency(value)) {
@@ -194,16 +208,16 @@ export function compareMoney<C extends Currency>(first: Money<C>, second: Money<
   return 0;
 }
 
-const validRoundingModes = new Set<RoundingMode>([
-  "half-away-from-zero",
-  "half-even",
-  "floor",
-  "ceil",
-  "trunc",
-]);
-
-function divideWithRounding(numerator: bigint, denominator: bigint, mode: RoundingMode): bigint {
-  if (!validRoundingModes.has(mode)) {
+/**
+ * Exact integer division of `numerator / denominator` (`denominator > 0n`) using an explicit
+ * rounding mode, without ever passing through floating-point numbers.
+ */
+export function divideWithRounding(
+  numerator: bigint,
+  denominator: bigint,
+  mode: RoundingMode,
+): bigint {
+  if (!isRoundingMode(mode)) {
     throw new TypeError(`Unsupported rounding mode: ${String(mode)}`);
   }
   if (denominator <= 0n) throw new RangeError("Denominator must be positive");

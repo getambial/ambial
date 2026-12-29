@@ -14,9 +14,12 @@
   "keywords": [
     "accounting",
     "bookkeeping",
+    "ledger",
     "money",
     "bigint",
     "multi-currency",
+    "tax",
+    "vat",
     "fx",
     "balance-sheet",
     "invoices",
@@ -29,6 +32,8 @@
   "exports": {
     "./money": "./src/money/index.ts",
     "./ledger": "./src/ledger/index.ts",
+    "./tax": "./src/tax/index.ts",
+    "./fx": "./src/fx/index.ts",
     "./invoices": "./src/invoices/index.ts",
     "./expenses": "./src/expenses/index.ts",
     "./reporting": "./src/reporting/index.ts",
@@ -58,6 +63,14 @@
       "./ledger": {
         "types": "./dist/ledger/index.d.ts",
         "import": "./dist/ledger/index.js"
+      },
+      "./tax": {
+        "types": "./dist/tax/index.d.ts",
+        "import": "./dist/tax/index.js"
+      },
+      "./fx": {
+        "types": "./dist/fx/index.d.ts",
+        "import": "./dist/fx/index.js"
       },
       "./invoices": {
         "types": "./dist/invoices/index.d.ts",

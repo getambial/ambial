@@ -1,6 +1,14 @@
 import { cardExpenseAmount } from "@ambial/core/expenses";
 import { pairExchangeLegs } from "@ambial/core/exchanges";
 import {
+  convertMoney,
+  createFxRateTable,
+  realizedFxFromTable,
+  realizedFxGainLoss,
+  tryConvertMoney,
+  unrealizedFxRevaluation,
+} from "@ambial/core/fx";
+import {
   accountLedger,
   balanceSheet as ledgerBalanceSheet,
   createChartOfAccounts,
@@ -26,6 +34,14 @@ import {
   valueCashBalances,
   valueProfitAndLoss,
 } from "@ambial/core/reporting";
+import {
+  calculateDocumentTax,
+  calculateLineTax,
+  createTaxRate,
+  createTaxSchedule,
+  parseTaxPercentage,
+  summarizeTaxPeriod,
+} from "@ambial/core/tax";
 
 const income: Money = lineAmount(
   {
@@ -159,3 +175,86 @@ const cash = valueCashBalances(
   ],
 );
 if (cash.total?.minorUnits !== "5400") throw new Error("Expected GBP 54.00 across wallets.");
+
+const schedule = createTaxSchedule([
+  { id: "std", code: "STD20", name: "Standard 20%", percentage: "20", treatment: "standard" },
+  {
+    id: "rc",
+    code: "RC20",
+    name: "Reverse Charge 20%",
+    percentage: "20",
+    treatment: "reverse-charge",
+  },
+]);
+const stdRate = schedule.get("std");
+const rcRate = schedule.get("rc");
+if (!stdRate || !rcRate) throw new Error("Expected tax rates.");
+const saleLine = calculateLineTax({ amount: parseMoney("100.00", "GBP"), rate: stdRate });
+const docTax = calculateDocumentTax({
+  currency: "GBP",
+  lines: [
+    { id: "l1", amount: parseMoney("100.00", "GBP"), rate: stdRate },
+    { id: "l2", amount: parseMoney("50.00", "GBP"), rate: rcRate },
+  ],
+});
+if (docTax.totalGross.minorUnits !== 17000n || docTax.totalReverseChargeTax.minorUnits !== 1000n) {
+  throw new Error("Expected exact document tax totals.");
+}
+const periodSummary = summarizeTaxPeriod(
+  [{ id: "s1", date: "2026-04-10", direction: "sale", ...saleLine }],
+  { from: "2026-04-01", to: "2026-06-30" },
+);
+if (periodSummary.byCurrency[0]?.netTaxPayable.minorUnits !== 2000n) {
+  throw new Error("Expected GBP 20.00 net tax payable.");
+}
+
+const fxTable = createFxRateTable([
+  { date: "2026-01-10", from: "EUR", to: "GBP", rate: "0.85" },
+  { date: "2026-03-31", from: "EUR", to: "GBP", rate: "0.90" },
+  { date: "2026-03-31", from: "EUR", to: "USD", rate: "1.125" },
+]);
+const converted = convertMoney(fxTable, parseMoney("100.00", "USD"), "GBP", "2026-03-31", {
+  pivotCurrencies: ["EUR"],
+});
+if (converted.converted.minorUnits !== 8000n) {
+  throw new Error("Expected triangulated GBP 80.00.");
+}
+const realized = realizedFxFromTable(fxTable, {
+  position: "receivable",
+  amount: parseMoney("1000.00", "EUR"),
+  functionalCurrency: "GBP",
+  bookingDate: "2026-01-10",
+  settlementDate: "2026-03-31",
+});
+if (realized.gainLoss.minorUnits !== 5000n) throw new Error("Expected GBP 50.00 realized FX gain.");
+const reval = unrealizedFxRevaluation(
+  fxTable,
+  [
+    {
+      id: "eur-wallet",
+      side: "asset",
+      foreignBalance: parseMoney("1000.00", "EUR"),
+      carryingValue: parseMoney("850.00", "GBP"),
+    },
+  ],
+  { asOf: "2026-03-31", functionalCurrency: "GBP" },
+);
+if (reval.totalGainLoss.minorUnits !== 5000n)
+  throw new Error("Expected GBP 50.00 unrealized FX gain.");
+if (tryConvertMoney(fxTable, parseMoney("10", "JPY"), "GBP", "2026-03-31") !== null)
+  throw new Error("Expected null for missing JPY rate.");
+if (
+  realizedFxGainLoss({
+    position: "payable",
+    bookedValue: parseMoney("850.00", "GBP"),
+    settledValue: parseMoney("830.00", "GBP"),
+  }).gainLoss.minorUnits !== 2000n
+)
+  throw new Error("Expected GBP 20.00 payable FX gain.");
+if (
+  parseTaxPercentage(
+    createTaxRate({ id: "t", code: "T", name: "T", percentage: "7.5", treatment: "reduced" })
+      .percentage,
+  ).numerator !== 75n
+)
+  throw new Error("Expected exact fractional tax percentage.");
