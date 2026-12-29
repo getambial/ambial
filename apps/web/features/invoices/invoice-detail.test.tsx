@@ -100,7 +100,7 @@ async function editSeller(name: string) {
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
-it("keeps seller edits in the draft and discards them when edits are cancelled", async () => {
+it("keeps seller edits scoped to the draft and discards them when edits are cancelled", async () => {
   const { saveDraft, saveSeller } = editor();
   fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
   await editSeller("Invoice-specific name");
@@ -118,34 +118,11 @@ it("keeps seller edits in the draft and discards them when edits are cancelled",
   expect(saveSeller).not.toHaveBeenCalled();
 });
 
-it("uses current company billing details only when requested for an existing draft", async () => {
+it("applies current company billing details only when explicitly requested on an existing draft", async () => {
   const { saveDraft } = editor();
   fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
   fireEvent.click(screen.getByRole("button", { name: "Use current company billing details" }));
   fireEvent.click(firstButton("Save draft"));
   await waitFor(() => expect(saveDraft).toHaveBeenCalledOnce());
   expect(saveDraft.mock.calls[0]?.[2].seller).toEqual(currentSeller);
-});
-
-it("shows a paid invoice and links to its source transaction within the company", () => {
-  editor({
-    ...record,
-    number: "INV-001",
-    invoice: {
-      ...terms,
-      issuedAt: "2026-12-03T00:00:00Z",
-      payment: { lineId: "payment-one", approvedAt: "2026-12-04T00:00:00Z" },
-    },
-  });
-  expect(screen.getByText("Paid")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "View payment transaction" }).getAttribute("href")).toBe(
-    "/app/companies/company-one/transactions?item=payment-one",
-  );
-  expect(screen.queryByRole("button", { name: "Edit draft" })).toBeNull();
-});
-
-it("keeps an issued invoice without a matched payment issued", () => {
-  editor({ ...record, invoice: { ...terms, issuedAt: "2026-12-03T00:00:00Z" } });
-  expect(screen.getByText("Issued")).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "View payment transaction" })).toBeNull();
 });

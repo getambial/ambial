@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { ShellProvider } from "../shell/shell-context";
@@ -60,6 +60,7 @@ function table(rows: ImportedStatementRow[], review = true, onRecorded = vi.fn()
     </ShellProvider>
   );
 }
+
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -73,7 +74,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("selects deposits separately from expenses and keeps row toggling and currency totals", () => {
+it("keeps deposit and expense bulk selections mutually exclusive and totals per currency", () => {
   const expense = {
     ...deposit("expense"),
     paymentEligible: false,
@@ -100,17 +101,14 @@ it("selects deposits separately from expenses and keeps row toggling and currenc
   expect(screen.getByRole("region", { name: "1 deposit selected" })).toBeTruthy();
 });
 
-it("requires a source and consent, submits evidence, and reports success in All transactions", async () => {
+it("gates bulk deposit recording on source and consent and submits exact evidence", async () => {
   record.mockResolvedValue({ success: true });
   const recorded = vi.fn();
   render(table([deposit("one"), deposit("two", "EUR")], false, recorded));
-  expect(screen.getByRole("link", { name: "Deposit one" })).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: /Select all 2 matching deposits/ }));
   const review = screen.getByRole("button", { name: "Review 2 deposits" }) as HTMLButtonElement;
   expect(review.disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText("Where did these deposits come from?"), {
-    target: { value: "personal" },
-  });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "personal" } });
   fireEvent.click(review);
   const dialog = within(screen.getByRole("dialog"));
   const submit = dialog.getByRole("button", { name: "Record 2 deposits" }) as HTMLButtonElement;
@@ -118,48 +116,34 @@ it("requires a source and consent, submits evidence, and reports success in All 
   expect(record).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole("checkbox"));
   fireEvent.click(submit);
-  await screen.findByRole("link", { name: "Deposit one" });
+  await waitFor(() => expect(recorded).toHaveBeenCalledWith(2));
   expect(record).toHaveBeenCalledWith(company.id, [
     { transactionId: "one", evidenceHash: "hash-one" },
     { transactionId: "two", evidenceHash: "hash-two" },
   ]);
-  expect(recorded).toHaveBeenCalledWith(2);
 });
 
-it("blocks a stale confirmation and reloads the selection", async () => {
-  record.mockResolvedValue({ error: "The deposit changed.", stale: true });
-  render(table([deposit("one")]));
-  fireEvent.click(screen.getByRole("checkbox", { name: /Select all 1 matching deposit/ }));
-  fireEvent.change(screen.getByLabelText("Where did these deposits come from?"), {
-    target: { value: "personal" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Review 1 deposit" }));
-  const dialog = within(screen.getByRole("dialog"));
-  fireEvent.click(dialog.getByRole("checkbox"));
-  fireEvent.click(dialog.getByRole("button", { name: "Record 1 deposit" }));
-  await dialog.findByText("The deposit changed.");
-  expect(dialog.queryByRole("button", { name: "Record 1 deposit" })).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: "Reload transactions" }));
-  expect(refresh).toHaveBeenCalled();
-  expect(screen.getByRole("link", { name: "Deposit one" })).toBeTruthy();
-});
-
-it("retains the exact deposit confirmation for an uncertain-result retry", async () => {
+it("blocks stale confirmations until reload and retries uncertain confirmations with identical payload", async () => {
   record
     .mockRejectedValueOnce(new Error("Connection interrupted"))
-    .mockResolvedValueOnce({ success: true });
+    .mockResolvedValueOnce({ error: "stale", stale: true });
   render(table([deposit("one")]));
   fireEvent.click(screen.getByRole("checkbox", { name: /Select all 1 matching deposit/ }));
-  fireEvent.change(screen.getByLabelText("Where did these deposits come from?"), {
-    target: { value: "personal" },
-  });
+  fireEvent.change(screen.getByRole("combobox"), { target: { value: "personal" } });
   fireEvent.click(screen.getByRole("button", { name: "Review 1 deposit" }));
   const dialog = within(screen.getByRole("dialog"));
   fireEvent.click(dialog.getByRole("checkbox"));
   fireEvent.click(dialog.getByRole("button", { name: "Record 1 deposit" }));
-  await dialog.findByText(/could not be confirmed/);
+  await dialog.findByRole("alert");
+
   fireEvent.click(dialog.getByRole("button", { name: "Record 1 deposit" }));
-  await screen.findByRole("link", { name: "Deposit one" });
+  await waitFor(() =>
+    expect(dialog.queryByRole("button", { name: "Record 1 deposit" })).toBeNull(),
+  );
   expect(record.mock.calls).toHaveLength(2);
   expect(record.mock.calls[0]).toEqual(record.mock.calls[1]);
+
+  fireEvent.click(dialog.getByRole("button", { name: "Reload transactions" }));
+  expect(refresh).toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

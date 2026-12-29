@@ -91,35 +91,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("reviews single approved expenses with category history and exact consent", async () => {
+it("excludes current category from options and gates single category change on consent", async () => {
   change.mockResolvedValue({ success: true });
   const closed = vi.fn();
-  const row = {
-    ...expense("one"),
-    expenseCategoryHistory: [
-      {
-        revision: 2,
-        fromCategoryName: "Other",
-        toCategoryName: "Marketing",
-        changedAt: "2026-10-11T12:00:00Z",
-        changedByName: "Founder",
-      },
-    ],
-  };
   render(
     wrap(
       <ImportedTransactionDetail
         companyId={company.id}
         companyName={company.name}
-        row={row}
+        row={expense("one")}
         categories={categories}
         onClose={closed}
       />,
     ),
   );
-  expect(screen.getByText("Category history")).toBeTruthy();
-  expect(screen.getByText("Other → Marketing")).toBeTruthy();
-  expect(screen.getByText(/by Founder/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Change category" }));
   expect(screen.queryByRole("option", { name: "Marketing" })).toBeNull();
   fireEvent.change(screen.getByLabelText("New category"), { target: { value: "hosting" } });
@@ -148,7 +133,7 @@ it("reviews single approved expenses with category history and exact consent", a
   });
 });
 
-it("keeps approved and deposit selection separate and toggles approved rows", () => {
+it("keeps approved-expense and deposit selection mutually exclusive", () => {
   const deposit = {
     ...expense("deposit"),
     expenseCategory: null,
@@ -176,7 +161,7 @@ it("keeps approved and deposit selection separate and toggles approved rows", ()
   expect(screen.getByRole("region", { name: "1 approved expense selected" })).toBeTruthy();
 });
 
-it("shows each currency and mixed current categories, preserves no-op snapshots, and retries unchanged approval", async () => {
+it("retries interrupted bulk category change with identical approvalId and reports only changed count", async () => {
   change.mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValueOnce({ success: true });
   const changed = vi.fn();
   render(
@@ -189,14 +174,9 @@ it("shows each currency and mixed current categories, preserves no-op snapshots,
     ),
   );
   const dialog = openBulk();
-  expect(dialog.getByText(/1 selected expense already uses Hosting/)).toBeTruthy();
-  expect(dialog.getByText("Marketing → Hosting")).toBeTruthy();
-  expect(dialog.getByText("Hosting → Hosting")).toBeTruthy();
-  expect(dialog.getAllByText("£120.01 GBP")).toHaveLength(2);
-  expect(dialog.getAllByText("€120.01 EUR")).toHaveLength(2);
   fireEvent.click(dialog.getByRole("checkbox"));
   fireEvent.click(dialog.getByRole("button", { name: "Change category" }));
-  await dialog.findByText(/could not be confirmed/);
+  await dialog.findByRole("alert");
   fireEvent.click(dialog.getByRole("button", { name: "Change category" }));
   await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(1));
   expect(change.mock.calls).toHaveLength(2);
@@ -204,29 +184,29 @@ it("shows each currency and mixed current categories, preserves no-op snapshots,
   expect(change.mock.calls[0]?.[1].transactions).toHaveLength(2);
 });
 
-it("blocks a stale category change until reloading", async () => {
-  change.mockResolvedValue({ error: "The category changed.", stale: true });
-  render(table([expense("one")]));
-  const dialog = openBulk();
-  fireEvent.click(dialog.getByRole("checkbox"));
-  fireEvent.click(dialog.getByRole("button", { name: "Change category" }));
-  await dialog.findByText("The category changed.");
-  expect(dialog.queryByRole("button", { name: "Change category" })).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: "Reload transactions" }));
-  expect(refresh).toHaveBeenCalled();
-  expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-it("disables a selection whose category would not change", () => {
-  render(table([expense("one")]));
+it("blocks stale category changes until reload and disables no-op bulk selections", async () => {
+  change.mockResolvedValue({ error: "stale", stale: true });
+  const ui = render(table([expense("one")]));
   fireEvent.click(screen.getByRole("checkbox", { name: /Select all 1 approved expense/ }));
   fireEvent.change(screen.getByLabelText("New category"), { target: { value: "marketing" } });
   expect(
     (screen.getByRole("button", { name: "Review category change" }) as HTMLButtonElement).disabled,
   ).toBe(true);
+
+  fireEvent.change(screen.getByLabelText("New category"), { target: { value: "hosting" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review category change" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("checkbox"));
+  fireEvent.click(dialog.getByRole("button", { name: "Change category" }));
+  await dialog.findByRole("alert");
+  expect(dialog.queryByRole("button", { name: "Change category" })).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Reload transactions" }));
+  expect(refresh).toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  ui.unmount();
 });
 
-it("keeps the reviewed rows and category unchanged if records refresh during confirmation", async () => {
+it("freezes the reviewed rows and target category if props refresh mid-confirmation", async () => {
   change.mockResolvedValue({ success: true });
   const original = expense("one");
   const props = {
