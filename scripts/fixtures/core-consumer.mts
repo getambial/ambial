@@ -1,3 +1,4 @@
+import { createCountryPackRegistry } from "@ambial/core/country";
 import { cardExpenseAmount } from "@ambial/core/expenses";
 import { pairExchangeLegs } from "@ambial/core/exchanges";
 import {
@@ -258,3 +259,25 @@ if (
   ).numerator !== 75n
 )
   throw new Error("Expected exact fractional tax percentage.");
+
+const registry = createCountryPackRegistry([
+  {
+    countryCode: "XX",
+    name: "Example",
+    defaultCurrency: "GBP",
+    defaultLocale: "en-GB",
+    defaultFiscalYearEnd: { month: 12, day: 31 },
+    entityTypes: [{ id: "std", label: "Standard", defaultChartOfAccounts: () => chart }],
+    taxSchedule: schedule,
+    fields: [
+      {
+        id: "postcode",
+        scope: "party-address",
+        label: "Postcode",
+        normalize: (v) => v.trim().toUpperCase(),
+        validate: (v) => ({ valid: true, normalized: v.trim().toUpperCase() }),
+      },
+    ],
+  },
+]);
+if (!registry.has("XX")) throw new Error("Expected XX country pack in registry.");

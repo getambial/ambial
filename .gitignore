@@ -9,7 +9,7 @@ coverage/
 playwright-report/
 test-results/
 .DS_Store
-packages/core/dist/
+packages/*/dist/
 *.tgz
 docs/
 AGENTS.md

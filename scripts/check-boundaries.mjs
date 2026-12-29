@@ -4,7 +4,11 @@ import ts from "typescript";
 
 const root = process.cwd();
 const web = path.join(root, "apps/web");
-const core = path.join(root, "packages/core/src");
+const packagesDir = path.join(root, "packages");
+const core = path.join(packagesDir, "core/src");
+const countryPackDirs = readdirSync(packagesDir, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && entry.name !== "core")
+  .map((entry) => path.join(packagesDir, entry.name, "src"));
 const inside = (file, directory) => file === directory || file.startsWith(directory + path.sep);
 const failures = [];
 
@@ -36,6 +40,20 @@ function checkImport(file, specifier) {
       !inside(local, path.join(core, "money"))
     )
       return "FX imports may only use fx or money";
+    if (
+      inside(file, path.join(core, "country")) &&
+      !inside(local, path.join(core, "country")) &&
+      !inside(local, path.join(core, "money")) &&
+      !inside(local, path.join(core, "ledger")) &&
+      !inside(local, path.join(core, "tax"))
+    )
+      return "Country contract imports may only use country, money, ledger, or tax";
+  }
+  const packDir = countryPackDirs.find((dir) => inside(file, dir));
+  if (packDir) {
+    const isCoreSubpath = specifier.startsWith("@ambial/core/");
+    if (!isCoreSubpath && (!local || !inside(local, packDir)))
+      return "Country pack imports must stay inside the country pack or @ambial/core/*";
   }
   if (local && inside(file, web) && !inside(local, web)) return "Use workspace exports";
   if (
@@ -91,6 +109,7 @@ function visitFolder(directory) {
   }
 }
 visitFolder(core);
+for (const packDir of countryPackDirs) visitFolder(packDir);
 visitFolder(web);
 if (failures.length) {
   console.error(failures.join("\n"));

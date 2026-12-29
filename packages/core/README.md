@@ -8,7 +8,7 @@ npm install @ambial/core
 
 > **Note**: `@ambial/core` is currently in `0.x` while Ambial adds VAT and additional country rules; minor versions may include API changes.
 
-`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/ledger`, `@ambial/core/tax`, `@ambial/core/fx`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
+`@ambial/core` has no runtime dependencies and never touches UI, databases, networks or provider APIs. Import domain modules through explicit package subpaths (`@ambial/core/money`, `@ambial/core/ledger`, `@ambial/core/tax`, `@ambial/core/fx`, `@ambial/core/country`, `@ambial/core/invoices`, `@ambial/core/expenses`, `@ambial/core/reporting`, `@ambial/core/exchanges`, `@ambial/core/loans`).
 
 ## `@ambial/core/money`
 
@@ -128,6 +128,10 @@ moneyDecimal(
 );
 // "80.00"
 ```
+
+## `@ambial/core/country`
+
+Data-only `CountryPack` and `FieldSpec` contracts plus `createCountryPackRegistry` for registering country packs (such as `@ambial/uk`) per ISO 3166-1 alpha-2 country code without UI or schema library dependencies.
 
 ## `@ambial/core/invoices`
 
