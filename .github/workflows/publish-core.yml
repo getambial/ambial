@@ -22,14 +22,17 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-          registry-url: https://registry.npmjs.org
+
+      # npm >= 11.5.1 is required for tokenless npm Trusted Publishing (OIDC)
+      - name: Ensure latest npm for OIDC Trusted Publishing
+        run: npm install -g npm@latest
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @ambial/core typecheck
       - run: pnpm --filter @ambial/core test
       - run: pnpm check:core
 
-      - name: Publish @ambial/core
-        run: pnpm --filter @ambial/core publish --no-git-checks --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Pack and publish @ambial/core via OIDC
+        run: |
+          pnpm --filter @ambial/core pack --pack-destination /tmp/ambial-core-pack
+          npm publish --access public --provenance /tmp/ambial-core-pack/ambial-core-*.tgz
