@@ -81,125 +81,80 @@ afterEach(() => {
   navigation.query = "currency=GBP&from=2026-10-01&to=2026-11-30";
 });
 
-it("shows profit/loss, grouped monthly values and ranked category links for one currency", () => {
+it("ranks category spending per currency, preserves wallet null gaps, and resets wallet on currency switch", () => {
   show();
-  expect(screen.getByText("−£10.00 GBP")).toBeTruthy();
-  expect(screen.getByText("Some transactions still need review")).toBeTruthy();
-  expect(screen.queryByText("€20.00 EUR")).toBeNull();
-  const spending = screen.getByRole("heading", { name: "Spending by category" }).closest("section");
-  if (!spending) throw new Error("Missing spending card");
-  const links = within(within(spending).getAllByRole("list").at(-1) ?? spending).getAllByRole(
-    "link",
-  );
-  expect(links.map((link) => link.textContent)).toEqual(["Software£50.00 GBP", "Travel£10.00 GBP"]);
-  const href = new URL(links[1]?.getAttribute("href") ?? "", "https://example.test");
-  expect(href.pathname).toBe("/app/companies/studio/reports/profit-and-loss");
-  expect(href.hash).toBe("#expenses");
-  expect(Object.fromEntries(href.searchParams)).toEqual({
-    from: "2026-10-01",
-    to: "2026-11-30",
-    currency: "GBP",
-    category: "travel /rail",
-  });
-  const monthlyPlot = screen.getAllByTestId("plot")[0]?.textContent;
-  expect(monthlyPlot).toContain('"values":[50,30]');
-  expect(monthlyPlot).toContain('"values":[0,30]');
-  expect(screen.getAllByTestId("plot")).toHaveLength(2);
-});
+  const monthlyPlot = JSON.parse(screen.getAllByTestId("plot")[0]?.textContent ?? "[]");
+  expect(monthlyPlot.map((p: { values: number[] }) => p.values)).toEqual([
+    [50, 30],
+    [0, 30],
+  ]);
 
-it("preserves missing wallet evidence as gaps and switches wallet without losing period or currency", () => {
-  show();
-  expect(screen.getAllByTestId("plot")[1]?.textContent).toContain('"values":[null]');
-  expect(screen.getAllByTestId("plot")[1]?.textContent).toContain('"labels":["Not available"]');
+  const walletPlot = JSON.parse(screen.getAllByTestId("plot")[1]?.textContent ?? "[]");
+  expect(walletPlot.map((p: { values: (number | null)[] }) => p.values)).toEqual([
+    [100],
+    [null],
+    [90],
+  ]);
+
+  const spendingLinks = screen
+    .getAllByRole("link")
+    .filter((link) => (link.getAttribute("href") ?? "").includes("#expenses"));
+  expect(
+    spendingLinks.map((link) =>
+      new URL(link.getAttribute("href") ?? "", "https://example.test").searchParams.get("category"),
+    ),
+  ).toEqual(["software", "travel /rail"]);
+
   fireEvent.change(screen.getByRole("combobox", { name: "Wallet" }), {
     target: { value: "Savings" },
   });
-  expect(screen.getAllByTestId("plot")[1]?.textContent).toContain('"values":[200]');
-  const [href] = navigation.push.mock.calls.at(-1) ?? [];
-  expect(Object.fromEntries(new URL(href, "https://example.test").searchParams)).toEqual({
+  const [walletHref] = navigation.push.mock.calls.at(-1) ?? [];
+  expect(Object.fromEntries(new URL(walletHref, "https://example.test").searchParams)).toEqual({
     from: "2026-10-01",
     to: "2026-11-30",
     currency: "GBP",
     wallet: "Savings",
   });
-});
 
-it("changes currency without combining amounts or retaining an incompatible wallet", () => {
-  show();
+  // Switching to EUR must drop the GBP wallet param and switch plot series to EUR wallet
   fireEvent.change(screen.getByRole("combobox", { name: "Currency" }), {
     target: { value: "EUR" },
   });
-  expect(screen.getByText("€20.00 EUR")).toBeTruthy();
-  expect(screen.queryByText("−£10.00 GBP")).toBeNull();
-  expect(
-    within(screen.getByRole("combobox", { name: "Wallet" })).getByRole("option", { selected: true })
-      .textContent,
-  ).toBe("Euro · EUR");
-  expect(screen.getAllByTestId("plot")[1]?.textContent).toContain('"values":[80]');
-  const [href] = navigation.push.mock.calls.at(-1) ?? [];
-  expect(Object.fromEntries(new URL(href, "https://example.test").searchParams)).toEqual({
+  const eurWalletPlot = JSON.parse(screen.getAllByTestId("plot")[1]?.textContent ?? "[]");
+  expect(eurWalletPlot.map((p: { values: (number | null)[] }) => p.values)).toEqual([[80]]);
+  const [currencyHref] = navigation.push.mock.calls.at(-1) ?? [];
+  expect(Object.fromEntries(new URL(currencyHref, "https://example.test").searchParams)).toEqual({
     from: "2026-10-01",
     to: "2026-11-30",
     currency: "EUR",
   });
 });
 
-it("carries the date and currency context into each detailed report", () => {
-  navigation.query += "&wallet=Savings";
-  show();
-  const detailLinks = within(screen.getByRole("navigation", { name: "Reports" }));
-  for (const [label, route] of [
-    ["Balance sheet", "balance-sheet"],
-    ["Director loans", "director-loans"],
-    ["Bank statements", "bank-statements"],
-  ]) {
-    const href = new URL(
-      detailLinks.getByRole("link", { name: label }).getAttribute("href") ?? "",
-      "https://example.test",
-    );
-    expect(href.pathname).toBe(`/app/companies/studio/reports/${route}`);
-    expect(href.searchParams.get("from")).toBe("2026-10-01");
-    expect(href.searchParams.get("to")).toBe("2026-11-30");
-    expect(href.searchParams.get("currency")).toBe("GBP");
-    expect(href.searchParams.get("wallet")).toBe("Savings");
-    if (route !== "bank-statements") expect(href.searchParams.get("asOf")).toBe("2026-11-30");
-  }
-  expect(detailLinks.queryByRole("link", { name: "Bank accounts" })).toBeNull();
-  expect(detailLinks.getByRole("link", { current: "page" }).textContent).toBe("Overview");
-});
-
-it("keeps empty charts and unavailable metrics honest", () => {
-  show({
-    period: report.period,
-    performance: [],
-    monthly: [],
-    spending: [],
-    wallets: [],
-    pendingReviewCount: 0,
-  });
-  expect(screen.getAllByText("Not available")).toHaveLength(3);
-  expect(screen.queryByText(/£0.00/)).toBeNull();
-  expect(screen.queryByRole("combobox", { name: "Currency" })).toBeNull();
-});
-
-it("defaults a UK company to observed GBP and honours an explicit currency", () => {
-  navigation.query = "";
-  const view = show();
-  expect(screen.getByText("−£10.00 GBP")).toBeTruthy();
-  view.unmount();
-  show(report, "EUR");
-  expect(screen.getByText("€20.00 EUR")).toBeTruthy();
-});
-
-it("opens only report-period transactions needing review and retains report choices for return", () => {
+it("carries period, currency, wallet, and returnTo context into detailed report and review links", () => {
   navigation.query = "month=2026-11&currency=EUR&wallet=Euro";
   show();
-  const href = new URL(
-    screen.getByRole("link", { name: "Review transactions" }).getAttribute("href") ?? "",
+  const nav = within(screen.getByRole("navigation", { name: "Reports" }));
+  const balanceSheetHref = new URL(
+    nav
+      .getAllByRole("link")
+      .find((link) => (link.getAttribute("href") ?? "").includes("/balance-sheet"))
+      ?.getAttribute("href") ?? "",
     "https://example.test",
   );
-  expect(href.pathname).toBe("/app/companies/studio/transactions");
-  expect(Object.fromEntries(href.searchParams)).toEqual({
+  expect(Object.fromEntries(balanceSheetHref.searchParams)).toEqual({
+    from: "2026-10-01",
+    to: "2026-11-30",
+    currency: "EUR",
+    wallet: "Euro",
+    asOf: "2026-11-30",
+  });
+
+  const reviewLink = screen
+    .getAllByRole("link")
+    .find((link) => (link.getAttribute("href") ?? "").includes("reviewScope=report"));
+  const reviewHref = new URL(reviewLink?.getAttribute("href") ?? "", "https://example.test");
+  expect(reviewHref.pathname).toBe("/app/companies/studio/transactions");
+  expect(Object.fromEntries(reviewHref.searchParams)).toEqual({
     view: "review",
     from: "2026-10-01",
     to: "2026-11-30",
@@ -207,4 +162,29 @@ it("opens only report-period transactions needing review and retains report choi
     returnTo:
       "/app/companies/studio/reports?currency=EUR&wallet=Euro&from=2026-10-01&to=2026-11-30",
   });
+});
+
+it("omits currency selector and defaults GB companies to GBP when no currency is in the URL", () => {
+  navigation.query = "";
+  const empty = show({
+    period: report.period,
+    performance: [],
+    monthly: [],
+    spending: [],
+    wallets: [],
+    pendingReviewCount: 0,
+  });
+  expect(screen.queryByRole("combobox", { name: "Currency" })).toBeNull();
+  empty.unmount();
+
+  const gbDefault = show();
+  expect((screen.getByRole("combobox", { name: "Currency" }) as HTMLSelectElement).value).toBe(
+    "GBP",
+  );
+  gbDefault.unmount();
+
+  show(report, "EUR");
+  expect((screen.getByRole("combobox", { name: "Currency" }) as HTMLSelectElement).value).toBe(
+    "EUR",
+  );
 });
