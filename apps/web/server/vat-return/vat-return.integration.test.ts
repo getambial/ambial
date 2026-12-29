@@ -115,6 +115,21 @@ describe.skipIf(!databaseUrl)("UK VAT settings, invoices, expenses, and HMRC VAT
       effectiveFrom: "2026-04-01",
     });
 
+    // Disabling VAT clears effectiveFrom; DB constraint rejects non-null effectiveFrom when unregistered
+    await settings.saveCompanySettings(user, confirmed.id, {
+      vatSettings: { registered: false, effectiveFrom: null },
+    });
+    expect((await companies.getCompany(user, confirmed.id))?.vatSettings).toEqual({
+      registered: false,
+      effectiveFrom: null,
+    });
+    await expect(
+      database.query(
+        "UPDATE company SET vat_registered = false, vat_effective_from = '2026-04-01' WHERE id = $1",
+        [confirmed.id],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
     // Forged percentage on uk-std-20 must be rejected on server
     await expect(
       invoices.createDraft(user, confirmed.id, {

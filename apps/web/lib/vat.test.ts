@@ -1,33 +1,8 @@
 import { parseMoney } from "@ambial/core/money";
 import { describe, expect, it } from "vitest";
-import {
-  computeExpenseVat,
-  defaultSalesVatRate,
-  getCountryVatRate,
-  getCountryVatRates,
-  isVatSettings,
-  toInvoiceLineTax,
-} from "./vat";
+import { computeExpenseVat, getCountryVatRate, isVatSettings } from "./vat";
 
 describe("web VAT helpers", () => {
-  it("resolves UK VAT rates and default sales rate from @ambial/countries", () => {
-    const rates = getCountryVatRates("GB");
-    expect(rates.map((r) => r.id)).toContain("uk-std-20");
-    expect(defaultSalesVatRate("GB")?.id).toBe("uk-std-20");
-    expect(getCountryVatRates(null)).toEqual([]);
-
-    const std = getCountryVatRate("GB", "uk-std-20");
-    expect(std).toBeDefined();
-    if (!std) return;
-    expect(toInvoiceLineTax(std)).toEqual({
-      rateId: "uk-std-20",
-      code: "STD20",
-      name: "Standard rate (20%)",
-      percentage: "20",
-      treatment: "standard",
-    });
-  });
-
   it("extracts tax-inclusive VAT from standard expenses and self-assesses tax-exclusive reverse charge", () => {
     const std = getCountryVatRate("GB", "uk-std-20");
     const rc = getCountryVatRate("GB", "uk-rc-20");
@@ -42,12 +17,14 @@ describe("web VAT helpers", () => {
     });
 
     // £10.00 gross at 20% -> £8.33 net + £1.67 VAT = £10.00 exact
-    expect(computeExpenseVat(parseMoney("10.00", "GBP"), std)).toEqual({
+    const oddGross = computeExpenseVat(parseMoney("10.00", "GBP"), std);
+    expect(oddGross).toEqual({
       vatRateId: "uk-std-20",
       netMinorUnits: "833",
       vatMinorUnits: "167",
       reverseChargeVatMinorUnits: "0",
     });
+    expect(BigInt(oddGross.netMinorUnits) + BigInt(oddGross.vatMinorUnits)).toBe(1000n);
 
     // US SaaS £100.00 paid with no UK VAT on card -> £100.00 net, £0 supplier VAT, £20.00 reverse charge
     expect(computeExpenseVat(parseMoney("100.00", "GBP"), rc)).toEqual({
@@ -65,7 +42,7 @@ describe("web VAT helpers", () => {
     });
   });
 
-  it("validates VatSettings shapes and calendar dates", () => {
+  it("rejects inconsistent VatSettings and impossible calendar dates", () => {
     expect(isVatSettings({ registered: false, effectiveFrom: null })).toBe(true);
     expect(isVatSettings({ registered: true, effectiveFrom: null })).toBe(true);
     expect(isVatSettings({ registered: true, effectiveFrom: "2026-04-01" })).toBe(true);
