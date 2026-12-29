@@ -9,16 +9,17 @@ import {
 import { moneyDecimal, parseMoney } from "@ambial/core/money";
 import { calculateLineTax } from "@ambial/core/tax";
 import { describe, expect, it } from "vitest";
+import { allCountryPacks, createDefaultCountryPackRegistry } from "../index.ts";
 import {
   UkVatValidationError,
   calculateUkVatReturn,
+  gbCountryPack,
   normalizeUkBankAccountNumber,
   normalizeUkCompanyNumber,
   normalizeUkPostcode,
   normalizeUkSortCode,
   normalizeUkUtr,
   normalizeUkVatNumber,
-  ukCountryPack,
   ukLtdAccounts,
   ukLtdChartOfAccounts,
   ukSoleTraderAccounts,
@@ -48,11 +49,13 @@ function must<T>(value: T | undefined, label: string): T {
   return value;
 }
 
-describe("ukCountryPack and default UK charts of accounts", () => {
+describe("gbCountryPack and default UK charts of accounts", () => {
   it("registers cleanly in CountryPackRegistry and exposes scoped UK field specs", () => {
-    const registry = createCountryPackRegistry([ukCountryPack]);
+    const registry = createCountryPackRegistry([gbCountryPack]);
     expect(registry.get("GB")?.defaultCurrency).toBe("GBP");
     expect(registry.get("GB")?.defaultFiscalYearEnd).toEqual({ month: 3, day: 31 });
+    expect(allCountryPacks.map((p) => p.countryCode)).toEqual(["GB"]);
+    expect(createDefaultCountryPackRegistry().get("GB")?.countryCode).toBe("GB");
     expect(registry.getFields("GB", "company").map((f) => f.id)).toEqual([
       "company-number",
       "vat-number",

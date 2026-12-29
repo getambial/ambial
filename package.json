@@ -34,7 +34,7 @@
     "typecheck": "pnpm -r run typecheck",
     "test": "vitest run",
     "check:core": "node scripts/check-core-package.mjs",
-    "check:uk": "node scripts/check-uk-package.mjs",
+    "check:countries": "node scripts/check-countries-package.mjs",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",
     "db:migrate": "pnpm --filter @ambial/web db:migrate"
   },

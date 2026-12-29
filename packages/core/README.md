@@ -131,7 +131,7 @@ moneyDecimal(
 
 ## `@ambial/core/country`
 
-Data-only `CountryPack` and `FieldSpec` contracts plus `createCountryPackRegistry` for registering country packs (such as `@ambial/uk`) per ISO 3166-1 alpha-2 country code without UI or schema library dependencies.
+Data-only `CountryPack` and `FieldSpec` contracts plus `createCountryPackRegistry` for registering country packs (such as `@ambial/countries/gb`) per ISO 3166-1 alpha-2 country code without UI or schema library dependencies.
 
 ## `@ambial/core/invoices`
 

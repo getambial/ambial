@@ -12,17 +12,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const core = fileURLToPath(new URL("../packages/core/", import.meta.url));
-const uk = fileURLToPath(new URL("../packages/uk/", import.meta.url));
+const countries = fileURLToPath(new URL("../packages/countries/", import.meta.url));
 const compiler = fileURLToPath(new URL("../node_modules/typescript/bin/tsc", import.meta.url));
-const consumer = mkdtempSync(join(tmpdir(), "ambial-uk-consumer-"));
+const consumer = mkdtempSync(join(tmpdir(), "ambial-countries-consumer-"));
 
 try {
   execFileSync("pnpm", ["pack", "--pack-destination", consumer], { cwd: core, stdio: "inherit" });
-  execFileSync("pnpm", ["pack", "--pack-destination", consumer], { cwd: uk, stdio: "inherit" });
+  execFileSync("pnpm", ["pack", "--pack-destination", consumer], {
+    cwd: countries,
+    stdio: "inherit",
+  });
   const archives = readdirSync(consumer).filter((file) => file.endsWith(".tgz"));
   const coreArchive = archives.find((file) => file.startsWith("ambial-core-"));
-  const ukArchive = archives.find((file) => file.startsWith("ambial-uk-"));
-  if (!coreArchive || !ukArchive) throw new Error("Packing core or uk produced no archive.");
+  const countriesArchive = archives.find((file) => file.startsWith("ambial-countries-"));
+  if (!coreArchive || !countriesArchive) {
+    throw new Error("Packing core or countries produced no archive.");
+  }
 
   const { packageManager } = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -47,12 +52,12 @@ try {
       "--ignore-scripts",
       "--lockfile=false",
       `./${coreArchive}`,
-      `./${ukArchive}`,
+      `./${countriesArchive}`,
     ],
     { cwd: consumer, stdio: "inherit" },
   );
   copyFileSync(
-    new URL("./fixtures/uk-consumer.mts", import.meta.url),
+    new URL("./fixtures/countries-consumer.mts", import.meta.url),
     join(consumer, "consumer.mts"),
   );
   execFileSync(
@@ -71,7 +76,9 @@ try {
     { cwd: consumer, stdio: "inherit" },
   );
   execFileSync(process.execPath, ["consumer.mjs"], { cwd: consumer, stdio: "inherit" });
-  console.log("The packed @ambial/uk library passed the standalone TypeScript and Node checks.");
+  console.log(
+    "The packed @ambial/countries library passed the standalone TypeScript and Node checks.",
+  );
 } finally {
   rmSync(consumer, { recursive: true, force: true });
 }

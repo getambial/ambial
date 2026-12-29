@@ -5,6 +5,7 @@ Ambial is open source under AGPL-3.0-only and maintained primarily by one person
 ## Architecture and boundaries
 
 - Keep domain logic in `packages/core` with zero framework, SQL or network dependencies. See [packages/core/README.md](packages/core/README.md).
+- Keep country-specific accounting packs in `packages/countries` (`@ambial/countries`, organised by ISO 3166-1 alpha-2 subpath) depending only on `@ambial/core`. See [packages/countries/README.md](packages/countries/README.md).
 - Keep web application code organised by feature in `apps/web/features/` and server persistence in `apps/web/server/`.
 - Shared UI primitives live in `apps/web/components/ui` and cannot depend on routes, features or server adapters.
 - User-facing copy lives in `apps/web/i18n/en-GB/` (client catalogs via `@/i18n`, server error catalogs via `@/i18n/server`).
@@ -19,8 +20,8 @@ Ambial is open source under AGPL-3.0-only and maintained primarily by one person
 
 - Include regression tests for financial rules and real PostgreSQL integration tests for persistence changes.
 - Use synthetic fixtures only. Never commit real bank statements, credentials or personal financial records.
-- Run `pnpm check` and `pnpm check:core` before opening a pull request. Set `AMBIAL_TEST_DATABASE_URL` to run the full PostgreSQL integration test suite locally.
+- Run `pnpm check`, `pnpm check:core` and `pnpm check:countries` before opening a pull request. Set `AMBIAL_TEST_DATABASE_URL` to run the full PostgreSQL integration test suite locally.
 
 ## Licence
 
-Contributions to `apps/web` and repository tooling are made available under [AGPL-3.0-only](LICENSE). Contributions to `packages/core` are made available under [MIT](packages/core/LICENSE).
+Contributions to `apps/web` and repository tooling are made available under [AGPL-3.0-only](LICENSE). Contributions to `packages/core` and `packages/countries` are made available under [MIT](packages/core/LICENSE).

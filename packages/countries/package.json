@@ -1,12 +1,12 @@
 {
-  "name": "@ambial/uk",
+  "name": "@ambial/countries",
   "version": "0.1.0",
-  "description": "United Kingdom country pack for @ambial/core: UK Ltd and Sole Trader charts of accounts, HMRC VAT Boxes 1-9, and UK field validators.",
-  "homepage": "https://github.com/getambial/ambial/tree/main/packages/uk",
+  "description": "Country accounting packs for @ambial/core, organised by ISO 3166-1 alpha-2 country code (starting with @ambial/countries/gb).",
+  "homepage": "https://github.com/getambial/ambial/tree/main/packages/countries",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/getambial/ambial.git",
-    "directory": "packages/uk"
+    "directory": "packages/countries"
   },
   "bugs": {
     "url": "https://github.com/getambial/ambial/issues"
@@ -14,6 +14,8 @@
   "keywords": [
     "accounting",
     "bookkeeping",
+    "countries",
+    "gb",
     "uk",
     "hmrc",
     "vat",
@@ -31,9 +33,10 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./charts": "./src/charts.ts",
-    "./vat": "./src/vat.ts",
-    "./fields": "./src/fields.ts"
+    "./gb": "./src/gb/index.ts",
+    "./gb/charts": "./src/gb/charts.ts",
+    "./gb/vat": "./src/gb/vat.ts",
+    "./gb/fields": "./src/gb/fields.ts"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -55,17 +58,21 @@
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
       },
-      "./charts": {
-        "types": "./dist/charts.d.ts",
-        "import": "./dist/charts.js"
+      "./gb": {
+        "types": "./dist/gb/index.d.ts",
+        "import": "./dist/gb/index.js"
       },
-      "./vat": {
-        "types": "./dist/vat.d.ts",
-        "import": "./dist/vat.js"
+      "./gb/charts": {
+        "types": "./dist/gb/charts.d.ts",
+        "import": "./dist/gb/charts.js"
       },
-      "./fields": {
-        "types": "./dist/fields.d.ts",
-        "import": "./dist/fields.js"
+      "./gb/vat": {
+        "types": "./dist/gb/vat.d.ts",
+        "import": "./dist/gb/vat.js"
+      },
+      "./gb/fields": {
+        "types": "./dist/gb/fields.d.ts",
+        "import": "./dist/gb/fields.js"
       }
     }
   }

@@ -10,6 +10,7 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages/core/package.json packages/core/package.json
+COPY packages/countries/package.json packages/countries/package.json
 RUN pnpm install --frozen-lockfile
 
 FROM base AS builder
@@ -17,6 +18,7 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
 COPY --from=deps /app/packages/core/node_modules ./packages/core/node_modules
+COPY --from=deps /app/packages/countries/node_modules ./packages/countries/node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV AMBIAL_STANDALONE=true

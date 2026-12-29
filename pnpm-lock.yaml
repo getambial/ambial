@@ -257,7 +257,7 @@ importers:
 
   packages/core: {}
 
-  packages/uk:
+  packages/countries:
     dependencies:
       '@ambial/core':
         specifier: workspace:^

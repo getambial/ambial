@@ -3,7 +3,7 @@
 node_modules
 **/node_modules
 apps/web/.next
-packages/core/dist
+packages/*/dist
 **/.env
 **/.env.*
 !**/.env.example
@@ -15,7 +15,9 @@ coverage
 **/*.tsbuildinfo
 docs
 AGENTS.md
+GEMINI.md
 CLAUDE.md
+.agents
 .claude
 .cursor
 .codex
