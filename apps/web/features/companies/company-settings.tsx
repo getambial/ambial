@@ -31,9 +31,11 @@ import {
 } from "@/lib/business-profile";
 import type { CategoryList, CompanySettingsInput } from "@/lib/categories";
 import type { OpeningBalancesData } from "@/lib/opening-balances";
+import type { PeriodLockSummary } from "@/lib/period-locks";
 import { BusinessProfileFields, type BusinessProfileDraft } from "./business-profile-fields";
 import { CompanyLogoField } from "./company-logo-field";
 import { ExpenseCategorySettings } from "./expense-category-settings";
+import { LockDateSettings } from "./lock-date-settings";
 import { OpeningBalancesSettings } from "./opening-balances-settings";
 
 export function CompanySettings({
@@ -43,6 +45,7 @@ export function CompanySettings({
   seller,
   categories,
   openingBalances,
+  periodLock,
   save,
 }: {
   companyName: string;
@@ -51,6 +54,7 @@ export function CompanySettings({
   seller: BillingParty | null;
   categories: CategoryList;
   openingBalances?: OpeningBalancesData;
+  periodLock?: PeriodLockSummary;
   save: (changes: CompanySettingsInput) => Promise<InvoiceActionResult<CompanySettingsInput>>;
 }) {
   const id = useId();
@@ -417,6 +421,7 @@ export function CompanySettings({
             )}
           />
         )}
+        {periodLock && <LockDateSettings initial={periodLock} />}
       </div>
       {saved && (
         <Feedback

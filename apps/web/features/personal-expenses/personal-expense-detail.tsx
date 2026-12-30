@@ -16,8 +16,10 @@ import {
   SummaryList,
 } from "@/components/ui";
 import { uploadReceipt } from "@/features/documents/receipt-client";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { PersonalExpense } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
 import { ReverseExpenseDialog } from "./reverse-expense-dialog";
@@ -35,6 +37,9 @@ export function PersonalExpenseDetail({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const shell = useOptionalShell();
+  const lockDate = shell?.company.lockDate ?? null;
+  const locked = isDateLocked(expense.date, lockDate);
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [reversing, setReversing] = useState(false);
@@ -86,13 +91,25 @@ export function PersonalExpenseDetail({
           </Badge>
         }
         footer={
-          expense.reversal ? undefined : (
+          expense.reversal || locked ? undefined : (
             <Button size="sm" onClick={() => setReversing(true)}>
               {t("personal.reverse")}
             </Button>
           )
         }
       >
+        {locked && lockDate ? (
+          <Feedback
+            tone="info"
+            title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+            className="mb-4"
+          >
+            <p className="mb-2">{t("company.lockDateBannerPersonalBody")}</p>
+            <ButtonLink href={`/app/companies/${companyId}/settings#lock-date`} size="sm">
+              {t("company.lockDateManageAction")}
+            </ButtonLink>
+          </Feedback>
+        ) : null}
         <DetailSection title={t("personal.recorded")}>
           <SummaryList
             items={[

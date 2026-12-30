@@ -11,12 +11,14 @@ export type Company = {
   name: string;
   businessProfile: BusinessProfile | null;
   vatSettings: VatSettings;
+  lockDate: string | null;
 };
 
 const companyFields = `c.id, c.name, CASE WHEN c.country_code IS NULL THEN NULL
   ELSE jsonb_build_object('countryCode', c.country_code, 'businessType', c.business_type)
   END AS "businessProfile",
-  jsonb_build_object('registered', c.vat_registered, 'effectiveFrom', c.vat_effective_from::text) AS "vatSettings"`;
+  jsonb_build_object('registered', c.vat_registered, 'effectiveFrom', c.vat_effective_from::text) AS "vatSettings",
+  c.books_locked_through::text AS "lockDate"`;
 
 export function companyStore(database: Pool) {
   return {
@@ -50,6 +52,7 @@ export function companyStore(database: Pool) {
         name: name.trim(),
         businessProfile: businessProfile ?? null,
         vatSettings: { registered: false, effectiveFrom: null },
+        lockDate: null,
       };
       if (!company.name || company.name.length > 120) {
         throw new Error(t("server.companyNameInvalid"));

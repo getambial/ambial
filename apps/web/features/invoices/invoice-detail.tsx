@@ -31,7 +31,9 @@ import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
 import { appCurrencies } from "@/lib/currencies";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { InvoiceRecord } from "@/lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";
 import { toInvoiceLineTax } from "@/lib/vat";
@@ -84,8 +86,19 @@ export function InvoiceDetail({
     record?.number ?? (record ? t("invoices.draftInvoice") : t("invoices.newInvoice"));
   const voidReasonId = useId();
   const creditNoteId = useId();
+  const shell = useOptionalShell();
+  const lockDate = shell?.company.lockDate ?? null;
+  const locked = isDateLocked(invoice.issueDate, lockDate);
   const today = new Date().toISOString().slice(0, 10);
-  const defaultCreditDate = today.localeCompare(invoice.issueDate) >= 0 ? today : invoice.issueDate;
+  const nextOpenDate = (() => {
+    if (!lockDate) return null;
+    const d = new Date(`${lockDate}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  })();
+  const minCreditDate =
+    [invoice.issueDate, ...(nextOpenDate ? [nextOpenDate] : [])].sort().at(-1) ?? invoice.issueDate;
+  const defaultCreditDate = [today, minCreditDate].sort().at(-1) ?? today;
   const [draftId] = useState(() => record?.id ?? crypto.randomUUID());
   const [terms, setTerms] = useState<InvoiceTerms>(invoice);
   const [openBuyerAddress, setOpenBuyerAddress] = useState(false);
@@ -209,7 +222,12 @@ export function InvoiceDetail({
               >
                 {t("invoices.editDraft")}
               </Button>
-              <Button variant="primary" leadingIcon={<Send />} onClick={reviewIssue}>
+              <Button
+                variant="primary"
+                leadingIcon={<Send />}
+                disabled={locked}
+                onClick={reviewIssue}
+              >
                 {t("invoices.reviewAndIssue")}
               </Button>
             </>
@@ -225,6 +243,24 @@ export function InvoiceDetail({
       </header>
 
       {message ? <Feedback title={message} tone="success" className="mb-6" /> : null}
+      {locked && lockDate && status === "draft" ? (
+        <Feedback
+          title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+          tone="info"
+          className="mb-6"
+        >
+          <p>{t("company.lockDateBannerDraftInvoiceBody", { date: formatDate(lockDate) })}</p>
+        </Feedback>
+      ) : null}
+      {locked && lockDate && status === "issued" && !creditNote ? (
+        <Feedback
+          title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+          tone="info"
+          className="mb-6"
+        >
+          <p>{t("company.lockDateBannerIssuedInvoiceBody", { date: formatDate(lockDate) })}</p>
+        </Feedback>
+      ) : null}
       {voided ? (
         <Feedback title={t("invoices.voidedBannerTitle")} tone="warning" className="mb-6">
           <p>{voided.reason}</p>
@@ -505,7 +541,7 @@ export function InvoiceDetail({
                           {t("invoices.issueCreditNote")}
                         </Button>
                       ) : null}
-                      {status === "issued" && actions.voidInvoice ? (
+                      {status === "issued" && actions.voidInvoice && !locked ? (
                         <Button
                           variant="ghost"
                           size="sm"
@@ -568,7 +604,7 @@ export function InvoiceDetail({
               id={`${creditNoteId}-date`}
               type="date"
               label={t("invoices.creditNoteDate")}
-              min={invoice.issueDate}
+              min={minCreditDate}
               required
               disabled={creditPending}
               value={creditDate}

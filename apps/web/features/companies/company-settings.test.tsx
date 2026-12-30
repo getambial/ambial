@@ -9,6 +9,10 @@ vi.mock("@/app/app/companies/[companyId]/settings/opening-balance-actions", () =
   saveOpeningBalanceAction: vi.fn(),
   deleteOpeningBalanceAction: vi.fn(),
 }));
+vi.mock("@/app/app/companies/[companyId]/settings/period-lock-actions", () => ({
+  loadPeriodLockReadinessAction: vi.fn(),
+  updatePeriodLockAction: vi.fn(),
+}));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn() }),
   usePathname: () => "/app/companies/studio/settings",

@@ -34,6 +34,7 @@ import { isValidDateRange } from "../lib/date-range";
 import type { ReportPeriod } from "../lib/reports";
 import type { Pool, PoolClient } from "pg";
 import { companyTransaction } from "./company-transaction";
+import { assertPeriodOpen } from "./period-locks/store";
 import type {
   InvoiceCreditNoteInfo,
   InvoiceEditorDefaults,
@@ -349,6 +350,12 @@ export function invoiceStore(database: Pool) {
         }
         const issued = validated(() => issueInvoice(row.terms, expected, new Date()));
         if (row.number) return record(row);
+        await assertPeriodOpen(
+          client,
+          companyId,
+          issued.issueDate,
+          (message) => new InvoiceStoreError("conflict", message),
+        );
         const sequence = await client.query<{ last_number: number }>(
           `INSERT INTO invoice_sequence (company_id, last_number) VALUES ($1, 1)
            ON CONFLICT (company_id) DO UPDATE SET last_number = invoice_sequence.last_number + 1 RETURNING last_number`,
@@ -407,6 +414,12 @@ export function invoiceStore(database: Pool) {
         if (paid.rowCount || row.terms.payment) {
           throw new InvoiceStoreError("conflict", t("server.invoiceVoidPaidConflict"));
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          row.terms.issueDate,
+          (message) => new InvoiceStoreError("conflict", message),
+        );
         const inserted = await client.query<{ voided_at: Date }>(
           `INSERT INTO invoice_void (invoice_id, company_id, reason, voided_by)
            VALUES ($1, $2, $3, $4)
@@ -465,6 +478,12 @@ export function invoiceStore(database: Pool) {
         if (alreadyCredited.rowCount) {
           throw new InvoiceStoreError("conflict", t("server.creditNoteAlreadyIssued"));
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          issueDate,
+          (message) => new InvoiceStoreError("conflict", message),
+        );
 
         const currency = invoiceCurrency(row.terms);
         const gross = parseMoney(row.terms.amount, currency);

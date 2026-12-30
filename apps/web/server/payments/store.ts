@@ -13,6 +13,7 @@ import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 
 import { StoreError } from "@/server/store-error";
+import { assertPeriodOpen } from "../period-locks/store";
 
 export class PaymentMatchError extends StoreError {}
 
@@ -181,6 +182,12 @@ export function paymentStore(database: Pool) {
           [companyId, input.invoiceId],
         );
         if (paid.rowCount) throw new PaymentMatchError("conflict", t("server.invoiceAlreadyPaid"));
+        await assertPeriodOpen(
+          client,
+          companyId,
+          row.evidence.completedDate,
+          (message) => new PaymentMatchError("conflict", message),
+        );
         if (!eligible(row) || !canMatch(invoice, row))
           throw new PaymentMatchError("validation", t("server.invoicePaymentIneligible"));
         await client.query(
@@ -207,8 +214,8 @@ export function paymentStore(database: Pool) {
         throw new PaymentMatchError("validation", t("server.reversalReasonRequired"));
       }
       return scoped(userId, companyId, async (client) => {
-        const txResult = await client.query<{ evidence_hash: string }>(
-          "SELECT evidence_hash FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+        const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
+          "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, input.transactionId],
         );
         const tx = txResult.rows[0];
@@ -216,6 +223,12 @@ export function paymentStore(database: Pool) {
         if (tx.evidence_hash !== input.evidenceHash) {
           throw new PaymentMatchError("conflict", t("server.transactionEvidenceChanged"));
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          tx.completed_date,
+          (message) => new PaymentMatchError("conflict", message),
+        );
 
         const activeResult = await client.query<{ id: string; invoice_id: string }>(
           `SELECT id, invoice_id

@@ -13,6 +13,7 @@ import { companyTransaction } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
 import { activeExpenseCategory, ExpenseStoreError, resolveExpenseVat } from "../expenses/approval";
+import { assertPeriodOpen } from "../period-locks/store";
 import { PersonalExpenseError } from "./error";
 import { reversePersonalExpense } from "./reversal";
 import { personalExpenseDetails } from "./validation";
@@ -99,6 +100,12 @@ export function personalExpenseStore(database: Pool) {
             throw new PersonalExpenseError("conflict", t("personalStore.approvalChanged"));
           return expense(saved);
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          details.date,
+          (message) => new PersonalExpenseError("conflict", message),
+        );
         await requireLoanBusinessProfile(client, companyId);
         const categoryName = await activeExpenseCategory(client, companyId, details);
         await lockLoanAccount(client, companyId, userId, details.amount.currency);

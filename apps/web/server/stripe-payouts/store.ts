@@ -26,6 +26,7 @@ import {
 } from "../imports/stripe/read-payouts";
 
 import { StoreError } from "@/server/store-error";
+import { assertPeriodOpen } from "../period-locks/store";
 
 export class StripePayoutError extends StoreError {}
 
@@ -335,6 +336,12 @@ export function stripePayoutStore(database: Pool) {
         if (tx.evidence_hash !== input.evidenceHash) {
           throw new StripePayoutError("conflict", t("server.transactionEvidenceChanged"));
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          tx.evidence.completedDate,
+          (message) => new StripePayoutError("conflict", message),
+        );
         if (!isPayoutDepositEligible(tx.provider, tx.evidence)) {
           throw new StripePayoutError("validation", t("server.stripeMatchIneligible"));
         }
@@ -394,8 +401,8 @@ export function stripePayoutStore(database: Pool) {
         if (!reason || reason.length > MAX_REVERSAL_REASON_LENGTH) {
           throw new StripePayoutError("validation", t("server.reversalReasonRequired"));
         }
-        const tx = await client.query<{ evidence_hash: string }>(
-          "SELECT evidence_hash FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+        const tx = await client.query<{ evidence_hash: string; completed_date: string }>(
+          "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, input.transactionId],
         );
         if (!tx.rows[0])
@@ -403,6 +410,12 @@ export function stripePayoutStore(database: Pool) {
         if (tx.rows[0].evidence_hash !== input.evidenceHash) {
           throw new StripePayoutError("conflict", t("server.transactionEvidenceChanged"));
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          tx.rows[0].completed_date,
+          (message) => new StripePayoutError("conflict", message),
+        );
         const existing = await client.query<{ id: string; batch_id: string; active: boolean }>(
           "SELECT id, batch_id, active FROM stripe_payout_match WHERE company_id = $1 AND id = $2 AND transaction_id = $3 FOR UPDATE",
           [companyId, input.matchId, input.transactionId],

@@ -16,6 +16,7 @@ import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/a
 import { DirectorLoanError } from "../director-loans/error";
 
 import { StoreError } from "@/server/store-error";
+import { assertPeriodOpen } from "../period-locks/store";
 
 export class OpeningBalanceError extends StoreError {}
 
@@ -194,11 +195,32 @@ export function openingBalanceStore(database: Pool) {
           throw new OpeningBalanceError("validation", t("server.openingAmountInvalid"));
         }
 
+        await assertPeriodOpen(
+          client,
+          companyId,
+          input.asOfDate,
+          (message) => new OpeningBalanceError("conflict", message),
+        );
+
         if (input.accountKind === "wallet") {
           const provider = input.provider.trim();
           const account = input.account.trim();
           if (!provider || !account) {
             throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
+          }
+          const existingWallet = await client.query<{ as_of_date: string }>(
+            `SELECT as_of_date::text FROM company_opening_balance
+             WHERE company_id = $1 AND account_kind = 'wallet' AND provider = $2 AND account = $3 AND currency = $4
+             FOR UPDATE`,
+            [companyId, provider, account, input.currency],
+          );
+          if (existingWallet.rows[0]) {
+            await assertPeriodOpen(
+              client,
+              companyId,
+              existingWallet.rows[0].as_of_date,
+              (message) => new OpeningBalanceError("conflict", message),
+            );
           }
           const upserted = await client.query<StoredOpeningRow>(
             `INSERT INTO company_opening_balance
@@ -227,6 +249,20 @@ export function openingBalanceStore(database: Pool) {
 
         await requireUkLtd(client, companyId);
         await lockLoanAccount(client, companyId, userId, input.currency);
+        const existingLoan = await client.query<{ as_of_date: string }>(
+          `SELECT as_of_date::text FROM company_opening_balance
+           WHERE company_id = $1 AND account_kind = 'director-loan' AND payer_user_id = $2 AND currency = $3
+           FOR UPDATE`,
+          [companyId, userId, input.currency],
+        );
+        if (existingLoan.rows[0]) {
+          await assertPeriodOpen(
+            client,
+            companyId,
+            existingLoan.rows[0].as_of_date,
+            (message) => new OpeningBalanceError("conflict", message),
+          );
+        }
         const upserted = await client.query<StoredOpeningRow>(
           `INSERT INTO company_opening_balance
              (id, company_id, account_kind, payer_user_id, currency, minor_units, as_of_date, recorded_by)
@@ -258,14 +294,21 @@ export function openingBalanceStore(database: Pool) {
           account_kind: "wallet" | "director-loan";
           payer_user_id: string | null;
           currency: Currency;
+          as_of_date: string;
         }>(
-          "SELECT account_kind, payer_user_id, currency FROM company_opening_balance WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          "SELECT account_kind, payer_user_id, currency, as_of_date::text FROM company_opening_balance WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, id],
         );
         const row = existing.rows[0];
         if (!row) {
           throw new OpeningBalanceError("not-found", t("server.openingNotFound"));
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          row.as_of_date,
+          (message) => new OpeningBalanceError("conflict", message),
+        );
         if (row.account_kind === "director-loan" && row.payer_user_id) {
           await lockLoanAccount(client, companyId, row.payer_user_id, row.currency);
         }

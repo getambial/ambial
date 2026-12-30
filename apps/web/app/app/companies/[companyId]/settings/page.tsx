@@ -7,6 +7,7 @@ import { getCompany } from "@/server/companies";
 import { loadCategories } from "@/server/categories";
 import { loadSeller } from "@/server/invoices";
 import { loadOpeningBalances } from "@/server/opening-balances";
+import { loadPeriodLock } from "@/server/period-locks";
 import { getUser } from "@/server/session";
 import { saveCompanySettingsAction } from "./actions";
 
@@ -22,10 +23,11 @@ export default async function CompanySettingsPage({
   const { companyId } = await params;
   const company = await getCompany(user.id, companyId);
   if (!company) notFound();
-  const [seller, categories, openingBalances] = await Promise.all([
+  const [seller, categories, openingBalances, periodLock] = await Promise.all([
     loadSeller(user.id, companyId),
     loadCategories(user.id, companyId),
     loadOpeningBalances(user.id, companyId),
+    loadPeriodLock(user.id, companyId),
   ]);
   return (
     <CompanySettings
@@ -36,6 +38,7 @@ export default async function CompanySettingsPage({
       categories={categories}
       seller={seller}
       openingBalances={openingBalances}
+      periodLock={periodLock}
       save={saveCompanySettingsAction.bind(null, companyId)}
     />
   );

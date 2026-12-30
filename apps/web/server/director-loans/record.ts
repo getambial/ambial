@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
+import { assertPeriodOpen } from "../period-locks/store";
 import { lockLoanAccount, requireLoanBusinessProfile } from "./account";
 import { DirectorLoanError } from "./error";
 
@@ -66,6 +67,12 @@ export async function recordDirectorLoans(
   const savedIds = new Set(existing.rows.map((loan) => loan.transaction_id));
   const pending = receipts.rows.filter((receipt) => !savedIds.has(receipt.id));
   if (!pending.length) return;
+  await assertPeriodOpen(
+    client,
+    companyId,
+    pending.map((receipt) => receipt.evidence.completedDate),
+    (message) => new DirectorLoanError("conflict", message),
+  );
   await requireLoanBusinessProfile(client, companyId);
   const currencies = [
     ...new Set(pending.map((receipt) => receipt.evidence.amount.currency)),

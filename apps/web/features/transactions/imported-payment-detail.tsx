@@ -26,6 +26,7 @@ import { useShell } from "@/features/shell/shell-context";
 import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { PaymentCandidate } from "@/lib/payments";
 import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
@@ -180,6 +181,8 @@ export function ImportedPaymentDetail({
       ? stripeState.items.find((item) => item.batchId === stripeBatchId)
       : undefined;
 
+  const lockDate = company.lockDate ?? null;
+  const locked = isDateLocked(row.completedDate, lockDate);
   const selected =
     state.status === "ready"
       ? state.items.find((candidate) => candidate.invoiceId === invoiceId)
@@ -217,7 +220,7 @@ export function ImportedPaymentDetail({
           </div>
         }
         footer={
-          activeTreatment || matchedStripe || matched || directorLoan ? (
+          locked ? undefined : activeTreatment || matchedStripe || matched || directorLoan ? (
             <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
               {t("transactions.reverseClassification")}
             </Button>
@@ -252,7 +255,18 @@ export function ImportedPaymentDetail({
           ) : undefined
         }
       >
-        {needsTreatment && (
+        {locked && lockDate ? (
+          <Feedback
+            tone="info"
+            title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+          >
+            <p className="mb-2">{t("company.lockDateBannerTransactionBody")}</p>
+            <ButtonLink href={`/app/companies/${companyId}/settings#lock-date`} size="sm">
+              {t("company.lockDateManageAction")}
+            </ButtonLink>
+          </Feedback>
+        ) : null}
+        {!locked && needsTreatment && (
           <div className="grid gap-2">
             <label htmlFor={`${id}-source`} className="text-body font-medium">
               {t("transactions.whereDidThisMoneyComeFrom")}

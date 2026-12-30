@@ -13,6 +13,7 @@ import type {
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
+import { assertPeriodOpen } from "../period-locks/store";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
 import { statementExpenseAmount } from "../imports/expense-amount";
@@ -106,6 +107,12 @@ export function expenseStore(database: Pool) {
             throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
           return approved(saved);
         }
+        await assertPeriodOpen(
+          client,
+          companyId,
+          row.evidence.completedDate,
+          (message) => new ExpenseStoreError("conflict", message),
+        );
         const conflict = await findActiveClassification(
           client,
           companyId,

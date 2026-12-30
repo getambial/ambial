@@ -10,6 +10,7 @@ export type ShellCompany = {
   name: string;
   businessProfile?: BusinessProfile | null;
   vatSettings?: VatSettings;
+  lockDate?: string | null;
 };
 
 type ShellValue = {
