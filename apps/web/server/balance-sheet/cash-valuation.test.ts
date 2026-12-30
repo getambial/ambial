@@ -131,15 +131,44 @@ describe("cash valuation at the balance sheet cutoff", () => {
     },
   );
 
+  it("values GBP, EUR and USD wallets into any configured reporting currency (EUR, USD, GBP)", async () => {
+    const eurRates: ReportingRate[] = [
+      {
+        date: "2026-11-27",
+        currency: "GBP",
+        baseCurrency: "EUR",
+        baseUnitsPerUnit: "1.20",
+        sourceUrl: "https://example.test/ecb",
+      },
+      {
+        date: "2026-11-27",
+        currency: "USD",
+        baseCurrency: "EUR",
+        baseUnitsPerUnit: "0.90",
+        sourceUrl: "https://example.test/ecb",
+      },
+    ];
+    const result = await cashValuation(
+      [row("EUR", "10000"), row("GBP", "10000"), row("USD", "10000")],
+      "2026-11-29",
+      async () => eurRates,
+      "EUR",
+    );
+    expect(result.currency).toBe("EUR");
+    expect(result.missingCount).toBe(0);
+    // 100.00 EUR + (100.00 * 1.20 = 120.00 EUR) + (100.00 * 0.90 = 90.00 EUR) = 310.00 EUR
+    expect(result.total).toEqual({ currency: "EUR", minorUnits: "31000" });
+  });
+
   it("withholds cash without evidence, for unsupported currencies or conflicting latest-day files", async () => {
     expect((await cashValuation([], "2026-11-30", async () => [])).total).toBeNull();
-    const usd = await cashValuation(
-      [row("GBP", "100"), row("USD", "100")],
+    const chf = await cashValuation(
+      [row("GBP", "100"), row("CHF", "100")],
       "2026-11-30",
       async () => [],
     );
-    expect(usd.total).toBeNull();
-    expect(usd.wallets[1]?.issue).toBe("unsupported-currency");
+    expect(chf.total).toBeNull();
+    expect(chf.wallets[1]?.issue).toBe("unsupported-currency");
     const first = row("GBP", "100");
     const second = row("GBP", "200");
     second.source_file_hash = "independent";

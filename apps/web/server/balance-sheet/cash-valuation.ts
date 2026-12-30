@@ -1,4 +1,5 @@
 import { MAX_RATE_AGE_DAYS, type ReportingRate, valueCashBalances } from "@ambial/core/reporting";
+import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
 import { walletId } from "./evidence";
 import type { BankRow } from "./queries";
@@ -7,6 +8,7 @@ export async function cashValuation(
   rows: readonly BankRow[],
   asOf: string,
   readRates: (from: string, to: string) => Promise<ReportingRate[]>,
+  reportingCurrency: AppCurrency = "GBP",
 ): Promise<CashValuation> {
   const grouped = new Map<string, BankRow[]>();
   for (const row of rows) {
@@ -30,7 +32,7 @@ export async function cashValuation(
       !/^-?\d+$/.test(amount.minorUnits)
     ) {
       issue = "missing-balance";
-    } else if (amount.currency !== "GBP" && amount.currency !== "EUR") {
+    } else if (!isAppCurrency(amount.currency)) {
       issue = "unsupported-currency";
     } else if (
       new Set(day.map((row) => row.source_file_hash)).size > 1 ||
@@ -61,7 +63,8 @@ export async function cashValuation(
     wallets.some(
       (wallet) =>
         !wallet.issue &&
-        wallet.amount?.currency === "EUR" &&
+        wallet.amount &&
+        wallet.amount.currency !== reportingCurrency &&
         BigInt(wallet.amount.minorUnits) !== 0n,
     )
   ) {
@@ -77,7 +80,7 @@ export async function cashValuation(
       wallet.amount && !wallet.issue ? [{ id: wallet.id, amount: wallet.amount }] : [],
     ),
     asOf,
-    "GBP",
+    reportingCurrency,
     rates,
   );
   const valued = new Map(result.entries.map((entry) => [entry.id, entry]));
@@ -90,7 +93,7 @@ export async function cashValuation(
   }
   const missingCount = wallets.filter((wallet) => wallet.issue !== null).length;
   return {
-    currency: "GBP",
+    currency: reportingCurrency,
     asOf,
     total: !wallets.length || missingCount ? null : result.total,
     missingCount,

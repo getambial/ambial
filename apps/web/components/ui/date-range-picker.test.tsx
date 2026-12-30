@@ -66,3 +66,30 @@ it("discards unapplied edits when reopened and restores trigger focus on Escape"
   expect(screen.getByLabelText<HTMLInputElement>("From").value).toBe(value.from);
   expect(screen.getByLabelText<HTMLInputElement>("To").value).toBe(value.to);
 });
+
+it("aligns presets, financial-year stepping and quarters to a custom financial year end", () => {
+  const onChange = vi.fn();
+  render(
+    <DateRangePicker
+      value={{ from: "2026-04-01", to: "2026-06-30" }}
+      today={today}
+      financialYearEnd={{ month: 3, day: 31 }}
+      onChange={onChange}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select date range: 1 Apr 2026 – 30 Jun 2026" }),
+  );
+  expect(screen.getByText("FY 2026/27")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "This financial year" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Last financial year" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Q1 Apr to Jun" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  expect(screen.getByRole("button", { name: "Q3 Oct to Dec" }).hasAttribute("disabled")).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Previous year" }));
+  expect(screen.getByText("FY 2025/26")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Q1 Apr to Jun" }));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ from: "2025-04-01", to: "2025-06-30" });
+});

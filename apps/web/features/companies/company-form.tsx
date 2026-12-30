@@ -1,12 +1,19 @@
 "use client";
 
-import { t } from "@/i18n";
-
 import { useActionState, useState } from "react";
-
 import { Button } from "@/components/ui/button";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
+import { t } from "@/i18n";
+import { isBusinessProfile } from "@/lib/business-profile";
+import type { AppCurrency } from "@/lib/currencies";
+import {
+  CALENDAR_YEAR_END,
+  defaultFinancialYearEnd,
+  defaultReportingCurrency,
+  type FinancialYearEnd,
+} from "@/lib/financial-year";
+import { AccountingPeriodFields } from "./accounting-period-fields";
 import { BusinessProfileFields, type BusinessProfileDraft } from "./business-profile-fields";
 
 type CompanyFormState = { error: string };
@@ -20,7 +27,20 @@ export function CompanyForm({
     countryCode: "",
     businessType: "",
   });
+  const [reportingCurrency, setReportingCurrency] = useState<AppCurrency>("GBP");
+  const [financialYearEnd, setFinancialYearEnd] = useState<FinancialYearEnd>(CALENDAR_YEAR_END);
+  const [currencyTouched, setCurrencyTouched] = useState(false);
+  const [fyeTouched, setFyeTouched] = useState(false);
   const [state, formAction, pending] = useActionState(action, { error: "" });
+
+  function handleProfileChange(next: BusinessProfileDraft) {
+    setProfile(next);
+    if (isBusinessProfile(next)) {
+      if (!currencyTouched) setReportingCurrency(defaultReportingCurrency(next));
+      if (!fyeTouched) setFinancialYearEnd(defaultFinancialYearEnd(next));
+    }
+  }
+
   return (
     <form action={formAction} className="grid gap-4">
       <TextField
@@ -33,7 +53,28 @@ export function CompanyForm({
         disabled={pending}
         hint={t("company.companyNameHint")}
       />
-      <BusinessProfileFields value={profile} onChange={setProfile} required disabled={pending} />
+      <BusinessProfileFields
+        value={profile}
+        onChange={handleProfileChange}
+        required
+        disabled={pending}
+      />
+      <div className="border-t border-border pt-4">
+        <AccountingPeriodFields
+          reportingCurrency={reportingCurrency}
+          financialYearEnd={financialYearEnd}
+          onReportingCurrencyChange={(currency) => {
+            setCurrencyTouched(true);
+            setReportingCurrency(currency);
+          }}
+          onFinancialYearEndChange={(fye) => {
+            setFyeTouched(true);
+            setFinancialYearEnd(fye);
+          }}
+          disabled={pending}
+          includeFormNames
+        />
+      </div>
       {state.error ? <Feedback tone="danger" title={state.error} /> : null}
       <Button type="submit" variant="primary" loading={pending} className="mt-2 w-full">
         {t("company.createCompany")}

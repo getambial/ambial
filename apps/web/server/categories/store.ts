@@ -6,8 +6,10 @@ import { companyTransaction } from "../company-transaction";
 import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
-import { getCountryTaxSchedule, isVatSettings } from "../../lib/vat";
+import { isAppCurrency } from "../../lib/currencies";
+import { isValidFinancialYearEnd } from "../../lib/financial-year";
 import { formatDate } from "../../lib/format";
+import { getCountryTaxSchedule, isVatSettings } from "../../lib/vat";
 
 import { StoreError } from "@/server/store-error";
 
@@ -182,6 +184,46 @@ export function categoryStore(database: Pool) {
             [companyId, normalizedVat.registered, normalizedVat.effectiveFrom],
           );
           saved.vatSettings = normalizedVat;
+        }
+        if (input.reportingCurrency !== undefined) {
+          if (!isAppCurrency(input.reportingCurrency)) {
+            throw new CategoryStoreError("validation", t("server.reportingCurrencyInvalid"));
+          }
+          const companyRow = await client.query<{
+            reporting_currency: string;
+            lock_date: string | null;
+          }>(
+            `SELECT reporting_currency, to_jsonb(c)->>'books_locked_through' AS lock_date
+             FROM company c WHERE c.id = $1 FOR UPDATE`,
+            [companyId],
+          );
+          const current = companyRow.rows[0];
+          const lockDate = current?.lock_date ?? null;
+          if (lockDate && current && current.reporting_currency !== input.reportingCurrency) {
+            throw new CategoryStoreError(
+              "conflict",
+              t("server.periodLockReportingCurrencyBlocked", { lockDate: formatDate(lockDate) }),
+            );
+          }
+          await client.query("UPDATE company SET reporting_currency = $2 WHERE id = $1", [
+            companyId,
+            input.reportingCurrency,
+          ]);
+          saved.reportingCurrency = input.reportingCurrency;
+        }
+        if (input.financialYearEnd !== undefined) {
+          if (!isValidFinancialYearEnd(input.financialYearEnd)) {
+            throw new CategoryStoreError("validation", t("server.financialYearEndInvalid"));
+          }
+          await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
+          await client.query(
+            "UPDATE company SET financial_year_end_month = $2, financial_year_end_day = $3 WHERE id = $1",
+            [companyId, input.financialYearEnd.month, input.financialYearEnd.day],
+          );
+          saved.financialYearEnd = {
+            month: input.financialYearEnd.month,
+            day: input.financialYearEnd.day,
+          };
         }
         if (input.categories !== undefined) {
           const items = validateCategories(input.categories);

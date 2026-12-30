@@ -196,7 +196,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     });
     expect(readRates).not.toHaveBeenCalled();
     const { valuation } = await store.loadProfitAndLoss(user, companyId, period);
-    expect(readRates).toHaveBeenCalledWith(database, "2026-10-25", "2026-11-02");
+    expect(readRates).toHaveBeenCalledWith(database, "2026-10-25", "2026-11-02", "GBP");
     expect(valuation).toMatchObject({
       income: money("9600"),
       expenses: money("850"),

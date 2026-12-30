@@ -1,13 +1,15 @@
 import {
-  valueProfitAndLoss,
   MAX_RATE_AGE_DAYS,
   type ProfitAndLossEntry,
   type ReportingRate,
+  valueProfitAndLoss,
 } from "@ambial/core/reporting";
+import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
 import type { ProfitAndLossReport } from "../../lib/reports";
 
-export async function sterlingValuation(
+export async function reportingValuation(
   report: Pick<ProfitAndLossReport, "issuedInvoices" | "approvedTransactions" | "otherIncome">,
+  reportingCurrency: AppCurrency,
   readRates: (from: string, to: string) => Promise<ReportingRate[]>,
 ) {
   const entries: ProfitAndLossEntry[] = [
@@ -31,7 +33,9 @@ export async function sterlingValuation(
     })),
   ];
   const dates = entries
-    .filter((row) => row.amount.currency === "EUR" || row.amount.currency === "USD")
+    .filter(
+      (row) => isAppCurrency(row.amount.currency) && row.amount.currency !== reportingCurrency,
+    )
     .map((row) => row.date)
     .sort();
   const first = dates[0],
@@ -45,5 +49,12 @@ export async function sterlingValuation(
       last,
     );
   }
-  return valueProfitAndLoss(entries, "GBP", rates);
+  return valueProfitAndLoss(entries, reportingCurrency, rates);
+}
+
+export function sterlingValuation(
+  report: Pick<ProfitAndLossReport, "issuedInvoices" | "approvedTransactions" | "otherIncome">,
+  readRates: (from: string, to: string) => Promise<ReportingRate[]>,
+) {
+  return reportingValuation(report, "GBP", readRates);
 }

@@ -3,15 +3,21 @@
 import { Popover } from "@base-ui/react/popover";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useId, useState } from "react";
-
+import { t } from "@/i18n";
 import {
-  calendarQuarters,
+  type DateRange,
   dateRangePresets,
   isValidDateRange,
-  type DateRange,
+  periodQuarters,
 } from "@/lib/date-range";
+import {
+  CALENDAR_YEAR_END,
+  type FinancialYearEnd,
+  financialYearContaining,
+  financialYearForEndYear,
+  isCalendarYearEnd,
+} from "@/lib/financial-year";
 import { formatDate } from "@/lib/format";
-import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 import { IconButton } from "./icon-button";
@@ -20,14 +26,21 @@ import { TextField } from "./text-field";
 export type DateRangePickerProps = {
   value: DateRange;
   today: string;
+  financialYearEnd?: FinancialYearEnd;
   onChange: (range: DateRange) => void;
 };
 
-export function DateRangePicker({ value, today, onChange }: DateRangePickerProps) {
+export function DateRangePicker({
+  value,
+  today,
+  financialYearEnd = CALENDAR_YEAR_END,
+  onChange,
+}: DateRangePickerProps) {
   const id = useId();
-  const currentYear = Number(today.slice(0, 4));
+  const currentEndYear = financialYearContaining(today, financialYearEnd).endYear;
+  const minEndYear = isCalendarYearEnd(financialYearEnd) ? 1 : 2;
   const [open, setOpen] = useState(false);
-  const [year, setYear] = useState(currentYear);
+  const [endYear, setEndYear] = useState(currentEndYear);
   const [custom, setCustom] = useState(false);
   const [draft, setDraft] = useState(value);
   const valid = isValidDateRange(draft, today);
@@ -35,11 +48,15 @@ export function DateRangePicker({ value, today, onChange }: DateRangePickerProps
     from: formatDate(value.from),
     to: formatDate(value.to),
   });
+  const activeFy = financialYearForEndYear(endYear, financialYearEnd);
 
   function changeOpen(next: boolean) {
     if (next) {
       setDraft(value);
-      setYear(Math.min(Number(value.from.slice(0, 4)) || currentYear, currentYear));
+      const fromEndYear = /^\d{4}-\d{2}-\d{2}$/.test(value.from)
+        ? financialYearContaining(value.from, financialYearEnd).endYear
+        : currentEndYear;
+      setEndYear(Math.min(fromEndYear || currentEndYear, currentEndYear));
       setCustom(false);
     }
     setOpen(next);
@@ -86,7 +103,7 @@ export function DateRangePicker({ value, today, onChange }: DateRangePickerProps
             </div>
             <div className="grid sm:grid-cols-[190px_1fr]">
               <div className="grid content-start gap-1 border-b border-border p-2 sm:border-r sm:border-b-0">
-                {dateRangePresets(today).map((preset) => (
+                {dateRangePresets(today, financialYearEnd).map((preset) => (
                   <Button
                     key={preset.label}
                     variant="ghost"
@@ -151,24 +168,24 @@ export function DateRangePicker({ value, today, onChange }: DateRangePickerProps
                 <div className="mb-3 flex items-center justify-between gap-2">
                   <IconButton
                     label={t("controls.previousYear")}
-                    disabled={year <= 1}
-                    onClick={() => setYear(year - 1)}
+                    disabled={endYear <= minEndYear}
+                    onClick={() => setEndYear(endYear - 1)}
                   >
                     <ChevronLeft />
                   </IconButton>
                   <span className="font-medium" aria-live="polite" aria-atomic="true">
-                    {year}
+                    {activeFy.label}
                   </span>
                   <IconButton
                     label={t("controls.nextYear")}
-                    disabled={year >= currentYear}
-                    onClick={() => setYear(year + 1)}
+                    disabled={endYear >= currentEndYear}
+                    onClick={() => setEndYear(endYear + 1)}
                   >
                     <ChevronRight />
                   </IconButton>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {calendarQuarters(year, today).map((quarter) => {
+                  {periodQuarters(endYear, today, financialYearEnd).map((quarter) => {
                     const active =
                       value.from === quarter.range.from && value.to === quarter.range.to;
                     return (

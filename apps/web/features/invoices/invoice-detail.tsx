@@ -68,8 +68,11 @@ export function InvoiceDetail({
   onCustomerSaved: (customer: BillingCustomer) => void;
   onCancelNew: () => void;
 }) {
+  const shell = useOptionalShell();
+  const lockDate = shell?.company.lockDate ?? null;
+  const defaultCurrency = shell?.company.reportingCurrency ?? "GBP";
   const defaultVatRate = vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0];
-  const invoice: Invoice = record?.invoice ?? emptyInvoice(seller, defaultVatRate);
+  const invoice: Invoice = record?.invoice ?? emptyInvoice(seller, defaultVatRate, defaultCurrency);
   const voided = record?.voided ?? null;
   const creditNote = record?.creditNote ?? null;
   const status = voided
@@ -86,8 +89,6 @@ export function InvoiceDetail({
     record?.number ?? (record ? t("invoices.draftInvoice") : t("invoices.newInvoice"));
   const voidReasonId = useId();
   const creditNoteId = useId();
-  const shell = useOptionalShell();
-  const lockDate = shell?.company.lockDate ?? null;
   const locked = isDateLocked(invoice.issueDate, lockDate);
   const today = new Date().toISOString().slice(0, 10);
   const nextOpenDate = (() => {
@@ -758,13 +759,17 @@ export function InvoiceDetail({
   );
 }
 
-function emptyInvoice(seller: BillingParty, defaultVatRate?: TaxRate): InvoiceTerms {
+function emptyInvoice(
+  seller: BillingParty,
+  defaultVatRate?: TaxRate,
+  currency: InvoiceTerms["currency"] = "GBP",
+): InvoiceTerms {
   const date = new Date().toISOString().slice(0, 10);
   return {
     customer: "",
     description: "",
     amount: "0.00",
-    currency: "GBP",
+    currency,
     issueDate: date,
     dueDate: invoiceDueDate(date, seller.paymentTermsDays),
     seller,

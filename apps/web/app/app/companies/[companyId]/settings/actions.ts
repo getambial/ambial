@@ -18,7 +18,14 @@ export async function saveCompanySettingsAction(
     const saved = await saveCompanySettings(user.id, companyId, changes);
     const base = `/app/companies/${companyId}`;
     revalidatePath(`${base}/settings`);
-    if (saved.businessProfile) revalidatePath(base, "layout");
+    if (
+      saved.businessProfile ||
+      saved.vatSettings ||
+      saved.reportingCurrency ||
+      saved.financialYearEnd
+    ) {
+      revalidatePath(base, "layout");
+    }
     if (saved.seller) revalidatePath(`${base}/invoices`);
     if (saved.categories) {
       revalidatePath(`${base}/transactions`);

@@ -4,7 +4,9 @@ import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
 import { strToU8, type Zippable, zip } from "fflate";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
+import { isAppCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
+import { formatFinancialYearEnd } from "../../lib/financial-year";
 import type { ReportPeriod } from "../../lib/reports";
 import type { ImportedStatementRow } from "../../lib/statement-import";
 import { cashValuation } from "../balance-sheet/cash-valuation";
@@ -14,7 +16,7 @@ import { readLoanReport } from "../director-loans/report";
 import { queryStatementReport, queryTransactions } from "../imports/statement-store";
 import { type ReceiptBlobStore, readStoredReceiptBytes } from "../receipts/blob-store";
 import { loadEcbRates } from "../reporting/fx";
-import { sterlingValuation } from "../reporting/sterling-valuation";
+import { reportingValuation } from "../reporting/sterling-valuation";
 import { queryProfitAndLossSnapshot } from "../reporting/store";
 import {
   buildCsv,
@@ -31,6 +33,8 @@ export class AccountantPackError extends StoreError<"not-found" | "validation"> 
 type CompanyMeta = {
   name: string;
   reporting_currency: string;
+  financial_year_end_month: number;
+  financial_year_end_day: number;
   country_code: string | null;
   business_type: string | null;
   registration_number: string | null;
@@ -147,7 +151,8 @@ export function accountantPackStore(
       // Single REPEATABLE READ READ ONLY snapshot so every CSV and receipt in the ZIP agrees atomically.
       const snapshot = await readOnly(userId, companyId, async (client) => {
         const metaResult = await client.query<CompanyMeta>(
-          `SELECT c.name, c.reporting_currency, c.country_code, c.business_type,
+          `SELECT c.name, c.reporting_currency, c.financial_year_end_month, c.financial_year_end_day,
+                  c.country_code, c.business_type,
                   b.details->>'companyNumber' AS registration_number
            FROM company c
            LEFT JOIN company_billing b ON b.company_id = c.id
@@ -255,17 +260,24 @@ export function accountantPackStore(
         receipts,
       } = snapshot;
 
-      const valuation =
-        meta.reporting_currency === "GBP"
-          ? await sterlingValuation(pnlBase, (from, to) => readRates(database, from, to))
-          : null;
+      const reportingCurrency = isAppCurrency(meta.reporting_currency)
+        ? meta.reporting_currency
+        : null;
+      const valuation = reportingCurrency
+        ? await reportingValuation(pnlBase, reportingCurrency, (from, to) =>
+            readRates(database, from, to, reportingCurrency),
+          )
+        : null;
       const pnl = { ...pnlBase, valuation };
       const balanceSheet = {
         ...balanceSnapshot.result,
-        ...(meta.reporting_currency === "GBP"
+        ...(reportingCurrency
           ? {
-              cashValuation: await cashValuation(balanceSnapshot.bank, period.to, (from, to) =>
-                readRates(database, from, to),
+              cashValuation: await cashValuation(
+                balanceSnapshot.bank,
+                period.to,
+                (from, to) => readRates(database, from, to, reportingCurrency),
+                reportingCurrency,
               ),
             }
           : {}),
@@ -325,11 +337,10 @@ export function accountantPackStore(
       }
       if (pnl.valuation) {
         const v = pnl.valuation;
-        if (v.income) pnlRows.push(["GBP valuation", v.currency, "Income", decimal(v.income)]);
-        if (v.expenses)
-          pnlRows.push(["GBP valuation", v.currency, "Expenses", decimal(v.expenses)]);
-        if (v.profit)
-          pnlRows.push(["GBP valuation", v.currency, "Profit / loss", decimal(v.profit)]);
+        const section = `${v.currency} valuation`;
+        if (v.income) pnlRows.push([section, v.currency, "Income", decimal(v.income)]);
+        if (v.expenses) pnlRows.push([section, v.currency, "Expenses", decimal(v.expenses)]);
+        if (v.profit) pnlRows.push([section, v.currency, "Profit / loss", decimal(v.profit)]);
       }
       const pnlCsv = buildCsv(["Section", "Currency", "Line", "Amount"], pnlRows);
       zipEntries["profit-and-loss.csv"] = [strToU8(pnlCsv), { level: 6 }];
@@ -603,6 +614,7 @@ export function accountantPackStore(
           ? [`Profile: ${meta.country_code}${meta.business_type ? ` (${meta.business_type})` : ""}`]
           : []),
         `Reporting currency: ${meta.reporting_currency}`,
+        `Financial year end: ${formatFinancialYearEnd({ month: meta.financial_year_end_month, day: meta.financial_year_end_day })}`,
         `Period: ${period.from} to ${period.to}`,
         `Generated (UTC): ${new Date().toISOString()}`,
         ``,
@@ -623,7 +635,7 @@ export function accountantPackStore(
         ``,
         `Files included`,
         `--------------`,
-        `- profit-and-loss.csv: Income, expenses, profit/loss, category totals and GBP valuation (if available).`,
+        `- profit-and-loss.csv: Income, expenses, profit/loss, category totals and ${meta.reporting_currency} valuation (if available).`,
         `- expenses.csv: Itemised approved bank expenses, personal expenses, Stripe fees and expense refunds.`,
         `- transactions.csv: All imported bank statement rows in the period with classification status and receipt links.`,
         `- invoices.csv: All issued invoices in the period with payment status.`,

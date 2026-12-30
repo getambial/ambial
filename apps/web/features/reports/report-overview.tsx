@@ -47,9 +47,11 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
   const requestedCurrency = initialCurrency ?? params.get("currency");
   const [selection, setSelection] = useState(requestedCurrency);
   const defaultCurrency =
-    company.businessProfile?.countryCode === "GB" && currencies.includes("GBP")
-      ? "GBP"
-      : currencies[0];
+    company.reportingCurrency && currencies.includes(company.reportingCurrency)
+      ? company.reportingCurrency
+      : company.businessProfile?.countryCode === "GB" && currencies.includes("GBP")
+        ? "GBP"
+        : currencies[0];
   const currency = currencies.find((item) => item === selection) ?? defaultCurrency;
   const wallets = report.wallets.filter((wallet) => wallet.currency === currency);
   const [account, setAccount] = useState(params.get("wallet"));
@@ -103,7 +105,12 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
             ))}
           </NativeSelect>
         ) : null}
-        <DateRangePicker value={period} today={today} onChange={selectPeriod} />
+        <DateRangePicker
+          value={period}
+          today={today}
+          financialYearEnd={company.financialYearEnd}
+          onChange={selectPeriod}
+        />
       </div>
       <div className="grid gap-6" aria-busy={pending}>
         <ReportReviewWarning count={report.pendingReviewCount} period={report.period} />

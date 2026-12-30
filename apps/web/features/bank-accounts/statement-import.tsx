@@ -22,6 +22,7 @@ import {
   TableRow,
 } from "@/components/ui";
 import { CompanyPage } from "@/features/shell/company-page";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import {
@@ -59,6 +60,8 @@ export function StatementImport({
   companyName: string;
   actions: StatementImportActions;
 }) {
+  const shell = useOptionalShell();
+  const defaultCurrency = shell?.company.reportingCurrency ?? "GBP";
   const id = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const requestSeq = useRef(0);
@@ -111,7 +114,7 @@ export function StatementImport({
         } else {
           setMode("csv");
           setInspection(inspected.data);
-          setMapping(initialCsvMapping(targetFile.name, inspected.data));
+          setMapping(initialCsvMapping(targetFile.name, inspected.data, defaultCurrency));
           setPreview(null);
         }
       } else {

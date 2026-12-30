@@ -10,6 +10,7 @@ import {
 import { balanceSheet, type BalanceEvent } from "@ambial/core/reporting";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
+import { isAppCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { BalanceSheetIssue, BalanceSheetResult } from "../../lib/reports";
 import { InvoiceStoreError } from "../invoice-store";
@@ -167,12 +168,18 @@ export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
         client.release();
       }
       // Run ECB rate lookup outside the DB transaction so network I/O never holds a PostgreSQL snapshot open.
+      const reportingCurrency = isAppCurrency(snapshot.reportingCurrency)
+        ? snapshot.reportingCurrency
+        : null;
       return {
         ...snapshot.result,
-        ...(snapshot.reportingCurrency === "GBP"
+        ...(reportingCurrency
           ? {
-              cashValuation: await cashValuation(snapshot.bank, asOf, (from, to) =>
-                readRates(database, from, to),
+              cashValuation: await cashValuation(
+                snapshot.bank,
+                asOf,
+                (from, to) => readRates(database, from, to, reportingCurrency),
+                reportingCurrency,
               ),
             }
           : {}),

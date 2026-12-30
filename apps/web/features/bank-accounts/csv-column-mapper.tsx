@@ -36,11 +36,12 @@ function defaultAccountName(fileName: string): string {
 export function initialCsvMapping(
   fileName: string,
   inspection: CsvHeaderInspection,
+  defaultCurrency: Currency = "GBP",
 ): CsvColumnMapping {
   const s = inspection.suggested;
   return {
     accountName: defaultAccountName(fileName),
-    currency: s.currency ?? "GBP",
+    currency: s.currency ?? defaultCurrency,
     dateColumn: s.dateColumn ?? "",
     dateFormat: s.dateFormat ?? "auto",
     descriptionColumn: s.descriptionColumn ?? "",

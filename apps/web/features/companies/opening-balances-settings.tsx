@@ -199,7 +199,7 @@ export function OpeningBalancesSettings({
   const router = useRouter();
   const id = useId();
   const [notice, setNotice] = useState("");
-  const [dlCurrency, setDlCurrency] = useState<Currency>("GBP");
+  const [dlCurrency, setDlCurrency] = useState<Currency>(company.reportingCurrency ?? "GBP");
   const [dlDate, setDlDate] = useState(
     data.wallets[0]
       ? previousDay(data.wallets[0].earliestDate)

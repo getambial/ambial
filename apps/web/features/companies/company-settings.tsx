@@ -30,8 +30,15 @@ import {
   supportsDirectorLoan,
 } from "@/lib/business-profile";
 import type { CategoryList, CompanySettingsInput } from "@/lib/categories";
+import type { AppCurrency } from "@/lib/currencies";
+import {
+  CALENDAR_YEAR_END,
+  type FinancialYearEnd,
+  sameFinancialYearEnd,
+} from "@/lib/financial-year";
 import type { OpeningBalancesData } from "@/lib/opening-balances";
 import type { PeriodLockSummary } from "@/lib/period-locks";
+import { AccountingPeriodFields } from "./accounting-period-fields";
 import { BusinessProfileFields, type BusinessProfileDraft } from "./business-profile-fields";
 import { CompanyLogoField } from "./company-logo-field";
 import { ExpenseCategorySettings } from "./expense-category-settings";
@@ -42,6 +49,9 @@ export function CompanySettings({
   companyName,
   businessProfile,
   vatSettings = { registered: false, effectiveFrom: null },
+  reportingCurrency = "GBP",
+  financialYearEnd = CALENDAR_YEAR_END,
+  today,
   seller,
   categories,
   openingBalances,
@@ -51,6 +61,9 @@ export function CompanySettings({
   companyName: string;
   businessProfile: BusinessProfile | null;
   vatSettings?: VatSettings;
+  reportingCurrency?: AppCurrency;
+  financialYearEnd?: FinancialYearEnd;
+  today?: string;
   seller: BillingParty | null;
   categories: CategoryList;
   openingBalances?: OpeningBalancesData;
@@ -77,13 +90,24 @@ export function CompanySettings({
   const [vatDraft, setVatDraft] = useState<VatSettings>(vatSettings);
   const [savedVat, setSavedVat] = useState<VatSettings>(vatSettings);
   const vatDirty = JSON.stringify(savedVat) !== JSON.stringify(vatDraft);
+  const currencyLocked = Boolean(periodLock?.lockDate);
+  const [currencyDraft, setCurrencyDraft] = useState<AppCurrency>(reportingCurrency);
+  const [savedCurrency, setSavedCurrency] = useState<AppCurrency>(reportingCurrency);
+  useEffect(() => {
+    if (currencyLocked) setCurrencyDraft(savedCurrency);
+  }, [currencyLocked, savedCurrency]);
+  const currencyDirty = !currencyLocked && savedCurrency !== currencyDraft;
+  const [fyeDraft, setFyeDraft] = useState<FinancialYearEnd>(financialYearEnd);
+  const [savedFye, setSavedFye] = useState<FinancialYearEnd>(financialYearEnd);
+  const fyeDirty = !sameFinancialYearEnd(savedFye, fyeDraft);
   const [savedSeller, setSavedSeller] = useState(draft);
   const [savedCategories, setSavedCategories] = useState(categories);
   const [categoryDraft, setCategoryDraft] = useState(categories);
   const sellerDirty = JSON.stringify(savedSeller) !== JSON.stringify(draft);
   const categoriesDirty =
     JSON.stringify(savedCategories.items) !== JSON.stringify(categoryDraft.items);
-  const dirty = sellerDirty || categoriesDirty || profileDirty || vatDirty;
+  const dirty =
+    sellerDirty || categoriesDirty || profileDirty || vatDirty || currencyDirty || fyeDirty;
   const [pending, setPending] = useState(false);
   const [processingLogo, setProcessingLogo] = useState(false);
   const [error, setError] = useState("");
@@ -134,6 +158,8 @@ export function CompanySettings({
           effectiveFrom: vatDraft.registered ? vatDraft.effectiveFrom || null : null,
         };
       }
+      if (currencyDirty) changes.reportingCurrency = currencyDraft;
+      if (fyeDirty) changes.financialYearEnd = fyeDraft;
       if (sellerDirty) {
         validateSellerLogo(draft);
         changes.seller = validateAndNormalizeSellerByCountry(
@@ -152,6 +178,14 @@ export function CompanySettings({
         if (result.data.vatSettings) {
           setVatDraft(result.data.vatSettings);
           setSavedVat(result.data.vatSettings);
+        }
+        if (result.data.reportingCurrency) {
+          setCurrencyDraft(result.data.reportingCurrency);
+          setSavedCurrency(result.data.reportingCurrency);
+        }
+        if (result.data.financialYearEnd) {
+          setFyeDraft(result.data.financialYearEnd);
+          setSavedFye(result.data.financialYearEnd);
         }
         if (result.data.seller) {
           setDraft(result.data.seller);
@@ -185,6 +219,8 @@ export function CompanySettings({
                   setDraft(savedSeller);
                   setProfileDraft(savedProfile);
                   setVatDraft(savedVat);
+                  setCurrencyDraft(savedCurrency);
+                  setFyeDraft(savedFye);
                   setCategoryDraft(savedCategories);
                   setError("");
                   setSaved(false);
@@ -241,6 +277,29 @@ export function CompanySettings({
                   required={profileDirty}
                   onChange={(value) => {
                     setProfileDraft(value);
+                    setSaved(false);
+                    setError("");
+                  }}
+                />
+              </CardBody>
+            </Card>
+            <Card>
+              <CardHeader>
+                <CardTitle>{t("company.accounting")}</CardTitle>
+              </CardHeader>
+              <CardBody className="grid gap-4">
+                <AccountingPeriodFields
+                  reportingCurrency={currencyLocked ? savedCurrency : currencyDraft}
+                  financialYearEnd={fyeDraft}
+                  lockDate={periodLock?.lockDate ?? null}
+                  today={today}
+                  onReportingCurrencyChange={(value) => {
+                    setCurrencyDraft(value);
+                    setSaved(false);
+                    setError("");
+                  }}
+                  onFinancialYearEndChange={(value) => {
+                    setFyeDraft(value);
                     setSaved(false);
                     setError("");
                   }}
