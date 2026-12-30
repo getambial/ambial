@@ -4,7 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useOptimistic, useTransition } from "react";
 import { DateRangePicker, Input } from "@/components/ui";
 import { CompanyPage } from "@/features/shell/company-page";
-import { useCompany } from "@/features/shell/shell-context";
+import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import { isValidDateRange, type DateRange } from "@/lib/date-range";
@@ -25,6 +25,7 @@ export function ReportDetail({
   children: ReactNode;
 }) {
   const { companyName } = useCompany();
+  const { company } = useShell();
   const params = useSearchParams(),
     pathname = usePathname(),
     router = useRouter();
@@ -83,7 +84,12 @@ export function ReportDetail({
               />
             </label>
           ) : (
-            <DateRangePicker value={range} today={today} onChange={update} />
+            <DateRangePicker
+              value={range}
+              today={today}
+              financialYearEnd={company.financialYearEnd}
+              onChange={update}
+            />
           )}
           {actions}
         </div>

@@ -1,9 +1,16 @@
-import { t } from "@/i18n/server";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { isBusinessProfile, type BusinessProfile } from "../lib/business-profile";
+import { t } from "@/i18n/server";
+import { type BusinessProfile, isBusinessProfile } from "../lib/business-profile";
+import { type AppCurrency, isAppCurrency } from "../lib/currencies";
+import {
+  defaultFinancialYearEnd,
+  defaultReportingCurrency,
+  type FinancialYearEnd,
+  isValidFinancialYearEnd,
+} from "../lib/financial-year";
 import type { VatSettings } from "../lib/vat";
 
 export type Company = {
@@ -12,13 +19,22 @@ export type Company = {
   businessProfile: BusinessProfile | null;
   vatSettings: VatSettings;
   lockDate: string | null;
+  reportingCurrency: AppCurrency;
+  financialYearEnd: FinancialYearEnd;
+};
+
+export type CreateCompanyOptions = {
+  reportingCurrency?: AppCurrency;
+  financialYearEnd?: FinancialYearEnd;
 };
 
 const companyFields = `c.id, c.name, CASE WHEN c.country_code IS NULL THEN NULL
   ELSE jsonb_build_object('countryCode', c.country_code, 'businessType', c.business_type)
   END AS "businessProfile",
   jsonb_build_object('registered', c.vat_registered, 'effectiveFrom', c.vat_effective_from::text) AS "vatSettings",
-  c.books_locked_through::text AS "lockDate"`;
+  c.books_locked_through::text AS "lockDate",
+  c.reporting_currency AS "reportingCurrency",
+  jsonb_build_object('month', c.financial_year_end_month, 'day', c.financial_year_end_day) AS "financialYearEnd"`;
 
 export function companyStore(database: Pool) {
   return {
@@ -44,15 +60,32 @@ export function companyStore(database: Pool) {
       userId: string,
       name: string,
       businessProfile?: BusinessProfile,
+      options?: CreateCompanyOptions,
     ): Promise<Company> {
       if (businessProfile !== undefined && !isBusinessProfile(businessProfile))
         throw new Error(t("server.businessProfileUnsupported"));
+      const reportingCurrency =
+        options?.reportingCurrency !== undefined
+          ? options.reportingCurrency
+          : defaultReportingCurrency(businessProfile);
+      if (!isAppCurrency(reportingCurrency)) {
+        throw new Error(t("server.reportingCurrencyInvalid"));
+      }
+      const financialYearEnd =
+        options?.financialYearEnd !== undefined
+          ? options.financialYearEnd
+          : defaultFinancialYearEnd(businessProfile);
+      if (!isValidFinancialYearEnd(financialYearEnd)) {
+        throw new Error(t("server.financialYearEndInvalid"));
+      }
       const company: Company = {
         id: randomUUID(),
         name: name.trim(),
         businessProfile: businessProfile ?? null,
         vatSettings: { registered: false, effectiveFrom: null },
         lockDate: null,
+        reportingCurrency,
+        financialYearEnd: { month: financialYearEnd.month, day: financialYearEnd.day },
       };
       if (!company.name || company.name.length > 120) {
         throw new Error(t("server.companyNameInvalid"));
@@ -61,12 +94,18 @@ export function companyStore(database: Pool) {
       try {
         await connection.query("BEGIN");
         await connection.query(
-          "INSERT INTO company (id, name, country_code, business_type) VALUES ($1, $2, $3, $4)",
+          `INSERT INTO company (
+             id, name, country_code, business_type,
+             reporting_currency, financial_year_end_month, financial_year_end_day
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
           [
             company.id,
             company.name,
             company.businessProfile?.countryCode ?? null,
             company.businessProfile?.businessType ?? null,
+            company.reportingCurrency,
+            company.financialYearEnd.month,
+            company.financialYearEnd.day,
           ],
         );
         await connection.query(

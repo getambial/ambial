@@ -2,7 +2,16 @@ import "server-only";
 
 import type { ReportingRate } from "@ambial/core/reporting";
 import type { Pool, PoolClient } from "pg";
-import { ECB_FETCH_TIMEOUT_MS, ECB_HISTORY_URL, fetchEcbHistory, isRateDate } from "./ecb";
+import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
+import {
+  divideDecimals,
+  ECB_FETCH_TIMEOUT_MS,
+  ECB_HISTORY_URL,
+  type EcbDailyRow,
+  ecbRatesForTargetCurrency,
+  fetchEcbDailyRows,
+  isRateDate,
+} from "./ecb";
 
 const REFRESH_INTERVAL = "6 hours";
 
@@ -24,31 +33,65 @@ async function waitForRefresh(client: PoolClient) {
   }
 }
 
-async function saveRates(client: PoolClient, rates: ReportingRate[]) {
+function dailyRowsFromRates(rates: ReportingRate[]): EcbDailyRow[] {
   const byDate = new Map<
     string,
-    { date: string; gbpPerEur?: string; gbpPerUsd: string | null; sourceUrl: string }
+    {
+      date: string;
+      gbpPerEur?: string;
+      gbpPerUsd: string | null;
+      usdPerEur: string | null;
+      sourceUrl: string;
+    }
   >();
   for (const rate of rates) {
     const entry = byDate.get(rate.date) ?? {
       date: rate.date,
       gbpPerUsd: null,
+      usdPerEur: null,
       sourceUrl: rate.sourceUrl,
     };
-    if (rate.currency === "EUR") entry.gbpPerEur = rate.baseUnitsPerUnit;
-    else if (rate.currency === "USD") entry.gbpPerUsd = rate.baseUnitsPerUnit;
+    if (rate.currency === "EUR" && rate.baseCurrency === "GBP") {
+      entry.gbpPerEur = rate.baseUnitsPerUnit;
+    } else if (rate.currency === "USD" && rate.baseCurrency === "GBP") {
+      entry.gbpPerUsd = rate.baseUnitsPerUnit;
+    } else if (rate.currency === "EUR" && rate.baseCurrency === "USD") {
+      entry.usdPerEur = rate.baseUnitsPerUnit;
+    }
     byDate.set(rate.date, entry);
   }
-  const rows = [...byDate.values()].filter((row) => row.gbpPerEur);
+  const rows: EcbDailyRow[] = [];
+  for (const entry of byDate.values()) {
+    if (!entry.gbpPerEur) continue;
+    const usdPerEur =
+      entry.usdPerEur ??
+      (entry.gbpPerUsd ? divideDecimals(entry.gbpPerEur, entry.gbpPerUsd, 6) : null);
+    const gbpPerUsd =
+      entry.gbpPerUsd ?? (usdPerEur ? divideDecimals(entry.gbpPerEur, usdPerEur, 6) : null);
+    rows.push({
+      date: entry.date,
+      gbpPerEur: entry.gbpPerEur,
+      gbpPerUsd,
+      usdPerEur,
+      sourceUrl: entry.sourceUrl,
+    });
+  }
+  return rows;
+}
+
+async function saveDailyRows(client: PoolClient, rows: EcbDailyRow[]) {
   if (!rows.length) return;
   try {
     await client.query("BEGIN");
+    // Preserve already-recorded historical rates immutably; only fill newly added columns when NULL.
     await client.query(
-      `INSERT INTO ecb_reference_rate(rate_date, gbp_per_eur, gbp_per_usd, source_url)
-       SELECT date::date, "gbpPerEur", "gbpPerUsd", "sourceUrl" FROM jsonb_to_recordset($1::jsonb)
-         AS rate(date text, "gbpPerEur" text, "gbpPerUsd" text, "sourceUrl" text)
+      `INSERT INTO ecb_reference_rate(rate_date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url)
+       SELECT date::date, "gbpPerEur", "gbpPerUsd", "usdPerEur", "sourceUrl"
+       FROM jsonb_to_recordset($1::jsonb)
+         AS rate(date text, "gbpPerEur" text, "gbpPerUsd" text, "usdPerEur" text, "sourceUrl" text)
        ON CONFLICT (rate_date) DO UPDATE
-         SET gbp_per_usd = coalesce(ecb_reference_rate.gbp_per_usd, EXCLUDED.gbp_per_usd)`,
+         SET gbp_per_usd = coalesce(ecb_reference_rate.gbp_per_usd, EXCLUDED.gbp_per_usd),
+             usd_per_eur = coalesce(ecb_reference_rate.usd_per_eur, EXCLUDED.usd_per_eur)`,
       [JSON.stringify(rows)],
     );
     await client.query(
@@ -62,14 +105,21 @@ async function saveRates(client: PoolClient, rates: ReportingRate[]) {
   }
 }
 
-export function ecbRateStore(
-  database: Pool,
-  fetchRates: () => Promise<ReportingRate[]> = fetchEcbHistory,
-) {
+export function ecbRateStore(database: Pool, fetchRates?: () => Promise<ReportingRate[]>) {
+  const loadRemoteRows = fetchRates
+    ? async () => dailyRowsFromRates(await fetchRates())
+    : () => fetchEcbDailyRows();
+
   return {
-    async loadEcbRates(from: string, to: string): Promise<ReportingRate[]> {
+    async loadEcbRates(
+      from: string,
+      to: string,
+      targetCurrency: AppCurrency = "GBP",
+    ): Promise<ReportingRate[]> {
       if (!isRateDate(from) || !isRateDate(to) || from > to)
         throw new TypeError("ECB rate range must use valid ordered calendar dates.");
+      if (!isAppCurrency(targetCurrency))
+        throw new TypeError(`Unsupported target reporting currency: ${String(targetCurrency)}`);
       const client = await database.connect();
       let locked = false;
       try {
@@ -90,13 +140,13 @@ export function ecbRateStore(
             [ECB_HISTORY_URL, to, REFRESH_INTERVAL],
           );
           if (refresh.rowCount) {
-            let rates: ReportingRate[] | undefined;
+            let rows: EcbDailyRow[] | undefined;
             try {
-              rates = await fetchRates();
+              rows = await loadRemoteRows();
             } catch {
               // A publication outage must not remove previously imported reference evidence.
             }
-            if (rates?.length) await saveRates(client, rates);
+            if (rows?.length) await saveDailyRows(client, rows);
           }
         } else {
           const cached = await client.query<{ sufficient: boolean }>(
@@ -109,31 +159,20 @@ export function ecbRateStore(
           date: string;
           gbp_per_eur: string;
           gbp_per_usd: string | null;
+          usd_per_eur: string | null;
           source_url: string;
         }>(
-          "SELECT rate_date::text AS date, gbp_per_eur, gbp_per_usd, source_url FROM ecb_reference_rate WHERE rate_date BETWEEN $1::date AND $2::date ORDER BY rate_date",
+          "SELECT rate_date::text AS date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url FROM ecb_reference_rate WHERE rate_date BETWEEN $1::date AND $2::date ORDER BY rate_date",
           [from, to],
         );
-        return result.rows.flatMap((row): ReportingRate[] => [
-          {
-            date: row.date,
-            currency: "EUR",
-            baseCurrency: "GBP",
-            baseUnitsPerUnit: row.gbp_per_eur,
-            sourceUrl: row.source_url,
-          },
-          ...(row.gbp_per_usd
-            ? [
-                {
-                  date: row.date,
-                  currency: "USD" as const,
-                  baseCurrency: "GBP" as const,
-                  baseUnitsPerUnit: row.gbp_per_usd,
-                  sourceUrl: row.source_url,
-                },
-              ]
-            : []),
-        ]);
+        const dailyRows: EcbDailyRow[] = result.rows.map((row) => ({
+          date: row.date,
+          gbpPerEur: row.gbp_per_eur,
+          gbpPerUsd: row.gbp_per_usd,
+          usdPerEur: row.usd_per_eur,
+          sourceUrl: row.source_url,
+        }));
+        return ecbRatesForTargetCurrency(dailyRows, targetCurrency);
       } finally {
         let destroy = false;
         try {

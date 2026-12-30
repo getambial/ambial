@@ -1,4 +1,13 @@
 import { t } from "@/i18n";
+import {
+  CALENDAR_YEAR_END,
+  type FinancialYearEnd,
+  financialQuarters,
+  financialYearContaining,
+  formatQuarterSpan,
+  isCalendarYearEnd,
+  previousFinancialYear,
+} from "./financial-year";
 
 export type DateRange = { from: string; to: string };
 
@@ -30,18 +39,24 @@ export function monthRange(month: string, today: string): DateRange | null {
   return { from, to: last.toISOString().slice(0, 10) };
 }
 
-export function dateRangePresets(today: string) {
+export function dateRangePresets(today: string, fye: FinancialYearEnd = CALENDAR_YEAR_END) {
   const year = Number(today.slice(0, 4));
   const month = Number(today.slice(5, 7));
   const from = monthStart(year, month);
   const lastDay = new Date(`${from}T00:00:00Z`);
   lastDay.setUTCDate(0);
   const lastMonthEnd = lastDay.toISOString().slice(0, 10);
+  const currentFy = financialYearContaining(today, fye);
+  const prevFy = previousFinancialYear(today, fye);
+  const calendar = isCalendarYearEnd(fye);
   return [
-    { label: t("controls.thisYear"), range: { from: monthStart(year, 1), to: today } },
     {
-      label: t("controls.lastYear"),
-      range: { from: monthStart(year - 1, 1), to: `${String(year - 1).padStart(4, "0")}-12-31` },
+      label: calendar ? t("controls.thisYear") : t("controls.thisFinancialYear"),
+      range: { from: currentFy.from, to: today },
+    },
+    {
+      label: calendar ? t("controls.lastYear") : t("controls.lastFinancialYear"),
+      range: { from: prevFy.from, to: prevFy.to },
     },
     { label: t("controls.thisMonth"), range: { from, to: today } },
     {
@@ -51,20 +66,15 @@ export function dateRangePresets(today: string) {
   ].filter(({ range }) => isValidDateRange(range, today));
 }
 
+export function periodQuarters(endYear: number, today: string, fye: FinancialYearEnd) {
+  return financialQuarters(endYear, fye, today).map((quarter) => ({
+    label: t("controls.quarter", { number: quarter.number }),
+    months: formatQuarterSpan(quarter.from, quarter.to, fye),
+    range: { from: quarter.from, to: quarter.clampedTo },
+    disabled: quarter.disabled,
+  }));
+}
+
 export function calendarQuarters(year: number, today: string) {
-  return [
-    t("controls.quarterOneMonths"),
-    t("controls.quarterTwoMonths"),
-    t("controls.quarterThreeMonths"),
-    t("controls.quarterFourMonths"),
-  ].map((months, i) => {
-    const from = monthStart(year, i * 3 + 1);
-    const end = from.slice(0, 5) + ["03-31", "06-30", "09-30", "12-31"][i];
-    return {
-      label: t("controls.quarter", { number: i + 1 }),
-      months,
-      range: { from, to: end > today && from <= today ? today : end },
-      disabled: from > today,
-    };
-  });
+  return periodQuarters(year, today, CALENDAR_YEAR_END);
 }

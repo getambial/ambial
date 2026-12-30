@@ -1,6 +1,8 @@
 import type { BillingParty } from "@ambial/core/invoices";
 import { t } from "@/i18n";
 import type { BusinessProfile } from "./business-profile";
+import type { AppCurrency } from "./currencies";
+import type { FinancialYearEnd } from "./financial-year";
 import type { VatSettings } from "./vat";
 
 export const categoryGroups = {
@@ -36,4 +38,6 @@ export type CompanySettingsInput = {
   categories?: CategoryList;
   businessProfile?: BusinessProfile;
   vatSettings?: VatSettings;
+  reportingCurrency?: AppCurrency;
+  financialYearEnd?: FinancialYearEnd;
 };

@@ -3,6 +3,7 @@ import "server-only";
 import type { ReportingRate } from "@ambial/core/reporting";
 import { parse } from "csv-parse/sync";
 import { strFromU8, unzipSync } from "fflate";
+import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
 
 export const ECB_HISTORY_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip";
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
@@ -11,6 +12,14 @@ export const ECB_FETCH_TIMEOUT_MS = 15_000;
 
 const positiveDecimal = /^(0|[1-9]\d*)(?:\.\d+)?$/;
 
+export type EcbDailyRow = {
+  date: string;
+  gbpPerEur: string;
+  usdPerEur: string | null;
+  gbpPerUsd: string | null;
+  sourceUrl: string;
+};
+
 function parseDecimalRatio(value: string): { digits: bigint; scale: number } {
   const dot = value.indexOf(".");
   const digits = BigInt(dot === -1 ? value : value.slice(0, dot) + value.slice(dot + 1));
@@ -18,8 +27,19 @@ function parseDecimalRatio(value: string): { digits: bigint; scale: number } {
   return { digits, scale };
 }
 
-// Exact bigint division of two positive decimals (gbpPerEur / usdPerEur) rounded half-away-from-zero to `decimals` places.
-function divideDecimals(numeratorStr: string, denominatorStr: string, decimals = 6): string {
+// Exact bigint division of two positive decimals rounded half-away-from-zero to `decimals` places.
+export function divideDecimals(numeratorStr: string, denominatorStr: string, decimals = 6): string {
+  if (
+    !positiveDecimal.test(numeratorStr) ||
+    !/[1-9]/.test(numeratorStr) ||
+    !positiveDecimal.test(denominatorStr) ||
+    !/[1-9]/.test(denominatorStr)
+  ) {
+    throw new RangeError("Rate operands must be positive decimal strings.");
+  }
+  if (!Number.isInteger(decimals) || decimals < 0) {
+    throw new RangeError("Decimal precision must be a non-negative integer.");
+  }
   const num = parseDecimalRatio(numeratorStr);
   const den = parseDecimalRatio(denominatorStr);
   const shift = decimals + den.scale - num.scale;
@@ -28,6 +48,9 @@ function divideDecimals(numeratorStr: string, denominatorStr: string, decimals =
   const quotient = scaledNum / scaledDen;
   const remainder = scaledNum % scaledDen;
   const rounded = quotient + (remainder * 2n >= scaledDen ? 1n : 0n);
+  if (rounded === 0n) {
+    throw new RangeError("Calculated exchange rate rounds to zero at requested precision.");
+  }
   const raw = rounded.toString().padStart(decimals + 1, "0");
   const whole = raw.slice(0, raw.length - decimals);
   const frac = raw.slice(raw.length - decimals).replace(/0+$/, "");
@@ -40,7 +63,7 @@ export function isRateDate(value: string) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-export function parseEcbHistory(archive: Uint8Array): ReportingRate[] {
+export function parseEcbDailyRows(archive: Uint8Array): EcbDailyRow[] {
   if (archive.byteLength > MAX_ARCHIVE_BYTES) throw new Error("ECB archive exceeds size limit.");
   const files = unzipSync(archive, {
     filter: (entry) => entry.name === "eurofxref-hist.csv" && entry.originalSize <= MAX_CSV_BYTES,
@@ -67,7 +90,7 @@ export function parseEcbHistory(archive: Uint8Array): ReportingRate[] {
   });
   if (!headers.length || !rows.length) throw new Error("ECB history empty.");
   const dates = new Set<string>();
-  const rates: ReportingRate[] = [];
+  const daily: EcbDailyRow[] = [];
   for (const row of rows) {
     if (!row.Date || !isRateDate(row.Date) || dates.has(row.Date))
       throw new Error("ECB history date invalid.");
@@ -75,28 +98,104 @@ export function parseEcbHistory(archive: Uint8Array): ReportingRate[] {
     if (row.GBP === "N/A") continue;
     if (!row.GBP || !positiveDecimal.test(row.GBP) || !/[1-9]/.test(row.GBP))
       throw new Error("ECB GBP reference rate invalid.");
-    rates.push({
+    const rawUsd = row.USD;
+    const usdPerEur =
+      rawUsd && rawUsd !== "N/A" && positiveDecimal.test(rawUsd) && /[1-9]/.test(rawUsd)
+        ? rawUsd
+        : null;
+    daily.push({
       date: row.Date,
-      currency: "EUR",
-      baseCurrency: "GBP",
-      baseUnitsPerUnit: row.GBP,
+      gbpPerEur: row.GBP,
+      usdPerEur,
+      gbpPerUsd: usdPerEur ? divideDecimals(row.GBP, usdPerEur, 6) : null,
       sourceUrl: ECB_HISTORY_URL,
     });
-    if (row.USD && row.USD !== "N/A" && positiveDecimal.test(row.USD) && /[1-9]/.test(row.USD)) {
+  }
+  if (!daily.length) throw new Error("ECB GBP reference rates unavailable.");
+  return daily.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** Projects stored ECB daily rows into ReportingRate entries quoted against `targetCurrency`. */
+export function ecbRatesForTargetCurrency(
+  rows: readonly EcbDailyRow[],
+  targetCurrency: AppCurrency,
+): ReportingRate[] {
+  if (!isAppCurrency(targetCurrency)) {
+    throw new TypeError(`Unsupported target reporting currency: ${String(targetCurrency)}`);
+  }
+  const rates: ReportingRate[] = [];
+  for (const row of rows) {
+    const usdPerEur =
+      row.usdPerEur ?? (row.gbpPerUsd ? divideDecimals(row.gbpPerEur, row.gbpPerUsd, 6) : null);
+    if (targetCurrency === "GBP") {
       rates.push({
-        date: row.Date,
-        currency: "USD",
+        date: row.date,
+        currency: "EUR",
         baseCurrency: "GBP",
-        baseUnitsPerUnit: divideDecimals(row.GBP, row.USD, 6),
-        sourceUrl: ECB_HISTORY_URL,
+        baseUnitsPerUnit: row.gbpPerEur,
+        sourceUrl: row.sourceUrl,
       });
+      const gbpPerUsd =
+        row.gbpPerUsd ?? (usdPerEur ? divideDecimals(row.gbpPerEur, usdPerEur, 6) : null);
+      if (gbpPerUsd) {
+        rates.push({
+          date: row.date,
+          currency: "USD",
+          baseCurrency: "GBP",
+          baseUnitsPerUnit: gbpPerUsd,
+          sourceUrl: row.sourceUrl,
+        });
+      }
+    } else if (targetCurrency === "EUR") {
+      rates.push({
+        date: row.date,
+        currency: "GBP",
+        baseCurrency: "EUR",
+        baseUnitsPerUnit: divideDecimals("1", row.gbpPerEur, 6),
+        sourceUrl: row.sourceUrl,
+      });
+      if (usdPerEur) {
+        rates.push({
+          date: row.date,
+          currency: "USD",
+          baseCurrency: "EUR",
+          baseUnitsPerUnit: divideDecimals("1", usdPerEur, 6),
+          sourceUrl: row.sourceUrl,
+        });
+      }
+    } else if (targetCurrency === "USD") {
+      if (usdPerEur) {
+        rates.push({
+          date: row.date,
+          currency: "EUR",
+          baseCurrency: "USD",
+          baseUnitsPerUnit: usdPerEur,
+          sourceUrl: row.sourceUrl,
+        });
+        // Avoid double-rounding legacy rows that only have gbpPerUsd: (gbpPerEur / gbpPerUsd) / gbpPerEur === 1 / gbpPerUsd.
+        const usdPerGbp = row.usdPerEur
+          ? divideDecimals(row.usdPerEur, row.gbpPerEur, 6)
+          : row.gbpPerUsd
+            ? divideDecimals("1", row.gbpPerUsd, 6)
+            : divideDecimals(usdPerEur, row.gbpPerEur, 6);
+        rates.push({
+          date: row.date,
+          currency: "GBP",
+          baseCurrency: "USD",
+          baseUnitsPerUnit: usdPerGbp,
+          sourceUrl: row.sourceUrl,
+        });
+      }
     }
   }
-  if (!rates.length) throw new Error("ECB GBP reference rates unavailable.");
   return rates.sort((a, b) => a.date.localeCompare(b.date) || a.currency.localeCompare(b.currency));
 }
 
-export async function fetchEcbHistory(fetcher: typeof fetch = fetch): Promise<ReportingRate[]> {
+export function parseEcbHistory(archive: Uint8Array): ReportingRate[] {
+  return ecbRatesForTargetCurrency(parseEcbDailyRows(archive), "GBP");
+}
+
+async function downloadEcbArchive(fetcher: typeof fetch = fetch): Promise<Uint8Array> {
   const response = await fetcher(ECB_HISTORY_URL, {
     signal: AbortSignal.timeout(ECB_FETCH_TIMEOUT_MS),
     cache: "no-store",
@@ -123,5 +222,13 @@ export async function fetchEcbHistory(fetcher: typeof fetch = fetch): Promise<Re
     archive.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return parseEcbHistory(archive);
+  return archive;
+}
+
+export async function fetchEcbDailyRows(fetcher: typeof fetch = fetch): Promise<EcbDailyRow[]> {
+  return parseEcbDailyRows(await downloadEcbArchive(fetcher));
+}
+
+export async function fetchEcbHistory(fetcher: typeof fetch = fetch): Promise<ReportingRate[]> {
+  return parseEcbHistory(await downloadEcbArchive(fetcher));
 }

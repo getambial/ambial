@@ -13,7 +13,13 @@ import {
   Feedback,
   Input,
 } from "@/components/ui";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import {
+  CALENDAR_YEAR_END,
+  endOfLastFinancialQuarter,
+  endOfLastFinancialYear,
+} from "@/lib/financial-year";
 import { formatDate } from "@/lib/format";
 import type { PeriodLockEvent, PeriodLockSummary } from "@/lib/period-locks";
 import { LockPeriodDialog } from "./lock-period-dialog";
@@ -21,13 +27,6 @@ import { LockPeriodDialog } from "./lock-period-dialog";
 function endOfLastMonth(todayIso: string): string {
   const [year, month] = todayIso.split("-").map(Number);
   const date = new Date(Date.UTC(year ?? 2026, (month ?? 1) - 1, 0));
-  return date.toISOString().slice(0, 10);
-}
-
-function endOfLastQuarter(todayIso: string): string {
-  const [year, month] = todayIso.split("-").map(Number);
-  const currentQuarter = Math.floor(((month ?? 1) - 1) / 3);
-  const date = new Date(Date.UTC(year ?? 2026, currentQuarter * 3, 0));
   return date.toISOString().slice(0, 10);
 }
 
@@ -48,10 +47,13 @@ function formatHistoryEntry(event: PeriodLockEvent): string {
 
 export function LockDateSettings({ initial }: { initial: PeriodLockSummary }) {
   const router = useRouter();
+  const shell = useOptionalShell();
   const dateId = useId();
   const today = new Date().toISOString().slice(0, 10);
+  const fye = shell?.company.financialYearEnd ?? CALENDAR_YEAR_END;
   const lastMonthEnd = endOfLastMonth(today);
-  const lastQuarterEnd = endOfLastQuarter(today);
+  const lastQuarterEnd = endOfLastFinancialQuarter(today, fye);
+  const lastYearEnd = endOfLastFinancialYear(today, fye);
 
   const [summary, setSummary] = useState<PeriodLockSummary>(initial);
   const [draftDate, setDraftDate] = useState(initial.lockDate ?? lastMonthEnd);
@@ -138,6 +140,16 @@ export function LockDateSettings({ initial }: { initial: PeriodLockSummary }) {
               }}
             >
               {t("company.lockDateEndOfLastQuarter")} ({formatDate(lastQuarterEnd)})
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setDraftDate(lastYearEnd);
+                setNotice("");
+              }}
+            >
+              {t("company.lockDateEndOfLastYear")} ({formatDate(lastYearEnd)})
             </Button>
           </div>
 

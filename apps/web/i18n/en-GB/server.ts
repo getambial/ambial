@@ -176,6 +176,10 @@ export default {
   periodLockNoteTooLong: "Lock date notes must be 500 characters or fewer.",
   periodLockVatSettingsBlocked:
     "Cannot change VAT registration settings affecting dates on or before your lock date ({lockDate}). Unlock the period in Settings first, or set a VAT registration date after {lockDate}.",
+  periodLockReportingCurrencyBlocked:
+    "Cannot change reporting currency while your books are locked up to {lockDate}. Unlock the period in Settings first.",
+  reportingCurrencyInvalid: "Choose GBP, EUR or USD as your reporting currency.",
+  financialYearEndInvalid: "Choose a valid financial year-end date.",
   periodLockStatementBlocked:
     "This statement contains new transactions dated on or before your lock date ({lockDate}), starting on {date}. Unlock the period in Settings to import historical rows.",
 } as const;

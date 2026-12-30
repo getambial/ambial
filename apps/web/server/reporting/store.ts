@@ -4,13 +4,14 @@ import { parseMoney, serializeMoney, type Currency } from "@ambial/core/money";
 import { reportPerformance } from "@ambial/core/reporting";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
+import { isAppCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { ApprovedExpense } from "../../lib/expenses";
 import type { ProfitAndLossReport, ReportOverview, ReportPeriod } from "../../lib/reports";
 import { InvoiceStoreError } from "../invoice-store";
-import { sterlingValuation } from "./sterling-valuation";
 import { loadEcbRates } from "./fx";
 import { overview, spendingByCategory } from "./overview";
+import { reportingValuation } from "./sterling-valuation";
 import {
   economicExpenses,
   type ExpenseSource,
@@ -186,10 +187,11 @@ export function reportingStore(database: Pool, readRates = loadEcbRates) {
           ...(await queryProfitAndLossSnapshot(client, companyId, period)),
         }),
       );
-      const valuation =
-        reportingCurrency === "GBP"
-          ? await sterlingValuation(report, (from, to) => readRates(database, from, to))
-          : null;
+      const valuation = isAppCurrency(reportingCurrency)
+        ? await reportingValuation(report, reportingCurrency, (from, to) =>
+            readRates(database, from, to, reportingCurrency),
+          )
+        : null;
       return { ...report, valuation };
     },
   };

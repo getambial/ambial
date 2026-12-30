@@ -29,12 +29,16 @@ export default async function CompanySettingsPage({
     loadOpeningBalances(user.id, companyId),
     loadPeriodLock(user.id, companyId),
   ]);
+  const today = new Date().toISOString().slice(0, 10);
   return (
     <CompanySettings
       key={company.id}
       companyName={company.name}
       businessProfile={company.businessProfile}
       vatSettings={company.vatSettings}
+      reportingCurrency={company.reportingCurrency}
+      financialYearEnd={company.financialYearEnd}
+      today={today}
       categories={categories}
       seller={seller}
       openingBalances={openingBalances}

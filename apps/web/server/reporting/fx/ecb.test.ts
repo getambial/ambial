@@ -1,6 +1,13 @@
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
-import { ECB_HISTORY_URL, fetchEcbHistory, parseEcbHistory } from "./ecb";
+import {
+  divideDecimals,
+  ECB_HISTORY_URL,
+  ecbRatesForTargetCurrency,
+  fetchEcbHistory,
+  parseEcbDailyRows,
+  parseEcbHistory,
+} from "./ecb";
 
 vi.mock("server-only", () => ({}));
 
@@ -71,6 +78,70 @@ describe("ECB daily reference rate source", () => {
       signal: expect.any(AbortSignal),
       cache: "no-store",
     });
+  });
+
+  it("derives exact EUR-base and USD-base reporting rates from raw ECB daily rows", () => {
+    const daily = parseEcbDailyRows(archive("Date,USD,GBP,\n2026-12-07,1.25,0.80,\n"));
+    expect(ecbRatesForTargetCurrency(daily, "EUR")).toEqual([
+      {
+        date: "2026-12-07",
+        currency: "GBP",
+        baseCurrency: "EUR",
+        baseUnitsPerUnit: "1.25",
+        sourceUrl: ECB_HISTORY_URL,
+      },
+      {
+        date: "2026-12-07",
+        currency: "USD",
+        baseCurrency: "EUR",
+        baseUnitsPerUnit: "0.8",
+        sourceUrl: ECB_HISTORY_URL,
+      },
+    ]);
+    expect(ecbRatesForTargetCurrency(daily, "USD")).toEqual([
+      {
+        date: "2026-12-07",
+        currency: "EUR",
+        baseCurrency: "USD",
+        baseUnitsPerUnit: "1.25",
+        sourceUrl: ECB_HISTORY_URL,
+      },
+      {
+        date: "2026-12-07",
+        currency: "GBP",
+        baseCurrency: "USD",
+        baseUnitsPerUnit: "1.5625",
+        sourceUrl: ECB_HISTORY_URL,
+      },
+    ]);
+  });
+
+  it("validates divideDecimals inputs, rounds half-away-from-zero and avoids double-rounding legacy USD cross-rates", () => {
+    expect(divideDecimals("1", "2", 0)).toBe("1");
+    expect(divideDecimals("1", "3", 6)).toBe("0.333333");
+    expect(divideDecimals("2", "3", 6)).toBe("0.666667");
+    expect(() => divideDecimals("1", "0", 6)).toThrow(RangeError);
+    expect(() => divideDecimals("0", "1", 6)).toThrow(RangeError);
+    expect(() => divideDecimals("-1.5", "1", 6)).toThrow(RangeError);
+    expect(() => divideDecimals("1", "1", -1)).toThrow(RangeError);
+    expect(() => divideDecimals("0.0000001", "1", 6)).toThrow(RangeError);
+
+    // Legacy row with usdPerEur: null must compute GBP -> USD as single-step 1 / 0.63 = 1.587302 (not 1.587301)
+    const legacyUsd = ecbRatesForTargetCurrency(
+      [
+        {
+          date: "2026-12-07",
+          gbpPerEur: "0.71",
+          usdPerEur: null,
+          gbpPerUsd: "0.63",
+          sourceUrl: ECB_HISTORY_URL,
+        },
+      ],
+      "USD",
+    );
+    expect(legacyUsd.find((r) => r.currency === "GBP")?.baseUnitsPerUnit).toBe("1.587302");
+
+    expect(() => ecbRatesForTargetCurrency([], "CHF" as unknown as "GBP")).toThrow(TypeError);
   });
 
   it("rejects failed responses, oversized archives and missing CSV files", async () => {

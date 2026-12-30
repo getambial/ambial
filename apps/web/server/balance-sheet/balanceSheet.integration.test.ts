@@ -113,7 +113,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
       "2026-11-02",
     ]);
     expect(report.cashValuation?.wallets[1]?.rate).toEqual(rate);
-    expect(readRates).toHaveBeenCalledWith(database, "2026-11-22", "2026-11-29");
+    expect(readRates).toHaveBeenCalledWith(database, "2026-11-22", "2026-11-29", "GBP");
   });
 
   it("recognizes issued receivables before a later bank payment rather than counting the payment as income", async () => {

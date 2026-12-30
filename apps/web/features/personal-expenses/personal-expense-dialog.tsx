@@ -59,7 +59,7 @@ export function PersonalExpenseDialog({
     supplier: extracted?.supplier ?? "",
     date: extracted?.date && extracted.date <= today ? extracted.date : today,
     amount: extractedAmount,
-    currency: (extractedCurrency ?? "GBP") as string,
+    currency: (extractedCurrency ?? shell?.company.reportingCurrency ?? "GBP") as string,
     category: "",
     vatRateId: "",
     purpose: "",

@@ -10,6 +10,7 @@ import {
 import { Button, Dialog, Feedback, Textarea } from "@/components/ui";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { CALENDAR_YEAR_END, financialYearContaining } from "@/lib/financial-year";
 import { formatDate } from "@/lib/format";
 import {
   isReopeningLock,
@@ -43,7 +44,11 @@ export function LockPeriodDialog({
     if (!targetLockDate) return path("/reports/vat-return");
     const clampedTo = targetLockDate <= today ? targetLockDate : today;
     const effective = company.vatSettings?.effectiveFrom;
-    const from = effective && effective <= clampedTo ? effective : `${clampedTo.slice(0, 4)}-01-01`;
+    const fyStart = financialYearContaining(
+      clampedTo,
+      company.financialYearEnd ?? CALENDAR_YEAR_END,
+    ).from;
+    const from = effective && effective <= clampedTo ? effective : fyStart;
     return path(
       `/reports/vat-return?from=${encodeURIComponent(from)}&to=${encodeURIComponent(clampedTo)}`,
     );

@@ -3,6 +3,8 @@
 import { createContext, type ReactNode, useCallback, useContext } from "react";
 
 import type { BusinessProfile } from "@/lib/business-profile";
+import type { AppCurrency } from "@/lib/currencies";
+import type { FinancialYearEnd } from "@/lib/financial-year";
 import type { VatSettings } from "@/lib/vat";
 
 export type ShellCompany = {
@@ -11,6 +13,8 @@ export type ShellCompany = {
   businessProfile?: BusinessProfile | null;
   vatSettings?: VatSettings;
   lockDate?: string | null;
+  reportingCurrency?: AppCurrency;
+  financialYearEnd?: FinancialYearEnd;
 };
 
 type ShellValue = {

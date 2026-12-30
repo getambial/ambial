@@ -154,3 +154,45 @@ it("blocks invalid UK VAT check digits client-side and normalises valid GB field
     postalCode: "SW1A 1AA",
   });
 });
+
+it("resets an unsaved reporting currency edit when books become locked and still saves financial year end cleanly", async () => {
+  const company = { id: "studio", name: "Example Studio" };
+  const save = vi.fn(async (changes: CompanySettingsInput) => ({ data: changes }));
+  const baseProps = {
+    companyName: company.name,
+    businessProfile: { countryCode: "GB", businessType: "limited-company" } as const,
+    reportingCurrency: "GBP" as const,
+    financialYearEnd: { month: 12, day: 31 },
+    today: "2026-08-14",
+    seller: null,
+    categories: { revision: 1, items: [] },
+    save,
+  };
+
+  const { rerender } = render(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <CompanySettings {...baseProps} periodLock={{ lockDate: null, history: [] }} />
+    </ShellProvider>,
+  );
+
+  const currencySelect = screen.getByLabelText("Reporting currency") as HTMLSelectElement;
+  fireEvent.change(currencySelect, { target: { value: "EUR" } });
+  expect(currencySelect.value).toBe("EUR");
+
+  // Books are locked on the same page before Save: currency must revert to GBP and disable
+  rerender(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <CompanySettings {...baseProps} periodLock={{ lockDate: "2026-03-31", history: [] }} />
+    </ShellProvider>,
+  );
+  expect(currencySelect.disabled).toBe(true);
+  expect(currencySelect.value).toBe("GBP");
+
+  // Changing financial year end and saving must NOT submit reportingCurrency
+  fireEvent.click(screen.getByRole("button", { name: "31 Mar" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]?.[0]).toEqual({
+    financialYearEnd: { month: 3, day: 31 },
+  });
+});

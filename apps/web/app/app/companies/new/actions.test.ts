@@ -54,16 +54,75 @@ it("creates the selected company profile under the signed-in person", async () =
   await expect(createCompanyAction({ error: "" }, form("GB", "limited-company"))).rejects.toThrow(
     "redirect:/app/companies/new-company",
   );
-  expect(boundary.createCompany).toHaveBeenCalledWith("signed-in-user", "Synthetic company", {
-    countryCode: "GB",
-    businessType: "limited-company",
-  });
+  expect(boundary.createCompany).toHaveBeenCalledWith(
+    "signed-in-user",
+    "Synthetic company",
+    {
+      countryCode: "GB",
+      businessType: "limited-company",
+    },
+    {
+      reportingCurrency: "GBP",
+      financialYearEnd: { month: 3, day: 31 },
+    },
+  );
 
   await expect(createCompanyAction({ error: "" }, form("GB", "sole-trader"))).rejects.toThrow(
     "redirect:/app/companies/new-company",
   );
-  expect(boundary.createCompany).toHaveBeenLastCalledWith("signed-in-user", "Synthetic company", {
-    countryCode: "GB",
-    businessType: "sole-trader",
+  expect(boundary.createCompany).toHaveBeenLastCalledWith(
+    "signed-in-user",
+    "Synthetic company",
+    {
+      countryCode: "GB",
+      businessType: "sole-trader",
+    },
+    {
+      reportingCurrency: "GBP",
+      financialYearEnd: { month: 4, day: 5 },
+    },
+  );
+
+  const custom = form("GB", "limited-company");
+  custom.set("reportingCurrency", "EUR");
+  custom.set("financialYearEndMonth", "6");
+  custom.set("financialYearEndDay", "30");
+  await expect(createCompanyAction({ error: "" }, custom)).rejects.toThrow(
+    "redirect:/app/companies/new-company",
+  );
+  expect(boundary.createCompany).toHaveBeenLastCalledWith(
+    "signed-in-user",
+    "Synthetic company",
+    {
+      countryCode: "GB",
+      businessType: "limited-company",
+    },
+    {
+      reportingCurrency: "EUR",
+      financialYearEnd: { month: 6, day: 30 },
+    },
+  );
+});
+
+it("rejects invalid reporting currencies and impossible or partial financial year-end dates", async () => {
+  const badCurrency = form("GB", "limited-company");
+  badCurrency.set("reportingCurrency", "JPY");
+  expect(await createCompanyAction({ error: "" }, badCurrency)).toEqual({
+    error: "Choose a valid reporting currency and financial year-end date.",
   });
+
+  const badDate = form("GB", "limited-company");
+  badDate.set("financialYearEndMonth", "2");
+  badDate.set("financialYearEndDay", "30");
+  expect(await createCompanyAction({ error: "" }, badDate)).toEqual({
+    error: "Choose a valid reporting currency and financial year-end date.",
+  });
+
+  const halfFye = form("GB", "limited-company");
+  halfFye.set("financialYearEndMonth", "6");
+  expect(await createCompanyAction({ error: "" }, halfFye)).toEqual({
+    error: "Choose a valid reporting currency and financial year-end date.",
+  });
+
+  expect(boundary.createCompany).not.toHaveBeenCalled();
 });

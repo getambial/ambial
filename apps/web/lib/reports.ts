@@ -22,7 +22,7 @@ export type BalanceSheetIssue =
   | "statement-gap";
 
 export type CashValuation = {
-  currency: "GBP";
+  currency: Currency;
   asOf: string;
   total: SerializedMoney | null;
   missingCount: number;
