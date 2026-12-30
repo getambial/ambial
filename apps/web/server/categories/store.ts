@@ -7,6 +7,7 @@ import { categoryGroups, type CategoryList, type CompanySettingsInput } from "..
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
 import { getCountryTaxSchedule, isVatSettings } from "../../lib/vat";
+import { formatDate } from "../../lib/format";
 
 import { StoreError } from "@/server/store-error";
 
@@ -140,14 +141,40 @@ export function categoryStore(database: Pool) {
             registered: input.vatSettings.registered,
             effectiveFrom: input.vatSettings.registered ? input.vatSettings.effectiveFrom : null,
           };
-          if (normalizedVat.registered) {
-            const companyRow = await client.query<{ country_code: string | null }>(
-              "SELECT country_code FROM company WHERE id = $1",
-              [companyId],
-            );
-            const countryCode = companyRow.rows[0]?.country_code ?? null;
-            if (!getCountryTaxSchedule(countryCode)) {
-              throw new CategoryStoreError("validation", t("server.vatCountryRequired"));
+          const companyRow = await client.query<{
+            country_code: string | null;
+            vat_registered: boolean;
+            vat_effective_from: string | null;
+            lock_date: string | null;
+          }>(
+            `SELECT country_code, vat_registered, vat_effective_from::text,
+                    to_jsonb(c)->>'books_locked_through' AS lock_date
+             FROM company c WHERE c.id = $1 FOR UPDATE`,
+            [companyId],
+          );
+          const current = companyRow.rows[0];
+          const countryCode = current?.country_code ?? null;
+          if (normalizedVat.registered && !getCountryTaxSchedule(countryCode)) {
+            throw new CategoryStoreError("validation", t("server.vatCountryRequired"));
+          }
+          const lockDate = current?.lock_date ?? null;
+          if (lockDate && current) {
+            const unchanged =
+              current.vat_registered === normalizedVat.registered &&
+              current.vat_effective_from === normalizedVat.effectiveFrom;
+            if (!unchanged) {
+              const prevAffectedLock =
+                current.vat_registered &&
+                (!current.vat_effective_from || current.vat_effective_from <= lockDate);
+              const nextAffectsLock =
+                normalizedVat.registered &&
+                (!normalizedVat.effectiveFrom || normalizedVat.effectiveFrom <= lockDate);
+              if (prevAffectedLock || nextAffectsLock) {
+                throw new CategoryStoreError(
+                  "conflict",
+                  t("server.periodLockVatSettingsBlocked", { lockDate: formatDate(lockDate) }),
+                );
+              }
             }
           }
           await client.query(

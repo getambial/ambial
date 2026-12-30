@@ -3,7 +3,7 @@ import type { Currency } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { lockLoanAccount } from "./account";
 import { DirectorLoanError } from "./error";
 
@@ -28,6 +28,7 @@ export async function reverseDirectorLoanAdvance(
   input: ReverseDirectorLoanInput,
 ): Promise<void> {
   const reason = validateReason(input.reason);
+  const lockDate = await readCompanyLockDate(client, companyId);
   const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
     "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, input.transactionId],
@@ -37,9 +38,8 @@ export async function reverseDirectorLoanAdvance(
   if (tx.evidence_hash !== input.evidenceHash) {
     throw new DirectorLoanError("conflict", t("server.receiptEvidenceChanged"));
   }
-  await assertPeriodOpen(
-    client,
-    companyId,
+  assertDatesAfterLock(
+    lockDate,
     tx.completed_date,
     (message) => new DirectorLoanError("conflict", message),
   );
@@ -117,6 +117,7 @@ export async function reverseDirectorLoanRepayment(
   input: ReverseDirectorLoanInput,
 ): Promise<void> {
   const reason = validateReason(input.reason);
+  const lockDate = await readCompanyLockDate(client, companyId);
   const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
     "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, input.transactionId],
@@ -126,9 +127,8 @@ export async function reverseDirectorLoanRepayment(
   if (tx.evidence_hash !== input.evidenceHash) {
     throw new DirectorLoanError("conflict", t("server.paymentEvidenceChanged"));
   }
-  await assertPeriodOpen(
-    client,
-    companyId,
+  assertDatesAfterLock(
+    lockDate,
     tx.completed_date,
     (message) => new DirectorLoanError("conflict", message),
   );

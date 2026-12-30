@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type { ChangeExpenseCategoriesInput } from "../../lib/expenses";
 import { activeExpenseCategory, ExpenseStoreError } from "./approval";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export async function changeExpenseCategories(
   client: PoolClient,
@@ -70,6 +70,7 @@ export async function changeExpenseCategories(
       throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
     return;
   }
+  const lockDate = await readCompanyLockDate(client, companyId);
   const transactionIds = transactions.map((row) => row.transactionId);
   const locked = await client.query<{
     id: string;
@@ -82,9 +83,8 @@ export async function changeExpenseCategories(
   );
   if (locked.rows.length !== transactions.length)
     throw new ExpenseStoreError("not-found", t("server.expenseCategoryChangeUnavailable"));
-  await assertPeriodOpen(
-    client,
-    companyId,
+  assertDatesAfterLock(
+    lockDate,
     locked.rows.map((row) => row.completed_date),
     (message) => new ExpenseStoreError("conflict", message),
   );

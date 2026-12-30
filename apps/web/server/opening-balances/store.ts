@@ -16,7 +16,7 @@ import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/a
 import { DirectorLoanError } from "../director-loans/error";
 
 import { StoreError } from "@/server/store-error";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export class OpeningBalanceError extends StoreError {}
 
@@ -195,9 +195,10 @@ export function openingBalanceStore(database: Pool) {
           throw new OpeningBalanceError("validation", t("server.openingAmountInvalid"));
         }
 
-        await assertPeriodOpen(
-          client,
-          companyId,
+        // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
+        const lockDate = await readCompanyLockDate(client, companyId);
+        assertDatesAfterLock(
+          lockDate,
           input.asOfDate,
           (message) => new OpeningBalanceError("conflict", message),
         );
@@ -215,9 +216,8 @@ export function openingBalanceStore(database: Pool) {
             [companyId, provider, account, input.currency],
           );
           if (existingWallet.rows[0]) {
-            await assertPeriodOpen(
-              client,
-              companyId,
+            assertDatesAfterLock(
+              lockDate,
               existingWallet.rows[0].as_of_date,
               (message) => new OpeningBalanceError("conflict", message),
             );
@@ -256,9 +256,8 @@ export function openingBalanceStore(database: Pool) {
           [companyId, userId, input.currency],
         );
         if (existingLoan.rows[0]) {
-          await assertPeriodOpen(
-            client,
-            companyId,
+          assertDatesAfterLock(
+            lockDate,
             existingLoan.rows[0].as_of_date,
             (message) => new OpeningBalanceError("conflict", message),
           );
@@ -290,6 +289,23 @@ export function openingBalanceStore(database: Pool) {
 
     async deleteOpeningBalance(userId: string, companyId: string, id: string): Promise<void> {
       return scoped(userId, companyId, async (client) => {
+        // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
+        const lockDate = await readCompanyLockDate(client, companyId);
+        const peek = await client.query<{
+          account_kind: "wallet" | "director-loan";
+          payer_user_id: string | null;
+          currency: Currency;
+        }>(
+          "SELECT account_kind, payer_user_id, currency FROM company_opening_balance WHERE company_id = $1 AND id = $2",
+          [companyId, id],
+        );
+        const target = peek.rows[0];
+        if (!target) {
+          throw new OpeningBalanceError("not-found", t("server.openingNotFound"));
+        }
+        if (target.account_kind === "director-loan" && target.payer_user_id) {
+          await lockLoanAccount(client, companyId, target.payer_user_id, target.currency);
+        }
         const existing = await client.query<{
           account_kind: "wallet" | "director-loan";
           payer_user_id: string | null;
@@ -303,15 +319,11 @@ export function openingBalanceStore(database: Pool) {
         if (!row) {
           throw new OpeningBalanceError("not-found", t("server.openingNotFound"));
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           row.as_of_date,
           (message) => new OpeningBalanceError("conflict", message),
         );
-        if (row.account_kind === "director-loan" && row.payer_user_id) {
-          await lockLoanAccount(client, companyId, row.payer_user_id, row.currency);
-        }
         await client.query(
           "DELETE FROM company_opening_balance WHERE company_id = $1 AND id = $2",
           [companyId, id],

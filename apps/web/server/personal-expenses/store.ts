@@ -13,7 +13,7 @@ import { companyTransaction } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
 import { activeExpenseCategory, ExpenseStoreError, resolveExpenseVat } from "../expenses/approval";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { PersonalExpenseError } from "./error";
 import { reversePersonalExpense } from "./reversal";
 import { personalExpenseDetails } from "./validation";
@@ -87,6 +87,7 @@ export function personalExpenseStore(database: Pool) {
     ): Promise<PersonalExpense> {
       return scoped(userId, companyId, async (client) => {
         const { details, hash } = personalExpenseDetails(input);
+        const lockDate = await readCompanyLockDate(client, companyId);
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           JSON.stringify(["personal-expense", companyId, userId, input.approvalId]),
         ]);
@@ -100,9 +101,8 @@ export function personalExpenseStore(database: Pool) {
             throw new PersonalExpenseError("conflict", t("personalStore.approvalChanged"));
           return expense(saved);
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           details.date,
           (message) => new PersonalExpenseError("conflict", message),
         );

@@ -32,6 +32,8 @@ export default {
   record: "Record expense",
   validation: "Enter the supplier, date, positive amount, category and business purpose.",
   dateInvalid: "Choose a valid payment date on or before today.",
+  dateLocked:
+    "This date is on or before your lock date ({date}). Choose a later date or unlock the period in Settings.",
   amountInvalid: "Enter a positive amount with up to two decimal places.",
   company: "Company",
   paidBy: "Paid by",

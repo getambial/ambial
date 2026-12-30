@@ -159,7 +159,7 @@ export default {
   demoWorkspaceBanner: "Demo workspace using synthetic books for {companyName}.",
   lockDateTitle: "Lock date",
   lockDateHelp:
-    "Prevent accidental approvals, imports, reversals or invoice edits on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipt PDFs can still be attached, and credit notes dated after the lock date remain allowed.",
+    "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",
   lockDateStatusLocked: "Locked up to {date}",
   lockDateStatusUnlocked: "Unlocked",
   lockDateLabel: "Lock books up to and including",
@@ -205,7 +205,6 @@ export default {
   lockDateUpdateFailed: "The lock date could not be updated. Please try again.",
   lockDateHistoryToggle:
     "{count, plural, one {Lock history (1 change)} other {Lock history (# changes)}}",
-  lockDateHistoryEmpty: "No lock date changes yet.",
   lockDateHistoryLocked: "Locked up to {date}",
   lockDateHistoryMoved: "Changed from {previous} to {date}",
   lockDateHistoryUnlocked: "Unlocked (was {previous})",

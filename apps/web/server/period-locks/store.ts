@@ -44,19 +44,16 @@ export async function readCompanyLockDate(
 }
 
 /**
- * Guards any financial mutation whose effective date(s) must fall after books_locked_through.
- * Pass a store-specific error constructor so existing action error handlers map conflict codes cleanly.
+ * Pure date assertion paired with `readCompanyLockDate` acquired at the start of a transaction.
+ * Acquiring `company FOR SHARE` before any advisory or child-row locks prevents lock-order deadlocks.
  */
-export async function assertPeriodOpen(
-  client: PoolClient,
-  companyId: string,
+export function assertDatesAfterLock(
+  lockDate: string | null,
   dates: string | readonly string[],
   createError: (message: string) => Error = (message) => new PeriodLockError("conflict", message),
-): Promise<void> {
-  const list = typeof dates === "string" ? [dates] : dates;
-  if (!list.length) return;
-  const lockDate = await readCompanyLockDate(client, companyId);
+): void {
   if (!lockDate) return;
+  const list = typeof dates === "string" ? [dates] : dates;
   for (const date of list) {
     if (date <= lockDate) {
       throw createError(
@@ -67,6 +64,23 @@ export async function assertPeriodOpen(
       );
     }
   }
+}
+
+/**
+ * Guards any financial mutation whose effective date(s) must fall after books_locked_through.
+ * Call only before acquiring child-row or advisory locks; otherwise call `readCompanyLockDate`
+ * first and check dates with `assertDatesAfterLock`.
+ */
+export async function assertPeriodOpen(
+  client: PoolClient,
+  companyId: string,
+  dates: string | readonly string[],
+  createError: (message: string) => Error = (message) => new PeriodLockError("conflict", message),
+): Promise<void> {
+  const list = typeof dates === "string" ? [dates] : dates;
+  if (!list.length) return;
+  const lockDate = await readCompanyLockDate(client, companyId);
+  assertDatesAfterLock(lockDate, list, createError);
 }
 
 async function queryHistory(client: PoolClient, companyId: string): Promise<PeriodLockEvent[]> {
@@ -195,17 +209,20 @@ export function periodLockStore(database: Pool) {
         );
         const draftInvoices = draftRes.rows[0]?.count ?? 0;
 
-        // 3) Unrated VAT items (only relevant when VAT-registered and on/after vat_effective_from)
+        // 3) Unrated VAT items (aligned with vatReturnStore: bank/personal expenses, issued invoices, and credit notes)
         let unratedVatItems = 0;
         if (vatRegistered && (!vatEffectiveFrom || throughDate >= vatEffectiveFrom)) {
           const vatFrom = vatEffectiveFrom ?? "0001-01-01";
-          const [bankUnrated, personalUnrated, issuedInvoices] = await Promise.all([
+          const [bankUnrated, personalUnrated, issuedInvoices, creditNotes] = await Promise.all([
             client.query<{ count: number }>(
               `SELECT count(*)::integer AS count
-               FROM current_statement_expense
-               WHERE company_id = $1
-                 AND expense_date BETWEEN $2::date AND $3::date
-                 AND vat_rate_id IS NULL`,
+               FROM current_statement_expense e
+               WHERE e.company_id = $1
+                 AND e.expense_date BETWEEN $2::date AND $3::date
+                 AND e.vat_rate_id IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM active_director_loan_repayment r WHERE r.company_id = e.company_id AND r.transaction_id = e.transaction_id)
+                 AND NOT EXISTS (SELECT 1 FROM active_director_loan_advance a WHERE a.company_id = e.company_id AND a.transaction_id = e.transaction_id)
+                 AND NOT EXISTS (SELECT 1 FROM active_invoice_payment_match m WHERE m.company_id = e.company_id AND m.transaction_id = e.transaction_id)`,
               [companyId, vatFrom, throughDate],
             ),
             client.query<{ count: number }>(
@@ -226,15 +243,21 @@ export function periodLockStore(database: Pool) {
                WHERE i.company_id = $1
                  AND i.number IS NOT NULL
                  AND i.terms->>'issueDate' BETWEEN $2 AND $3
-                 AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
-                 AND NOT EXISTS (SELECT 1 FROM invoice_credit_note cn WHERE cn.company_id = i.company_id AND cn.invoice_id = i.id)`,
+                 AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)`,
+              [companyId, vatFrom, throughDate],
+            ),
+            client.query<{ terms: Invoice }>(
+              `SELECT cn.terms
+               FROM invoice_credit_note cn
+               WHERE cn.company_id = $1
+                 AND cn.issue_date BETWEEN $2::date AND $3::date`,
               [companyId, vatFrom, throughDate],
             ),
           ]);
           unratedVatItems += bankUnrated.rows[0]?.count ?? 0;
           unratedVatItems += personalUnrated.rows[0]?.count ?? 0;
-          for (const inv of issuedInvoices.rows) {
-            const sections = inv.terms.sections ?? [];
+          for (const doc of [...issuedInvoices.rows, ...creditNotes.rows]) {
+            const sections = doc.terms.sections ?? [];
             const lines = sections.flatMap((section) => section.lines);
             if (!lines.length || lines.some((line) => !line.tax)) {
               unratedVatItems += 1;
@@ -272,7 +295,7 @@ export function periodLockStore(database: Pool) {
       }
       const trimmedReason = rawReason?.trim() || null;
       if (trimmedReason && trimmedReason.length > MAX_LOCK_REASON_LENGTH) {
-        throw new PeriodLockError("validation", t("server.periodLockReasonRequired"));
+        throw new PeriodLockError("validation", t("server.periodLockNoteTooLong"));
       }
 
       return scoped(userId, companyId, async (client) => {

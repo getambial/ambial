@@ -21,7 +21,7 @@ import { DirectorLoanError } from "../director-loans/error";
 import { activeExpenseCategory, ExpenseStoreError } from "../expenses/approval";
 import { findActiveClassification } from "../imports/classification-guard";
 import { eligibleBankTreatments } from "../imports/statement-treatment";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { BankTreatmentError } from "./error";
 
 const validKinds = new Set<BankTreatmentKind>([
@@ -147,6 +147,7 @@ export function bankTreatmentStore(database: Pool) {
           };
         }
 
+        const lockDate = await readCompanyLockDate(client, companyId);
         const txResult = await client.query<{
           evidence: SerializedStatementRow;
           evidence_hash: string;
@@ -160,9 +161,8 @@ export function bankTreatmentStore(database: Pool) {
         if (tx.evidence_hash !== input.evidenceHash) {
           throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           tx.evidence.completedDate,
           (message) => new BankTreatmentError("conflict", message),
         );
@@ -258,6 +258,7 @@ export function bankTreatmentStore(database: Pool) {
         ) {
           throw new BankTreatmentError("validation", t("server.treatmentNotFound"));
         }
+        const lockDate = await readCompanyLockDate(client, companyId);
         const tx = await client.query<{ evidence_hash: string; completed_date: string }>(
           "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, input.transactionId],
@@ -267,9 +268,8 @@ export function bankTreatmentStore(database: Pool) {
         if (tx.rows[0].evidence_hash !== input.evidenceHash) {
           throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           tx.rows[0].completed_date,
           (message) => new BankTreatmentError("conflict", message),
         );
@@ -321,6 +321,7 @@ export function bankTreatmentStore(database: Pool) {
         ) {
           throw new BankTreatmentError("validation", t("server.expenseNotFoundToReverse"));
         }
+        const lockDate = await readCompanyLockDate(client, companyId);
         const tx = await client.query<{ evidence_hash: string; completed_date: string }>(
           "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, input.transactionId],
@@ -330,9 +331,8 @@ export function bankTreatmentStore(database: Pool) {
         if (tx.rows[0].evidence_hash !== input.evidenceHash) {
           throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           tx.rows[0].completed_date,
           (message) => new BankTreatmentError("conflict", message),
         );

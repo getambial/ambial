@@ -12,7 +12,12 @@ CREATE TABLE company_period_lock_event (
   changed_by text NOT NULL REFERENCES "user"(id),
   changed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CHECK (previous_lock_date IS DISTINCT FROM new_lock_date),
-  CHECK (reason IS NULL OR length(btrim(reason)) BETWEEN 1 AND 500)
+  CHECK (reason IS NULL OR length(btrim(reason)) BETWEEN 1 AND 500),
+  CHECK (
+    previous_lock_date IS NULL
+    OR (new_lock_date IS NOT NULL AND new_lock_date > previous_lock_date)
+    OR reason IS NOT NULL
+  )
 );
 
 CREATE INDEX company_period_lock_event_company_idx

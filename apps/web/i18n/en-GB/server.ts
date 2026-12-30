@@ -173,6 +173,9 @@ export default {
   periodLockDateInvalid: "Choose a valid calendar lock date.",
   periodLockReasonRequired:
     "Enter a reason (1 to 500 characters) when unlocking or moving the lock date earlier.",
+  periodLockNoteTooLong: "Lock date notes must be 500 characters or fewer.",
+  periodLockVatSettingsBlocked:
+    "Cannot change VAT registration settings affecting dates on or before your lock date ({lockDate}). Unlock the period in Settings first, or set a VAT registration date after {lockDate}.",
   periodLockStatementBlocked:
     "This statement contains new transactions dated on or before your lock date ({lockDate}), starting on {date}. Unlock the period in Settings to import historical rows.",
 } as const;

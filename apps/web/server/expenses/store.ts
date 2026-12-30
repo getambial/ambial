@@ -13,7 +13,7 @@ import type {
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
 import { statementExpenseAmount } from "../imports/expense-amount";
@@ -79,6 +79,7 @@ export function expenseStore(database: Pool) {
     ): Promise<ApprovedExpense> {
       return scoped(userId, companyId, async (client) => {
         const expenseDescription = validateExpenseDetails(input);
+        const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<{
           evidence: SerializedStatementRow;
           evidence_hash: string;
@@ -107,9 +108,8 @@ export function expenseStore(database: Pool) {
             throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
           return approved(saved);
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           row.evidence.completedDate,
           (message) => new ExpenseStoreError("conflict", message),
         );

@@ -26,7 +26,7 @@ import {
 } from "../imports/stripe/read-payouts";
 
 import { StoreError } from "@/server/store-error";
-import { assertPeriodOpen } from "../period-locks/store";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export class StripePayoutError extends StoreError {}
 
@@ -323,6 +323,7 @@ export function stripePayoutStore(database: Pool) {
           return;
         }
 
+        const lockDate = await readCompanyLockDate(client, companyId);
         const txRes = await client.query<{
           evidence: SerializedStatementRow;
           evidence_hash: string;
@@ -336,9 +337,8 @@ export function stripePayoutStore(database: Pool) {
         if (tx.evidence_hash !== input.evidenceHash) {
           throw new StripePayoutError("conflict", t("server.transactionEvidenceChanged"));
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           tx.evidence.completedDate,
           (message) => new StripePayoutError("conflict", message),
         );
@@ -401,6 +401,7 @@ export function stripePayoutStore(database: Pool) {
         if (!reason || reason.length > MAX_REVERSAL_REASON_LENGTH) {
           throw new StripePayoutError("validation", t("server.reversalReasonRequired"));
         }
+        const lockDate = await readCompanyLockDate(client, companyId);
         const tx = await client.query<{ evidence_hash: string; completed_date: string }>(
           "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, input.transactionId],
@@ -410,9 +411,8 @@ export function stripePayoutStore(database: Pool) {
         if (tx.rows[0].evidence_hash !== input.evidenceHash) {
           throw new StripePayoutError("conflict", t("server.transactionEvidenceChanged"));
         }
-        await assertPeriodOpen(
-          client,
-          companyId,
+        assertDatesAfterLock(
+          lockDate,
           tx.rows[0].completed_date,
           (message) => new StripePayoutError("conflict", message),
         );

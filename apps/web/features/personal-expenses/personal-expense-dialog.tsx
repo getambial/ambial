@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { PersonalExpense, RecordPersonalExpenseInput } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
 import { getCountryVatRates } from "@/lib/vat";
@@ -36,6 +37,7 @@ export function PersonalExpenseDialog({
   const vatRates = shell?.company.vatSettings?.registered
     ? getCountryVatRates(shell.company.businessProfile?.countryCode)
     : [];
+  const lockDate = shell?.company.lockDate ?? null;
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
   const extractedCurrency = extracted?.total
@@ -82,6 +84,10 @@ export function PersonalExpenseDialog({
       setError(t("personal.dateInvalid"));
       return;
     }
+    if (lockDate && isDateLocked(fields.date, lockDate)) {
+      setError(t("personal.dateLocked", { date: formatDate(lockDate) }));
+      return;
+    }
     try {
       const currency = appCurrencies.find((value) => value === fields.currency);
       if (!currency) throw new Error();
@@ -107,13 +113,13 @@ export function PersonalExpenseDialog({
   async function record() {
     if (!proposal || !confirmed || pending) return;
     setPending(true);
-    setAttempted(true);
     setError("");
     try {
       const result = await recordPersonalExpenseAction(companyId, proposal);
       if ("error" in result) setError(result.error);
       else onRecorded(result.data);
     } catch {
+      setAttempted(true);
       setError(t("personal.uncertain"));
     } finally {
       setPending(false);

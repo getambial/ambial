@@ -8,7 +8,7 @@ import {
   updatePeriodLockAction,
 } from "@/app/app/companies/[companyId]/settings/period-lock-actions";
 import { Button, Dialog, Feedback, Textarea } from "@/components/ui";
-import { useCompany } from "@/features/shell/shell-context";
+import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import {
@@ -36,7 +36,18 @@ export function LockPeriodDialog({
   onUpdated: (summary: PeriodLockSummary) => void;
 }) {
   const { companyId, companyName, path } = useCompany();
+  const { company } = useShell();
   const reasonId = useId();
+  const today = new Date().toISOString().slice(0, 10);
+  const vatReturnHref = (() => {
+    if (!targetLockDate) return path("/reports/vat-return");
+    const clampedTo = targetLockDate <= today ? targetLockDate : today;
+    const effective = company.vatSettings?.effectiveFrom;
+    const from = effective && effective <= clampedTo ? effective : `${clampedTo.slice(0, 4)}-01-01`;
+    return path(
+      `/reports/vat-return?from=${encodeURIComponent(from)}&to=${encodeURIComponent(clampedTo)}`,
+    );
+  })();
   const reopening = isReopeningLock(currentLockDate, targetLockDate);
   const unlocking = targetLockDate === null;
   const [reason, setReason] = useState("");
@@ -144,7 +155,7 @@ export function LockPeriodDialog({
                   {readiness.data.pendingBankTransactions > 0 ? (
                     <li>
                       <Link
-                        href={path("/transactions")}
+                        href={path("/transactions?view=review")}
                         className="font-medium underline"
                         onClick={onClose}
                       >
@@ -170,7 +181,7 @@ export function LockPeriodDialog({
                   {readiness.data.unratedVatItems > 0 ? (
                     <li>
                       <Link
-                        href={path(`/reports/vat-return?to=${encodeURIComponent(targetLockDate)}`)}
+                        href={vatReturnHref}
                         className="font-medium underline"
                         onClick={onClose}
                       >
@@ -218,7 +229,7 @@ export function LockPeriodDialog({
             variant={reopening ? "secondary" : "primary"}
             leadingIcon={reopening ? <LockOpen /> : <Lock />}
             loading={pending}
-            disabled={reopening && !reason.trim()}
+            disabled={(reopening && !reason.trim()) || readiness.status === "loading"}
             onClick={() => void submit()}
           >
             {confirmLabel}

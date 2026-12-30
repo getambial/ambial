@@ -4,7 +4,13 @@ import type { UpdateLockDateInput } from "../../lib/period-locks";
 import { getDatabase } from "../database";
 import { periodLockStore } from "./store";
 
-export { assertPeriodOpen, PeriodLockError, periodLockStore, readCompanyLockDate } from "./store";
+export {
+  assertDatesAfterLock,
+  assertPeriodOpen,
+  PeriodLockError,
+  periodLockStore,
+  readCompanyLockDate,
+} from "./store";
 
 export async function loadPeriodLock(userId: string, companyId: string) {
   return periodLockStore(getDatabase()).loadPeriodLock(userId, companyId);
