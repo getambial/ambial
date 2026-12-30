@@ -4,17 +4,23 @@ import { MoneyAmount } from "@/components/money/money-amount";
 import { Landmark, Upload } from "lucide-react";
 import { ButtonLink, EmptyState, PageHeader, Panel, SummaryList } from "@/components/ui";
 import { CompanyPage } from "@/features/shell/company-page";
-import type { ImportedWallet } from "@/lib/statement-import";
+import type { BankConnectionView, BankConnectorDescriptor } from "@/lib/bank-sync";
 import { formatDate } from "@/lib/format";
+import type { ImportedWallet } from "@/lib/statement-import";
+import { ConnectedFeeds } from "./connected-feeds";
 import { WalletTable, walletKey } from "./wallet-table";
 
 export function BankAccountsScreen({
   companyId,
   wallets,
+  connections = [],
+  connectors = [],
   selectedWalletKey,
 }: {
   companyId: string;
   wallets: ImportedWallet[];
+  connections?: BankConnectionView[];
+  connectors?: BankConnectorDescriptor[];
   selectedWalletKey?: string;
 }) {
   const base = `/app/companies/${companyId}`;
@@ -44,6 +50,9 @@ export function BankAccountsScreen({
           </>
         }
       />
+      {connectors.length > 0 ? (
+        <ConnectedFeeds companyId={companyId} connections={connections} connectors={connectors} />
+      ) : null}
       {selected ? (
         <div className="grid gap-6">
           <div className="rounded-lg border border-border">
@@ -95,7 +104,11 @@ export function BankAccountsScreen({
           <EmptyState
             icon={<Landmark />}
             title={t("banking.noBankAccountsYet")}
-            description={t("banking.importARevolutBusinessCsvToSeeIts")}
+            description={
+              connectors.length > 0
+                ? t("banking.connectFeedOrImportHint")
+                : t("banking.importARevolutBusinessCsvToSeeIts")
+            }
             action={
               <ButtonLink
                 href={`${base}/bank-accounts/import`}

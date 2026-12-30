@@ -1,7 +1,8 @@
-import { t } from "@/i18n";
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { BankAccountsScreen } from "@/features/bank-accounts/bank-accounts-screen";
+import { t } from "@/i18n";
+import { BankSyncError, listAvailableConnectors, listBankConnections } from "@/server/bank-sync";
 import { listWallets, StatementImportError } from "@/server/imports/statements";
 import { getUser } from "@/server/session";
 
@@ -17,15 +18,26 @@ export default async function BankAccountsPage({
   const user = await getUser();
   if (!user) redirect("/app/login");
   const { companyId } = await params;
-  const wallets = await listWallets(user.id, companyId).catch((error: unknown) => {
-    if (error instanceof StatementImportError && error.code === "not-found") notFound();
+  const [wallets, connections] = await Promise.all([
+    listWallets(user.id, companyId),
+    listBankConnections(user.id, companyId),
+  ]).catch((error: unknown) => {
+    if (
+      (error instanceof StatementImportError || error instanceof BankSyncError) &&
+      error.code === "not-found"
+    ) {
+      notFound();
+    }
     throw error;
   });
+  const connectors = listAvailableConnectors();
   const { wallet } = await searchParams;
   return (
     <BankAccountsScreen
       companyId={companyId}
       wallets={wallets}
+      connections={connections}
+      connectors={connectors}
       selectedWalletKey={typeof wallet === "string" ? wallet : undefined}
     />
   );

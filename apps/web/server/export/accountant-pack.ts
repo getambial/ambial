@@ -278,6 +278,7 @@ export function accountantPackStore(
                 period.to,
                 (from, to) => readRates(database, from, to, reportingCurrency),
                 reportingCurrency,
+                balanceSnapshot.syncedBalances,
               ),
             }
           : {}),

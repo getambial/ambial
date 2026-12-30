@@ -112,4 +112,55 @@ export default {
   stripeNoNewBatches: "All payout batches in this file have already been imported.",
   stripeMatchHint:
     "Match imported payout batches to incoming bank deposits under Transactions → To review.",
+  connectedFeeds: "Connected feeds",
+  connectedFeedsHelp:
+    "Connect bank accounts and payment processors for automatic background syncing, or import CSV statements manually.",
+  connectFeed: "Connect feed",
+  connectFeedTitle: "Connect a bank or payment feed",
+  connectFeedChooseProvider: "Choose a provider",
+  connectFeedTokenLabel: "Read-only access token",
+  connectFeedStarlingHint:
+    "Create a Personal Access Token in the Starling Developer Portal with account:read, balance:read and transaction:read scopes.",
+  connectFeedStripeHint:
+    "Create a restricted read-only key in Stripe with Balance, Payouts and Balance Transactions read permissions.",
+  connectFeedDisplayNameOptional: "Connection label (optional)",
+  connectFeedInitialHistory: "Initial history to sync",
+  connectFeedDays: "Last {days} days",
+  connectFeedDocsLink: "Provider setup docs",
+  connectFeedSubmit: "Connect and sync",
+  connectFeedComingSoon: "Coming next",
+  connectFeedSuccess:
+    "Connected. {imported, plural, one {1 item imported.} other {# items imported.}} {duplicates, plural, one {1 duplicate skipped.} other {# duplicates skipped.}}",
+  syncNow: "Sync now",
+  syncing: "Syncing…",
+  disconnectFeed: "Disconnect",
+  disconnectConfirmTitle: "Disconnect {name}?",
+  disconnectConfirmBody:
+    "This removes the stored credentials and stops automatic syncing. Transactions already imported into your books will remain untouched.",
+  feedStatusActive: "Active",
+  feedStatusNeedsReauth: "Reconnect required",
+  feedStatusError: "Sync error",
+  feedStatusDisconnected: "Disconnected",
+  feedLastSynced: "Last synced {date}",
+  feedNeverSynced: "Not synced yet",
+  feedAutoSyncEvery: "Auto-syncs every {minutes} min",
+  feedSyncHistory: "Recent sync runs ({count})",
+  feedRunSummary:
+    "{imported, plural, one {1 imported} other {# imported}}, {duplicates, plural, one {1 duplicate} other {# duplicates}}",
+  feedRunSkippedLocked:
+    "{count, plural, one {1 skipped (locked period)} other {# skipped (locked period)}}",
+  feedAccountSyncEnabled: "Syncing",
+  feedAccountSyncPaused: "Paused",
+  feedAccountPauseAction: "Pause sync for {account}",
+  feedAccountResumeAction: "Resume sync for {account}",
+  feedRunStatusSucceeded: "Succeeded",
+  feedRunStatusPartial: "Partial",
+  feedRunStatusFailed: "Failed",
+  reconnectFeed: "Update token",
+  reconnectFeedTitle: "Update token for {name}",
+  reconnectFeedSubmit: "Save token and sync",
+  feedNoConnections: "No live feeds connected yet.",
+  feedActionFailed: "The bank feed action could not be completed. Please try again.",
+  connectFeedOrImportHint:
+    "Connect a live bank feed above, or import a Revolut Business or bank statement CSV to see your wallets and transactions here.",
 } as const;

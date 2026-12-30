@@ -1,15 +1,20 @@
 import { MAX_RATE_AGE_DAYS, type ReportingRate, valueCashBalances } from "@ambial/core/reporting";
 import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
+import { isSyncedBankProvider } from "../../lib/statement-import";
 import { walletId } from "./evidence";
-import type { BankRow } from "./queries";
+import type { BankRow, SyncedWalletBalanceRow } from "./queries";
 
 export async function cashValuation(
   rows: readonly BankRow[],
   asOf: string,
   readRates: (from: string, to: string) => Promise<ReportingRate[]>,
   reportingCurrency: AppCurrency = "GBP",
+  syncedBalances: readonly SyncedWalletBalanceRow[] = [],
 ): Promise<CashValuation> {
+  const syncedByWallet = new Map(
+    syncedBalances.map((row) => [JSON.stringify([row.provider, row.account, row.currency]), row]),
+  );
   const grouped = new Map<string, BankRow[]>();
   for (const row of rows) {
     if (row.evidence.completedDate > asOf) continue;
@@ -21,29 +26,42 @@ export async function cashValuation(
   const wallets = [...grouped].map(([id, history]): CashValuation["wallets"][number] => {
     const latest = history.at(-1);
     if (!latest) throw new Error("Wallet evidence unavailable.");
-    const amount = latest.evidence.balance;
-    const date = latest.evidence.completedDate;
-    const day = history.filter((row) => row.evidence.completedDate === date);
+    const synced = isSyncedBankProvider(latest.provider) ? syncedByWallet.get(id) : undefined;
+    const rowHasBalance =
+      !latest.evidence.balanceMissing &&
+      Boolean(latest.evidence.balance) &&
+      latest.evidence.balance.currency === latest.evidence.amount.currency &&
+      /^-?\d+$/.test(latest.evidence.balance.minorUnits);
+    const amount = rowHasBalance
+      ? latest.evidence.balance
+      : synced
+        ? { currency: synced.currency, minorUnits: synced.minor_units }
+        : latest.evidence.balance;
+    const date = rowHasBalance
+      ? latest.evidence.completedDate
+      : synced
+        ? synced.observed_date
+        : latest.evidence.completedDate;
+    const day = history.filter(
+      (row) => row.evidence.completedDate === latest.evidence.completedDate,
+    );
     let issue: CashValuation["wallets"][number]["issue"] = null;
-    if (
-      latest.evidence.balanceMissing ||
-      !amount ||
-      amount.currency !== latest.evidence.amount.currency ||
-      !/^-?\d+$/.test(amount.minorUnits)
-    ) {
+    if (!rowHasBalance && !synced) {
       issue = "missing-balance";
-    } else if (!isAppCurrency(amount.currency)) {
+    } else if (!amount || !isAppCurrency(amount.currency)) {
       issue = "unsupported-currency";
     } else if (
-      new Set(day.map((row) => row.source_file_hash)).size > 1 ||
-      day.some((row, index) => {
-        const previous = day[index - 1];
-        return (
-          previous &&
-          BigInt(previous.evidence.balance.minorUnits) + BigInt(row.evidence.amount.minorUnits) !==
-            BigInt(row.evidence.balance.minorUnits)
-        );
-      })
+      rowHasBalance &&
+      (new Set(day.map((row) => row.source_file_hash)).size > 1 ||
+        day.some((row, index) => {
+          const previous = day[index - 1];
+          return (
+            previous &&
+            BigInt(previous.evidence.balance.minorUnits) +
+              BigInt(row.evidence.amount.minorUnits) !==
+              BigInt(row.evidence.balance.minorUnits)
+          );
+        }))
     ) {
       issue = "ambiguous-balance";
     }

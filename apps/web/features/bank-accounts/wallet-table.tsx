@@ -11,6 +11,7 @@ import {
   TableRowLink,
 } from "@/components/ui/table";
 import { formatDate } from "@/lib/format";
+import { statementProviderLabel } from "@/lib/provider-label";
 import type { ImportedWallet } from "@/lib/statement-import";
 
 export function walletKey(wallet: Pick<ImportedWallet, "account" | "currency" | "provider">) {
@@ -63,10 +64,7 @@ export function WalletTable({
                 <p className="font-medium">{wallet.account}</p>
               )}
               <p className="text-caption text-muted-foreground">
-                {wallet.provider === "csv"
-                  ? t("reports.cashCsvProvider")
-                  : t("reports.cashRevolutProvider")}{" "}
-                · {wallet.currency}
+                {statementProviderLabel(wallet.provider)} · {wallet.currency}
               </p>
             </TableCell>
             <TableCell align="end">

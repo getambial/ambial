@@ -13,6 +13,7 @@ import {
 } from "@/components/ui";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
+import { statementProviderLabel } from "@/lib/provider-label";
 import type { BalanceSheetResult } from "@/lib/reports";
 
 type Valuation = NonNullable<BalanceSheetResult["cashValuation"]>;
@@ -72,11 +73,7 @@ export function CashValuation({ valuation }: { valuation: Valuation }) {
                 <TableCell>
                   <span className="font-medium">{wallet.account}</span>
                   <div className="text-caption text-muted-foreground">
-                    {wallet.provider === "revolut"
-                      ? t("reports.cashRevolutProvider")
-                      : wallet.provider === "csv"
-                        ? t("reports.cashCsvProvider")
-                        : wallet.provider}
+                    {statementProviderLabel(wallet.provider)}
                   </div>
                   {wallet.issue ? (
                     <p className="text-caption text-warning">{t(issueLabels[wallet.issue])}</p>

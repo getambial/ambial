@@ -1,3 +1,4 @@
+import { isStandardBankProvider } from "../../lib/statement-import";
 import { isFeeFreeWalletDebit, type MovementEvidence } from "./revolut/movement";
 
 export function isStatementLoanRepayment(
@@ -6,6 +7,6 @@ export function isStatementLoanRepayment(
 ): boolean {
   if (!isFeeFreeWalletDebit(row)) return false;
   if (provider === "revolut") return row.type === "TRANSFER" || row.type === "CARD_PAYMENT";
-  if (provider === "csv") return row.type === "DEBIT";
+  if (isStandardBankProvider(provider)) return row.type === "DEBIT";
   return false;
 }

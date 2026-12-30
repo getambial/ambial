@@ -61,6 +61,14 @@ export type OpeningBalanceRow = {
   as_of_date: string;
 };
 
+export type SyncedWalletBalanceRow = {
+  provider: string;
+  account: string;
+  currency: Currency;
+  minor_units: string;
+  observed_date: string;
+};
+
 export async function balanceSheetRecords(client: PoolClient, companyId: string, asOf: string) {
   const bank = await client.query<BankRow>(
     `SELECT t.id, t.provider, t.account, t.source_file_hash, t.evidence_hash, t.evidence,
@@ -113,11 +121,28 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
      ORDER BY as_of_date, id`,
     [companyId, asOf],
   );
+  const syncedBalances = await client.query<SyncedWalletBalanceRow>(
+    `SELECT DISTINCT ON (c.connector_id, a.account_name, a.currency)
+       c.connector_id AS provider,
+       a.account_name AS account,
+       a.currency,
+       a.latest_balance_minor_units::text AS minor_units,
+       (a.latest_balance_at AT TIME ZONE 'UTC')::date::text AS observed_date
+     FROM bank_connection_account a
+     JOIN bank_connection c ON c.id = a.connection_id
+     WHERE a.company_id = $1
+       AND a.latest_balance_minor_units IS NOT NULL
+       AND a.latest_balance_at IS NOT NULL
+       AND (a.latest_balance_at AT TIME ZONE 'UTC')::date <= $2::date
+     ORDER BY c.connector_id, a.account_name, a.currency, a.latest_balance_at DESC`,
+    [companyId, asOf],
+  );
   return {
     bank: bank.rows,
     invoices: invoices.rows,
     creditNotes: creditNotes.rows,
     personal: personal.rows,
     openingBalances: openingBalances.rows,
+    syncedBalances: syncedBalances.rows,
   };
 }

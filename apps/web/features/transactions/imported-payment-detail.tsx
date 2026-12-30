@@ -26,6 +26,7 @@ import { useShell } from "@/features/shell/shell-context";
 import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PaymentCandidate } from "@/lib/payments";
 import type { Receipt } from "@/lib/receipts";
@@ -553,9 +554,7 @@ export function ImportedPaymentDetail({
         <DetailSection title={t("transactions.originalStatementLine")}>
           <ImportedStatementEvidence row={row} />
           <p className="text-caption text-muted-foreground">
-            {row.provider === "csv"
-              ? t("transactions.importedFromYourCsvStatement")
-              : t("transactions.importedFromYourRevolutBusinessStatement")}
+            {statementSourceAttribution(row.provider)}
           </p>
         </DetailSection>
       </DetailPanel>

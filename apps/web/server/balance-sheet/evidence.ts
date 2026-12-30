@@ -1,6 +1,7 @@
-import type { BalanceEvent } from "@ambial/core/reporting";
 import type { SerializedMoney } from "@ambial/core/money";
+import type { BalanceEvent } from "@ambial/core/reporting";
 import type { BalanceSheetIssue } from "../../lib/reports";
+import { isStandardBankProvider, isSyncedBankProvider } from "../../lib/statement-import";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { isStatementLoanRepayment } from "../imports/statement-loan-repayment";
 import { isStatementPayment } from "../imports/statement-payment";
@@ -35,6 +36,14 @@ export function checkStatementHistory(
   }
   for (const [id, wallet] of wallets) {
     const opening = walletOpenings.get(id);
+    const syncedFeed =
+      wallet.length > 0 && wallet.every((row) => isSyncedBankProvider(row.provider));
+    const allMissingBalances =
+      syncedFeed && wallet.every((row) => Boolean(row.evidence.balanceMissing));
+    // API-synced feeds without per-row running balances (e.g. Starling feed items) rely on
+    // authoritative settled transaction streams + optional opening balance rather than CSV running balances.
+    if (allMissingBalances) continue;
+
     let previous: bigint | undefined;
     const filesByDate = new Map<string, Set<string>>();
     for (const row of wallet) {
@@ -97,7 +106,7 @@ export function bankEvent(
     row.expense.minor_units === amount.minorUnits;
 
   if (
-    (row.provider !== "revolut" && row.provider !== "csv") ||
+    (row.provider !== "revolut" && !isStandardBankProvider(row.provider)) ||
     evidence.type === "EXCHANGE" ||
     movement === 0n ||
     treatments.length > 1 ||

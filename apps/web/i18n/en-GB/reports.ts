@@ -81,6 +81,8 @@ export default {
   cashNoRateNeeded: "No exchange rate needed for a zero balance",
   cashRevolutProvider: "Revolut Business",
   cashCsvProvider: "Bank CSV",
+  cashStarlingProvider: "Starling Bank",
+  cashEnableBankingProvider: "Enable Banking",
   receivables: "Unpaid invoices",
   directorReceivable: "Amounts owed by directors",
   taxReceivable: "VAT reclaimable",

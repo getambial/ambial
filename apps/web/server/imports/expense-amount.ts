@@ -1,5 +1,6 @@
 import { expenseAmount } from "@ambial/core/expenses";
 import { deserializeMoney, type Money } from "@ambial/core/money";
+import { isStandardBankProvider } from "../../lib/statement-import";
 import {
   isFeeFreeWalletDebit,
   type MovementEvidence,
@@ -10,7 +11,7 @@ export function statementExpenseAmount(provider: string, row: MovementEvidence):
   if (provider === "revolut") {
     return expenseAmount(revolutExpenseKind(row), deserializeMoney(row.amount));
   }
-  if (provider === "csv" && row.type === "DEBIT" && isFeeFreeWalletDebit(row)) {
+  if (isStandardBankProvider(provider) && row.type === "DEBIT" && isFeeFreeWalletDebit(row)) {
     return expenseAmount("bank-transfer", deserializeMoney(row.amount));
   }
   return null;

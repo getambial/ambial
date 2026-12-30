@@ -544,14 +544,33 @@ export function statementStore(database: Pool) {
           `WITH wallet_rows AS (
              SELECT *, max(completed_date) OVER (PARTITION BY provider, account, currency) AS latest_date
              FROM statement_transaction WHERE company_id = $1
+           ),
+           grouped AS (
+             SELECT provider, account, currency, count(*)::integer AS row_count,
+               min(completed_date)::text AS earliest_date, max(completed_date)::text AS latest_date,
+               CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
+                 AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
+                 THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
+                 ELSE NULL END AS latest_balance
+             FROM wallet_rows GROUP BY provider, account, currency
+           ),
+           synced_balances AS (
+             SELECT DISTINCT ON (c.connector_id, a.account_name, a.currency)
+               c.connector_id AS provider,
+               a.account_name AS account,
+               a.currency,
+               jsonb_build_object('currency', a.currency, 'minorUnits', a.latest_balance_minor_units::text) AS latest_balance
+             FROM bank_connection_account a
+             JOIN bank_connection c ON c.id = a.connection_id
+             WHERE a.company_id = $1 AND a.latest_balance_minor_units IS NOT NULL
+             ORDER BY c.connector_id, a.account_name, a.currency, a.latest_balance_at DESC NULLS LAST
            )
-           SELECT provider, account, currency, count(*)::integer AS row_count,
-             min(completed_date)::text AS earliest_date, max(completed_date)::text AS latest_date,
-             CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
-               AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
-               THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
-               ELSE NULL END AS latest_balance
-           FROM wallet_rows GROUP BY provider, account, currency ORDER BY account, currency, provider`,
+           SELECT g.provider, g.account, g.currency, g.row_count, g.earliest_date, g.latest_date,
+                  coalesce(g.latest_balance, s.latest_balance) AS latest_balance
+           FROM grouped g
+           LEFT JOIN synced_balances s
+             ON s.provider = g.provider AND s.account = g.account AND s.currency = g.currency
+           ORDER BY g.account, g.currency, g.provider`,
           [companyId],
         );
         return rows.rows.map((row) => ({

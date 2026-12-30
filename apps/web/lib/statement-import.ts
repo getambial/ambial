@@ -4,7 +4,18 @@ import type { BankReversalEntry, BankTreatment, BankTreatmentKind } from "./trea
 
 export const MAX_STATEMENT_BYTES = 750 * 1024;
 
-export type StatementProvider = "revolut" | "csv";
+export const statementProviders = ["revolut", "csv", "starling", "enable-banking"] as const;
+export type StatementProvider = (typeof statementProviders)[number];
+
+/** Standard bank providers emit canonical DEBIT/CREDIT rows (as opposed to Revolut-specific types). */
+export function isStandardBankProvider(provider: string): boolean {
+  return provider === "csv" || provider === "starling" || provider === "enable-banking";
+}
+
+/** Connected API bank feeds that sync settled movements directly from provider APIs. */
+export function isSyncedBankProvider(provider: string): boolean {
+  return provider === "starling" || provider === "enable-banking";
+}
 
 export type CsvAmountMode = "signed" | "split";
 export type CsvDateFormat = "auto" | "iso" | "uk" | "us";

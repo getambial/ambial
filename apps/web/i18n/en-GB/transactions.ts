@@ -92,6 +92,7 @@ export default {
   exchangeCounterpartUnconfirmed: "The other side is not confirmed from your imported statements.",
   importedFromYourRevolutBusinessStatement: "Imported from your Revolut Business statement.",
   importedFromYourCsvStatement: "Imported from your bank CSV statement.",
+  syncedFromBankFeed: "Synced automatically from your {provider} feed.",
   moneyOut: "Money out",
   moneyIn: "Money in",
   invoicesLoadFailed: "Invoices could not be loaded. Please try again.",
