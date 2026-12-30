@@ -21,6 +21,7 @@ import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profil
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { MAX_TREATMENT_NOTE_LENGTH } from "@/lib/treatments";
@@ -155,17 +156,25 @@ function ImportedOtherTransactionDetail({
   const selectedVatRate = vatRates.find((rate) => rate.id === vatRateId);
   const expense = row.expenseAmount ? deserializeMoney(row.expenseAmount) : null;
   const selectedCategory = categories.find((item) => item.id === category);
+  const lockDate = company.lockDate ?? null;
+  const locked = isDateLocked(row.completedDate, lockDate);
   const canApprove =
-    row.reviewable && !row.expenseCategory && !repayment && !activeTreatment && expense !== null;
+    !locked &&
+    row.reviewable &&
+    !row.expenseCategory &&
+    !repayment &&
+    !activeTreatment &&
+    expense !== null;
   const hasMultiplePurposes =
+    !locked &&
     !activeTreatment &&
     !repayment &&
     !row.expenseCategory &&
     (canRepay || canDividend || canOwnerDrawings || canTaxPayment);
-  const reviewingRepayment = canRepay && treatment === "repayment";
-  const reviewingDividend = canDividend && treatment === "dividend";
-  const reviewingOwnerDrawings = canOwnerDrawings && treatment === "owner-drawings";
-  const reviewingTaxPayment = canTaxPayment && treatment === "tax-payment";
+  const reviewingRepayment = !locked && canRepay && treatment === "repayment";
+  const reviewingDividend = !locked && canDividend && treatment === "dividend";
+  const reviewingOwnerDrawings = !locked && canOwnerDrawings && treatment === "owner-drawings";
+  const reviewingTaxPayment = !locked && canTaxPayment && treatment === "tax-payment";
 
   return (
     <>
@@ -193,7 +202,7 @@ function ImportedOtherTransactionDetail({
           </div>
         }
         footer={
-          activeTreatment || repayment ? (
+          locked ? undefined : activeTreatment || repayment ? (
             <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
               {t("transactions.reverseClassification")}
             </Button>
@@ -248,6 +257,17 @@ function ImportedOtherTransactionDetail({
         className="lg:max-h-[calc(100dvh-32px)]"
       >
         <div className="grid gap-5">
+          {locked && lockDate ? (
+            <Feedback
+              tone="info"
+              title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+            >
+              <p className="mb-2">{t("company.lockDateBannerTransactionBody")}</p>
+              <ButtonLink href={`/app/companies/${companyId}/settings#lock-date`} size="sm">
+                {t("company.lockDateManageAction")}
+              </ButtonLink>
+            </Feedback>
+          ) : null}
           {hasMultiplePurposes && (
             <div className="grid gap-2">
               <label htmlFor={id} className="text-body font-medium">

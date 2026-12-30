@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type { ReversePersonalExpenseInput } from "../../lib/personal-expenses";
 import { lockLoanAccount } from "../director-loans/account";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { PersonalExpenseError } from "./error";
 
 export async function reversePersonalExpense(
@@ -24,12 +25,15 @@ export async function reversePersonalExpense(
   } catch {
     throw new PersonalExpenseError("validation", t("personalStore.amountInvalid"));
   }
+  // Acquire company FOR SHARE before advisory("director-loan") and child rows FOR UPDATE.
+  const lockDate = await readCompanyLockDate(client, companyId);
   const expense = await client.query<{
     paid_by: string;
     currency: Currency;
     minor_units: string;
+    expense_date: string;
   }>(
-    "SELECT paid_by, currency, minor_units::text FROM personal_expense WHERE company_id = $1 AND id = $2",
+    "SELECT paid_by, currency, minor_units::text, expense_date::text FROM personal_expense WHERE company_id = $1 AND id = $2",
     [companyId, input.expenseId],
   );
   const saved = expense.rows[0];
@@ -49,6 +53,11 @@ export async function reversePersonalExpense(
     if (previous.rows[0].reason === reason && previous.rows[0].reversed_by === userId) return;
     throw new PersonalExpenseError("conflict", t("personalStore.alreadyReversed"));
   }
+  assertDatesAfterLock(
+    lockDate,
+    saved.expense_date,
+    (message) => new PersonalExpenseError("conflict", message),
+  );
   await client.query(
     "INSERT INTO personal_expense_reversal (company_id, expense_id, reason, reversed_by) VALUES ($1,$2,$3,$4)",
     [companyId, input.expenseId, reason, userId],

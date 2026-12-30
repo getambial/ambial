@@ -9,6 +9,7 @@ import {
 } from "@/app/app/companies/[companyId]/settings/opening-balance-actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import {
+  Badge,
   Button,
   Card,
   CardBody,
@@ -18,7 +19,7 @@ import {
   Input,
   NativeSelect,
 } from "@/components/ui";
-import { useCompany } from "@/features/shell/shell-context";
+import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 import { formatDate } from "@/lib/format";
@@ -27,6 +28,7 @@ import type {
   OpeningBalancesData,
   SuggestedWalletOpening,
 } from "@/lib/opening-balances";
+import { isDateLocked } from "@/lib/period-locks";
 
 function previousDay(isoDate: string): string {
   const date = new Date(`${isoDate}T00:00:00Z`);
@@ -38,11 +40,13 @@ function WalletOpeningRow({
   companyId,
   wallet,
   saved,
+  lockDate,
   onChanged,
 }: {
   companyId: string;
   wallet: SuggestedWalletOpening;
   saved?: Extract<OpeningBalance, { accountKind: "wallet" }>;
+  lockDate: string | null;
   onChanged: (message: string) => void;
 }) {
   const id = useId();
@@ -51,6 +55,7 @@ function WalletOpeningRow({
   const [amount, setAmount] = useState(saved ? moneyDecimal(deserializeMoney(saved.amount)) : "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const locked = Boolean(saved && isDateLocked(saved.asOfDate, lockDate));
 
   async function save() {
     if (pending) return;
@@ -102,22 +107,29 @@ function WalletOpeningRow({
             </p>
           )}
         </div>
-        {wallet.impliedOpening && (
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            disabled={pending}
-            onClick={() => {
-              setDate(previousDay(wallet.earliestDate));
-              if (wallet.impliedOpening) {
-                setAmount(moneyDecimal(deserializeMoney(wallet.impliedOpening)));
-              }
-            }}
-          >
-            {t("company.useImpliedBalance")}
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {locked && lockDate && (
+            <Badge tone="neutral">
+              {t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+            </Badge>
+          )}
+          {!locked && wallet.impliedOpening && (
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              disabled={pending}
+              onClick={() => {
+                setDate(previousDay(wallet.earliestDate));
+                if (wallet.impliedOpening) {
+                  setAmount(moneyDecimal(deserializeMoney(wallet.impliedOpening)));
+                }
+              }}
+            >
+              {t("company.useImpliedBalance")}
+            </Button>
+          )}
+        </div>
       </div>
       <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)_auto] sm:items-end">
         <div className="grid gap-1">
@@ -128,7 +140,7 @@ function WalletOpeningRow({
             id={`${id}-date`}
             type="date"
             value={date}
-            disabled={pending}
+            disabled={pending || locked}
             onChange={(event) => setDate(event.currentTarget.value)}
           />
         </div>
@@ -141,7 +153,7 @@ function WalletOpeningRow({
             inputMode="decimal"
             placeholder="0.00"
             value={amount}
-            disabled={pending}
+            disabled={pending || locked}
             onChange={(event) => setAmount(event.currentTarget.value)}
           />
         </div>
@@ -151,7 +163,7 @@ function WalletOpeningRow({
             size="sm"
             variant="primary"
             loading={pending}
-            disabled={!amount.trim() || !date}
+            disabled={locked || !amount.trim() || !date}
             onClick={() => void save()}
           >
             {t("company.saveOpeningBalance")}
@@ -161,7 +173,7 @@ function WalletOpeningRow({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={pending}
+              disabled={pending || locked}
               onClick={() => void remove()}
             >
               {t("company.removeOpeningBalance")}
@@ -181,7 +193,9 @@ export function OpeningBalancesSettings({
   data: OpeningBalancesData;
   supportsDirectorLoan: boolean;
 }) {
-  const { companyId } = useCompany();
+  const { company } = useShell();
+  const companyId = company.id;
+  const lockDate = company.lockDate ?? null;
   const router = useRouter();
   const id = useId();
   const [notice, setNotice] = useState("");
@@ -264,6 +278,7 @@ export function OpeningBalancesSettings({
                   companyId={companyId}
                   wallet={wallet}
                   saved={saved}
+                  lockDate={lockDate}
                   onChanged={setNotice}
                 />
               );
@@ -282,30 +297,40 @@ export function OpeningBalancesSettings({
             </div>
             {directorBalances.length > 0 && (
               <ul className="divide-y divide-border rounded-md border border-border">
-                {directorBalances.map((item) => (
-                  <li
-                    key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                  >
-                    <div>
-                      <p className="text-body font-medium">
-                        <MoneyAmount value={deserializeMoney(item.amount)} />
-                      </p>
-                      <p className="text-caption text-muted-foreground">
-                        {t("company.asAtOpeningDate", { date: formatDate(item.asOfDate) })}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={dlPending}
-                      onClick={() => void removeDirectorLoan(item.id)}
+                {directorBalances.map((item) => {
+                  const itemLocked = isDateLocked(item.asOfDate, lockDate);
+                  return (
+                    <li
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                     >
-                      {t("company.removeOpeningBalance")}
-                    </Button>
-                  </li>
-                ))}
+                      <div>
+                        <p className="text-body font-medium">
+                          <MoneyAmount value={deserializeMoney(item.amount)} />
+                        </p>
+                        <p className="text-caption text-muted-foreground">
+                          {t("company.asAtOpeningDate", { date: formatDate(item.asOfDate) })}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {itemLocked && lockDate && (
+                          <Badge tone="neutral">
+                            {t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+                          </Badge>
+                        )}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={dlPending || itemLocked}
+                          onClick={() => void removeDirectorLoan(item.id)}
+                        >
+                          {t("company.removeOpeningBalance")}
+                        </Button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
             <div className="grid gap-3 sm:grid-cols-[100px_160px_minmax(0,1fr)_auto] sm:items-end">

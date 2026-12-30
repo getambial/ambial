@@ -14,6 +14,10 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/app/companies/studio/reports",
   useSearchParams: () => new URLSearchParams(navigation.query),
 }));
+vi.mock("@/app/app/companies/[companyId]/settings/period-lock-actions", () => ({
+  loadPeriodLockReadinessAction: vi.fn(),
+  updatePeriodLockAction: vi.fn(),
+}));
 vi.mock("next/dynamic", () => ({
   default: () => (props: { points: unknown }) => (
     <output data-testid="plot">{JSON.stringify(props.points)}</output>

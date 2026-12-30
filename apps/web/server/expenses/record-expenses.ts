@@ -4,6 +4,7 @@ import "server-only";
 import type { PoolClient } from "pg";
 import type { RecordExpensesInput } from "../../lib/expenses";
 import { findActiveClassification } from "../imports/classification-guard";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import {
   activeExpenseCategory,
   ExpenseStoreError,
@@ -63,6 +64,7 @@ export async function recordExpenses(
       throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
     return;
   }
+  const lockDate = await readCompanyLockDate(client, companyId);
   const transactionIds = transactions.map((transaction) => transaction.transactionId);
   const locked = await client.query<ExpenseTransaction & { id: string }>(
     "SELECT id, evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = ANY($2::text[]) ORDER BY id FOR UPDATE",
@@ -70,6 +72,11 @@ export async function recordExpenses(
   );
   if (locked.rows.length !== transactions.length)
     throw new ExpenseStoreError("not-found", t("server.transactionUnavailable"));
+  assertDatesAfterLock(
+    lockDate,
+    locked.rows.map((row) => row.evidence.completedDate),
+    (message) => new ExpenseStoreError("conflict", message),
+  );
   const existing = await findActiveClassification(client, companyId, transactionIds);
   if (existing)
     throw new ExpenseStoreError("conflict", t("server.expenseTransactionAlreadyRecorded"));

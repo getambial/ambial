@@ -1,10 +1,14 @@
 "use client";
-import { Download } from "lucide-react";
-import { usePathname } from "next/navigation";
-import { buttonVariants, PageTabs } from "@/components/ui";
+import { Download, Lock } from "lucide-react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useState } from "react";
+import { Badge, Button, buttonVariants, PageTabs } from "@/components/ui";
+import { LockPeriodDialog } from "@/features/companies/lock-period-dialog";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { isSoleTrader } from "@/lib/business-profile";
+import { formatDate } from "@/lib/format";
 import type { ReportPeriod } from "@/lib/reports";
 import { cn } from "@/lib/utils";
 
@@ -30,6 +34,12 @@ export function ReportHeader({
   const { path } = useCompany();
   const { company } = useShell();
   const pathname = usePathname();
+  const router = useRouter();
+  const [locking, setLocking] = useState(false);
+  const lockDate = company.lockDate ?? null;
+  const targetDate = asOf ?? period.to;
+  const canLockPeriod = !lockDate || targetDate > lockDate;
+
   const showVatReturn =
     company.businessProfile?.countryCode === "GB" || Boolean(company.vatSettings?.registered);
   const showDirectorLoans = !isSoleTrader(company.businessProfile);
@@ -46,15 +56,37 @@ export function ReportHeader({
   return (
     <header className="mb-5 grid min-w-0 gap-3 print:hidden">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1>{t("reports.reports")}</h1>
-        <a
-          href={exportHref}
-          download
-          className={cn(buttonVariants({ variant: "secondary", size: "sm" }), "no-underline")}
-        >
-          <Download aria-hidden="true" />
-          <span>{t("reportExport.exportAccountantPack")}</span>
-        </a>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1>{t("reports.reports")}</h1>
+          {lockDate ? (
+            <Link href={path("/settings#lock-date")} className="no-underline">
+              <Badge tone="accent">
+                <Lock className="size-3" aria-hidden="true" />
+                {t("company.lockDateStatusLocked", { date: formatDate(lockDate) })}
+              </Badge>
+            </Link>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canLockPeriod ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              leadingIcon={<Lock />}
+              onClick={() => setLocking(true)}
+            >
+              {t("company.lockDateLockUpToAction", { date: formatDate(targetDate) })}
+            </Button>
+          ) : null}
+          <a
+            href={exportHref}
+            download
+            className={cn(buttonVariants({ variant: "secondary", size: "sm" }), "no-underline")}
+          >
+            <Download aria-hidden="true" />
+            <span>{t("reportExport.exportAccountantPack")}</span>
+          </a>
+        </div>
       </div>
       <PageTabs
         label={t("reports.reports")}
@@ -68,6 +100,17 @@ export function ReportHeader({
           return { href: `${dest}?${q}`, label: t(label), active: pathname === dest };
         })}
       />
+      {locking ? (
+        <LockPeriodDialog
+          currentLockDate={lockDate}
+          targetLockDate={targetDate}
+          onClose={() => setLocking(false)}
+          onUpdated={() => {
+            setLocking(false);
+            router.refresh();
+          }}
+        />
+      ) : null}
     </header>
   );
 }

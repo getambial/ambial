@@ -34,6 +34,7 @@ import { isValidDateRange } from "../lib/date-range";
 import type { ReportPeriod } from "../lib/reports";
 import type { Pool, PoolClient } from "pg";
 import { companyTransaction } from "./company-transaction";
+import { assertDatesAfterLock, readCompanyLockDate } from "./period-locks/store";
 import type {
   InvoiceCreditNoteInfo,
   InvoiceEditorDefaults,
@@ -340,6 +341,7 @@ export function invoiceStore(database: Pool) {
       expected: InvoiceTerms,
     ): Promise<InvoiceRecord> {
       return scoped(userId, companyId, async (client) => {
+        const lockDate = await readCompanyLockDate(client, companyId);
         const row = await locked(client, companyId, id);
         const reviewedVersion = row.number ? row.issued_from_version : row.version;
         if (reviewedVersion !== version)
@@ -349,6 +351,11 @@ export function invoiceStore(database: Pool) {
         }
         const issued = validated(() => issueInvoice(row.terms, expected, new Date()));
         if (row.number) return record(row);
+        assertDatesAfterLock(
+          lockDate,
+          issued.issueDate,
+          (message) => new InvoiceStoreError("conflict", message),
+        );
         const sequence = await client.query<{ last_number: number }>(
           `INSERT INTO invoice_sequence (company_id, last_number) VALUES ($1, 1)
            ON CONFLICT (company_id) DO UPDATE SET last_number = invoice_sequence.last_number + 1 RETURNING last_number`,
@@ -379,6 +386,7 @@ export function invoiceStore(database: Pool) {
         throw new InvoiceStoreError("validation", t("server.invoiceVoidReasonRequired"));
       }
       return scoped(userId, companyId, async (client) => {
+        const lockDate = await readCompanyLockDate(client, companyId);
         const row = await locked(client, companyId, id);
         if (!row.number || !row.terms.issuedAt) {
           throw new InvoiceStoreError("validation", t("server.invoiceVoidOnlyIssued"));
@@ -407,6 +415,11 @@ export function invoiceStore(database: Pool) {
         if (paid.rowCount || row.terms.payment) {
           throw new InvoiceStoreError("conflict", t("server.invoiceVoidPaidConflict"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          row.terms.issueDate,
+          (message) => new InvoiceStoreError("conflict", message),
+        );
         const inserted = await client.query<{ voided_at: Date }>(
           `INSERT INTO invoice_void (invoice_id, company_id, reason, voided_by)
            VALUES ($1, $2, $3, $4)
@@ -441,6 +454,7 @@ export function invoiceStore(database: Pool) {
         throw new InvoiceStoreError("validation", t("server.creditNoteDateInvalid"));
       }
       return scoped(userId, companyId, async (client) => {
+        const lockDate = await readCompanyLockDate(client, companyId);
         const row = await locked(client, companyId, invoiceId);
         if (!row.number || !row.terms.issuedAt) {
           throw new InvoiceStoreError("validation", t("server.creditNoteOnlyIssued"));
@@ -465,6 +479,11 @@ export function invoiceStore(database: Pool) {
         if (alreadyCredited.rowCount) {
           throw new InvoiceStoreError("conflict", t("server.creditNoteAlreadyIssued"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          issueDate,
+          (message) => new InvoiceStoreError("conflict", message),
+        );
 
         const currency = invoiceCurrency(row.terms);
         const gross = parseMoney(row.terms.amount, currency);

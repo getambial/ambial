@@ -5,7 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { pairExchangeLegs } from "@ambial/core/exchanges";
 import { type Currency, type SerializedMoney, serializeMoney } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
+import { formatDate } from "../../lib/format";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { readCompanyLockDate } from "../period-locks/store";
 import type {
   CsvColumnMapping,
   CsvHeaderInspection,
@@ -420,6 +422,22 @@ export function statementStore(database: Pool) {
     const rows = await classify(client, companyId, provider, parsed);
     const newRows = rows.filter((row) => row.status === "new");
     if (newRows.length) {
+      const lockDate = await readCompanyLockDate(client, companyId);
+      if (lockDate) {
+        const lockedRows = newRows
+          .filter((row) => row.completedDate <= lockDate)
+          .sort((a, b) => a.completedDate.localeCompare(b.completedDate));
+        const earliest = lockedRows[0];
+        if (earliest) {
+          throw new StatementImportError(
+            "conflict",
+            t("server.periodLockStatementBlocked", {
+              date: formatDate(earliest.completedDate),
+              lockDate: formatDate(lockDate),
+            }),
+          );
+        }
+      }
       const inserts = newRows.map(({ status: _, ...row }) => ({
         id: randomUUID(),
         account: row.account,

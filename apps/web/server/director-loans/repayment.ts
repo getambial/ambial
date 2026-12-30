@@ -11,6 +11,7 @@ import type {
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementLoanRepayment } from "../imports/statement-loan-repayment";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { lockLoanAccount, requireLoanBusinessProfile } from "./account";
 import { DirectorLoanError } from "./error";
 
@@ -123,6 +124,7 @@ export async function recordDirectorLoanRepayment(
   } catch {
     throw new DirectorLoanError("validation", t("server.loanBalanceReviewRequired"));
   }
+  const lockDate = await readCompanyLockDate(client, companyId);
   const transaction = await repaymentTransaction(client, companyId, input);
   const existing = await client.query<{
     lender_user_id: string;
@@ -144,6 +146,11 @@ export async function recordDirectorLoanRepayment(
       return;
     throw new DirectorLoanError("conflict", t("server.paymentAlreadyRepayment"));
   }
+  assertDatesAfterLock(
+    lockDate,
+    transaction.evidence.completedDate,
+    (message) => new DirectorLoanError("conflict", message),
+  );
   const reviewed = await preview(client, userId, companyId, input, transaction);
   if (
     reviewed.before.currency !== expectedBefore.currency ||

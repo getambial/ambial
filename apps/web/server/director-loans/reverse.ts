@@ -3,6 +3,7 @@ import type { Currency } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
+import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { lockLoanAccount } from "./account";
 import { DirectorLoanError } from "./error";
 
@@ -27,8 +28,9 @@ export async function reverseDirectorLoanAdvance(
   input: ReverseDirectorLoanInput,
 ): Promise<void> {
   const reason = validateReason(input.reason);
-  const txResult = await client.query<{ evidence_hash: string }>(
-    "SELECT evidence_hash FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+  const lockDate = await readCompanyLockDate(client, companyId);
+  const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
+    "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, input.transactionId],
   );
   const tx = txResult.rows[0];
@@ -36,6 +38,11 @@ export async function reverseDirectorLoanAdvance(
   if (tx.evidence_hash !== input.evidenceHash) {
     throw new DirectorLoanError("conflict", t("server.receiptEvidenceChanged"));
   }
+  assertDatesAfterLock(
+    lockDate,
+    tx.completed_date,
+    (message) => new DirectorLoanError("conflict", message),
+  );
 
   const activeResult = await client.query<{
     id: string;
@@ -110,8 +117,9 @@ export async function reverseDirectorLoanRepayment(
   input: ReverseDirectorLoanInput,
 ): Promise<void> {
   const reason = validateReason(input.reason);
-  const txResult = await client.query<{ evidence_hash: string }>(
-    "SELECT evidence_hash FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
+  const lockDate = await readCompanyLockDate(client, companyId);
+  const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
+    "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, input.transactionId],
   );
   const tx = txResult.rows[0];
@@ -119,6 +127,11 @@ export async function reverseDirectorLoanRepayment(
   if (tx.evidence_hash !== input.evidenceHash) {
     throw new DirectorLoanError("conflict", t("server.paymentEvidenceChanged"));
   }
+  assertDatesAfterLock(
+    lockDate,
+    tx.completed_date,
+    (message) => new DirectorLoanError("conflict", message),
+  );
 
   const activeResult = await client.query<{
     id: string;

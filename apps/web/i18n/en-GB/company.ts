@@ -157,4 +157,65 @@ export default {
     "Positive if the company owed you money on the opening date. Negative if you owed the company.",
   asAtOpeningDate: "As at {date}",
   demoWorkspaceBanner: "Demo workspace using synthetic books for {companyName}.",
+  lockDateTitle: "Lock date",
+  lockDateHelp:
+    "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",
+  lockDateStatusLocked: "Locked up to {date}",
+  lockDateStatusUnlocked: "Unlocked",
+  lockDateLabel: "Lock books up to and including",
+  lockDateEndOfLastMonth: "End of last month",
+  lockDateEndOfLastQuarter: "End of last quarter",
+  lockDateSetAction: "Lock books",
+  lockDateUpdateAction: "Update lock date",
+  lockDateUnlockAction: "Unlock books",
+  lockDateLockUpToAction: "Lock books up to {date}",
+  lockDateManageAction: "Manage lock date",
+  lockDateDialogLockTitle: "Lock books up to {date}?",
+  lockDateDialogReopenTitle: "Move lock date earlier to {date}?",
+  lockDateDialogUnlockTitle: "Unlock books?",
+  lockDateDialogLockIntro:
+    "Financial changes, new bank rows, approvals and reversals dated on or before {date} will be blocked. Credit notes dated after {date} and receipt attachments remain allowed.",
+  lockDateDialogReopenIntro:
+    "Moving the lock date back from {previous} to {date} will reopen dates after {date} for editing. This change is recorded permanently in your lock history.",
+  lockDateDialogUnlockIntro:
+    "Removing the lock date ({previous}) will reopen all prior dates for editing. This change is recorded permanently in your lock history.",
+  lockDateCheckingReadiness: "Checking period readiness…",
+  lockDateReadinessCleanTitle: "Ready to lock",
+  lockDateReadinessCleanBody:
+    "No unreviewed bank transactions, draft invoices or unrated VAT items were found on or before {date}.",
+  lockDateReadinessWarnTitle:
+    "{count, plural, one {1 item still open on or before {date}} other {# items still open on or before {date}}}",
+  lockDateReadinessWarnBody:
+    "You can still lock the period now, or review these items first so you do not need to unlock later.",
+  lockDateReadinessPendingBank:
+    "{count, plural, one {1 unreviewed bank transaction} other {# unreviewed bank transactions}}",
+  lockDateReadinessDraftInvoices: "{count, plural, one {1 draft invoice} other {# draft invoices}}",
+  lockDateReadinessUnratedVat:
+    "{count, plural, one {1 VAT item without a VAT rate} other {# VAT items without a VAT rate}}",
+  lockDateReadinessFailed: "Could not check period readiness. You can still confirm the lock date.",
+  lockDateNoteOptional: "Note (optional)",
+  lockDateNotePlaceholder: "For example: Q1 2026 VAT return filed with HMRC",
+  lockDateReasonRequired: "Reason for reopening",
+  lockDateReasonPlaceholder: "Explain why you are unlocking or moving the lock date earlier",
+  lockDateConfirmLock: "Lock books up to {date}",
+  lockDateConfirmReopen: "Move lock date earlier",
+  lockDateConfirmUnlock: "Unlock books",
+  lockDateLockedSuccess: "Books locked up to {date}.",
+  lockDateUnlockedSuccess: "Books unlocked.",
+  lockDateUpdateFailed: "The lock date could not be updated. Please try again.",
+  lockDateHistoryToggle:
+    "{count, plural, one {Lock history (1 change)} other {Lock history (# changes)}}",
+  lockDateHistoryLocked: "Locked up to {date}",
+  lockDateHistoryMoved: "Changed from {previous} to {date}",
+  lockDateHistoryUnlocked: "Unlocked (was {previous})",
+  lockDateHistoryMeta: "{date} by {name}",
+  lockDateBannerTitle: "Locked up to {date}",
+  lockDateBannerTransactionBody:
+    "This transaction is dated on or before your lock date. Changes and reversals are disabled, though supporting receipts can still be attached.",
+  lockDateBannerPersonalBody:
+    "This expense is dated on or before your lock date and cannot be reversed while the period is locked.",
+  lockDateBannerDraftInvoiceBody:
+    "This draft’s issue date is on or before your lock date ({date}). Change the issue date to an open date before issuing, or unlock the period in Settings.",
+  lockDateBannerIssuedInvoiceBody:
+    "This invoice is dated on or before your lock date ({date}). Voiding is disabled; issue a credit note dated after {date} if you need to reverse it.",
 } as const;

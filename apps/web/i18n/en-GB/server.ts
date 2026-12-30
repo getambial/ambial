@@ -168,4 +168,14 @@ export default {
   creditNoteOnlyIssued: "Credit notes can only be issued against issued invoices.",
   creditNoteAlreadyIssued: "A credit note has already been issued for this invoice.",
   creditNoteVoidedConflict: "Cannot issue a credit note for a voided invoice.",
+  periodLocked:
+    "Cannot change records dated {date} because your books are locked up to {lockDate}. Unlock the period in Settings to make changes.",
+  periodLockDateInvalid: "Choose a valid calendar lock date.",
+  periodLockReasonRequired:
+    "Enter a reason (1 to 500 characters) when unlocking or moving the lock date earlier.",
+  periodLockNoteTooLong: "Lock date notes must be 500 characters or fewer.",
+  periodLockVatSettingsBlocked:
+    "Cannot change VAT registration settings affecting dates on or before your lock date ({lockDate}). Unlock the period in Settings first, or set a VAT registration date after {lockDate}.",
+  periodLockStatementBlocked:
+    "This statement contains new transactions dated on or before your lock date ({lockDate}), starting on {date}. Unlock the period in Settings to import historical rows.",
 } as const;
