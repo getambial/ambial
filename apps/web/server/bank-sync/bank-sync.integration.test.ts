@@ -978,4 +978,183 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       stripeSync.reconnectTokenFeed(user, company.id, stripeConn.id, "rk_live_merchant_b"),
     ).rejects.toMatchObject({ code: "conflict" });
   });
+
+  it("propagates unresolved_from_date into Balance Sheet statement-gap even after disconnect, finishes 50-payout Stripe backfill with dormant EUR currency, invalidates in-flight sync on account toggle and stays compatible with legacy Stripe hashes", async () => {
+    // 1) Isolated company with ONLY ONE observed account (no unobserved dormant account):
+    // proves unresolved_from_date ALONE raises statement-gap even when opening+movements === balance AND after disconnect!
+    const isolated = await companies.createCompany(user, "Isolated Gap Ltd", gbLtd);
+    await locks.updateLockDate(user, isolated.id, { lockDate: "2026-03-31" });
+    const isolatedFetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "h-iso" });
+      if (url.endsWith("/accounts")) {
+        return jsonResponse({
+          accounts: [
+            { accountUid: "acc-iso", defaultCategory: "c-iso", currency: "GBP", name: "Iso GBP" },
+          ],
+        });
+      }
+      if (url.endsWith("/balance")) {
+        // Equal and opposite locked rows (+£10, -£10) leave cleared balance at £50 matching £50 open income!
+        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 5000 } });
+      }
+      return jsonResponse({
+        feedItems: [
+          {
+            feedItemUid: "iso-locked-in",
+            amount: { currency: "GBP", minorUnits: 1000 },
+            direction: "IN",
+            status: "SETTLED",
+            settlementTime: "2026-03-30T10:00:00.000Z",
+            counterPartyName: "Locked In",
+          },
+          {
+            feedItemUid: "iso-locked-out",
+            amount: { currency: "GBP", minorUnits: 1000 },
+            direction: "OUT",
+            status: "SETTLED",
+            settlementTime: "2026-03-30T11:00:00.000Z",
+            counterPartyName: "Locked Out",
+          },
+          {
+            feedItemUid: "iso-open-in",
+            amount: { currency: "GBP", minorUnits: 5000 },
+            direction: "IN",
+            status: "SETTLED",
+            settlementTime: "2026-04-10T10:00:00.000Z",
+            counterPartyName: "Open Client",
+          },
+        ],
+      });
+    });
+
+    const isoSync = bankSyncStore(database, {
+      fetcher: isolatedFetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => new Date("2026-04-15T12:00:00.000Z"),
+    });
+    const { connection: isoConn } = await isoSync.connectTokenFeed(user, isolated.id, {
+      connectorId: "starling",
+      token: "pat-iso",
+    });
+    const isoTx = (await statements.listTransactions(user, isolated.id))[0];
+    if (!isoTx) throw new Error("Expected open tx");
+    await treatments.recordTreatment(user, isolated.id, {
+      approvalId: randomUUID(),
+      transactionId: isoTx.id,
+      evidenceHash: isoTx.evidenceHash,
+      kind: "other-income",
+      note: "Open receipt",
+    });
+
+    const bsBeforeDisconnect = await balanceSheets.loadBalanceSheet(
+      user,
+      isolated.id,
+      "2026-04-15",
+    );
+    expect(bsBeforeDisconnect.issues).toEqual(["statement-gap"]);
+
+    // Disconnecting the feed MUST NOT conceal the known statement-gap!
+    await isoSync.disconnectConnection(user, isolated.id, isoConn.id);
+    const bsAfterDisconnect = await balanceSheets.loadBalanceSheet(user, isolated.id, "2026-04-15");
+    expect(bsAfterDisconnect.issues).toEqual(["statement-gap"]);
+
+    // 2) Stripe 50-payout backfill with dormant EUR account completes in 2 passes + legacy unsorted hash interop
+    const stripeCo = await companies.createCompany(user, "Stripe Backfill Ltd", gbLtd);
+    const manyPayouts = Array.from({ length: 50 }, (_, idx) => ({
+      id: `po_bf_${String(idx).padStart(2, "0")}`,
+      amount: 1000,
+      currency: "gbp",
+      arrival_date: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000) + idx * 86400,
+      status: "paid",
+      automatic: true,
+      reconciliation_status: "completed",
+    }));
+    const bfFetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/account")) return jsonResponse({ id: "acct_live_bf" });
+      if (url.endsWith("/balance")) {
+        return jsonResponse({
+          available: [
+            { currency: "gbp", amount: 0 },
+            { currency: "eur", amount: 0 },
+          ],
+        });
+      }
+      if (url.includes("/payouts?")) return jsonResponse({ data: manyPayouts, has_more: false });
+      const poId = new URL(url).searchParams.get("payout") ?? "po_unknown";
+      return jsonResponse({
+        data: [
+          {
+            id: `txn_${poId}_b`,
+            amount: 600,
+            fee: 0,
+            net: 600,
+            currency: "gbp",
+            created: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000),
+            reporting_category: "charge",
+          },
+          {
+            id: `txn_${poId}_a`,
+            amount: 400,
+            fee: 0,
+            net: 400,
+            currency: "gbp",
+            created: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000),
+            reporting_category: "charge",
+          },
+        ],
+        has_more: false,
+      });
+    });
+
+    const bfSync = bankSyncStore(database, {
+      fetcher: bfFetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => new Date("2026-05-25T12:00:00.000Z"),
+    });
+    const { connection: bfConn, initialSync: bfPass1 } = await bfSync.connectTokenFeed(
+      user,
+      stripeCo.id,
+      { connectorId: "stripe", token: "rk_live_bf_1", initialSyncDays: 60 },
+    );
+    expect(bfPass1.importedCount).toBe(38);
+    expect(bfPass1.status).toBe("partial");
+
+    const bfPass2 = await bfSync.syncConnection(user, stripeCo.id, bfConn.id);
+    expect(bfPass2.importedCount).toBe(12);
+    expect(bfPass2.status).toBe("succeeded");
+    expect((await stripePayouts.listPayoutBatches(user, stripeCo.id)).length).toBe(50);
+
+    // Simulate a legacy pre-PR#16 row whose batch_hash was computed with reverse item order:
+    // re-importing via CSV preview MUST treat it as a duplicate without raising conflict!
+    await database.query(
+      "UPDATE stripe_payout_batch SET batch_hash = 'legacy-unsorted-hash-before-pr16' WHERE company_id = $1 AND payout_id = 'po_bf_00'",
+      [stripeCo.id],
+    );
+    const csvHeaders =
+      "automatic_payout_id,automatic_payout_effective_at,balance_transaction_id,created,reporting_category,currency,gross,fee,net,description";
+    const legacyCsv = [
+      csvHeaders,
+      "po_bf_00,2026-04-01 00:00:00,txn_po_bf_00_b,2026-04-01 00:00:00,charge,gbp,6.00,0.00,6.00,",
+      "po_bf_00,2026-04-01 00:00:00,txn_po_bf_00_a,2026-04-01 00:00:00,charge,gbp,4.00,0.00,4.00,",
+    ].join("\r\n");
+    const legacyPrev = await stripePayouts.previewPayouts(user, stripeCo.id, legacyCsv);
+    expect(legacyPrev.duplicateCount).toBe(1);
+    expect(legacyPrev.newCount).toBe(0);
+
+    // Toggling an account increments sync_generation so an in-flight sync is cleanly invalidated
+    const eurAcc = bfConn.accounts.find((a) => a.currency === "EUR");
+    if (!eurAcc) throw new Error("Expected EUR account");
+    const genBefore = await database.query<{ sync_generation: number }>(
+      "SELECT sync_generation FROM bank_connection WHERE id = $1",
+      [bfConn.id],
+    );
+    await bfSync.toggleAccountSync(user, stripeCo.id, bfConn.id, eurAcc.id, false);
+    const genAfter = await database.query<{ sync_generation: number }>(
+      "SELECT sync_generation FROM bank_connection WHERE id = $1",
+      [bfConn.id],
+    );
+    expect(genAfter.rows[0]?.sync_generation).toBe((genBefore.rows[0]?.sync_generation ?? 0) + 1);
+  });
 });

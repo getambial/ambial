@@ -121,9 +121,29 @@ function parseMinorUnits(amount: StarlingAmount | undefined): {
   return { currency: amount.currency, minorUnits: BigInt(amount.minorUnits) };
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
 function canonicalTimestamp(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const parsed = new Date(value);
+  const trimmed = value.trim();
+  const datePrefix = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/.exec(trimmed);
+  if (datePrefix) {
+    const year = Number(datePrefix[1]);
+    const month = Number(datePrefix[2]);
+    const day = Number(datePrefix[3]);
+    // Reject impossible calendar dates (such as 2026-02-30) that JavaScript Date silently rolls over.
+    if (!isValidCalendarDate(year, month, day)) return null;
+  }
+  const parsed = new Date(trimmed);
   if (!Number.isFinite(parsed.getTime())) return null;
   const iso = parsed.toISOString();
   return iso.slice(0, 10) >= "0001-01-01" ? iso : null;
@@ -148,6 +168,8 @@ export const starlingConnector: TokenBankTransactionConnector = {
   async validateAndDiscover(
     credentials: { token: string },
     fetcher: typeof fetch = fetch,
+    _defaultCurrency?: AppCurrency,
+    now: () => Date = () => new Date(),
   ): Promise<TokenValidationResult> {
     const token = credentials.token.trim();
     validateStarlingTokenFormat(token);
@@ -182,6 +204,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
           : `Starling ${item.currency}`;
       const accountName = rawName.slice(0, 120);
       let latestBalanceMinorUnits: bigint | null = null;
+      let latestBalanceAt: string | null = null;
       try {
         const balance = await starlingGet<StarlingBalanceResponse>(
           `/accounts/${encodeURIComponent(item.accountUid)}/balance`,
@@ -191,6 +214,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
         const cleared = parseMinorUnits(balance.clearedBalance);
         if (cleared && cleared.currency === item.currency) {
           latestBalanceMinorUnits = cleared.minorUnits;
+          latestBalanceAt = now().toISOString();
         }
       } catch (error) {
         if (error instanceof BankSyncError && error.code === "auth") throw error;
@@ -201,7 +225,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
         accountName,
         currency: item.currency,
         latestBalanceMinorUnits,
-        latestBalanceAt: null,
+        latestBalanceAt,
       });
     }
 
@@ -244,6 +268,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
     account: AccountSyncTarget,
     window: SyncDateWindow,
     fetcher: typeof fetch = fetch,
+    now: () => Date = () => new Date(),
   ): Promise<SyncedAccountResult> {
     const token = credentials.token.trim();
     validateStarlingTokenFormat(token);
@@ -255,17 +280,22 @@ export const starlingConnector: TokenBankTransactionConnector = {
       `/settled-transactions-between?minTransactionTimestamp=${encodeURIComponent(minTs)}` +
       `&maxTransactionTimestamp=${encodeURIComponent(maxTs)}`;
 
-    // Fetch settled transactions FIRST, then sample cleared balance AFTER so the balance observation
-    // strictly reflects at least every transaction returned by the feed response.
+    // Fetch settled transactions FIRST, then sample cleared balance AFTER and capture its actual observation time.
     const feed = await starlingGet<{ feedItems?: StarlingFeedItem[] }>(feedPath, token, fetcher);
+    let balanceObservedAt: string | null = null;
     const balance = await starlingGet<StarlingBalanceResponse>(
       `/accounts/${encodeURIComponent(account.externalAccountId)}/balance`,
       token,
       fetcher,
-    ).catch((error) => {
-      if (error instanceof BankSyncError && error.code === "auth") throw error;
-      return null;
-    });
+    )
+      .then((res) => {
+        balanceObservedAt = now().toISOString();
+        return res;
+      })
+      .catch((error) => {
+        if (error instanceof BankSyncError && error.code === "auth") throw error;
+        return null;
+      });
 
     if (!Array.isArray(feed?.feedItems)) {
       throw new BankSyncError("conflict", "Starling Bank returned an unexpected feed payload.");
@@ -368,6 +398,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
     }
 
     const cleared = balance ? parseMinorUnits(balance.clearedBalance) : null;
+    const hasCleared = Boolean(cleared && cleared.currency === account.currency);
     return {
       transactions: transactions.sort(
         (a, b) =>
@@ -375,9 +406,8 @@ export const starlingConnector: TokenBankTransactionConnector = {
           (a.bookedAt ?? "").localeCompare(b.bookedAt ?? "") ||
           a.externalId.localeCompare(b.externalId),
       ),
-      latestBalanceMinorUnits:
-        cleared && cleared.currency === account.currency ? cleared.minorUnits : null,
-      latestBalanceAt: null,
+      latestBalanceMinorUnits: hasCleared && cleared ? cleared.minorUnits : null,
+      latestBalanceAt: hasCleared ? balanceObservedAt : null,
       ...(warnings.length ? { warnings } : {}),
       ...(unresolvedFromDate ? { unresolvedFromDate } : {}),
     };

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
 import { isAppCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
@@ -15,6 +16,38 @@ export type ParsedStripePayoutBatch = {
   transactionCount: number;
   items: StripePayoutActivityItem[];
 };
+
+/**
+ * Computes a deterministic, order-independent and JSONB-key-order-independent SHA-256 hash
+ * for a reconciled Stripe payout batch. Shared across CSV imports and API syncs.
+ */
+export function canonicalStripeBatchHash(batch: ParsedStripePayoutBatch): string {
+  const normalizedItems = [...batch.items]
+    .sort((a, b) => a.balanceTransactionId.localeCompare(b.balanceTransactionId))
+    .map((item) => ({
+      balanceTransactionId: item.balanceTransactionId,
+      reportingCategory: item.reportingCategory,
+      createdDate: item.createdDate,
+      description: item.description,
+      gross: { currency: item.gross.currency, minorUnits: item.gross.minorUnits },
+      fee: { currency: item.fee.currency, minorUnits: item.fee.minorUnits },
+      net: { currency: item.net.currency, minorUnits: item.net.minorUnits },
+    }));
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        payoutId: batch.payoutId,
+        payoutDate: batch.payoutDate,
+        currency: batch.currency,
+        gross: batch.grossSalesMinorUnits.toString(),
+        refunds: batch.refundsMinorUnits.toString(),
+        fees: batch.feesMinorUnits.toString(),
+        net: batch.netMinorUnits.toString(),
+        items: normalizedItems,
+      }),
+    )
+    .digest("hex");
+}
 
 const requiredColumns = [
   "automatic_payout_id",

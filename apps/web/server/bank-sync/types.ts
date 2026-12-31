@@ -110,12 +110,14 @@ export type TokenBankTransactionConnector = BaseBankConnector & {
     credentials: { token: string },
     fetcher?: typeof fetch,
     defaultCurrency?: AppCurrency,
+    now?: () => Date,
   ): Promise<TokenValidationResult>;
   syncAccount(
     credentials: { token: string },
     account: AccountSyncTarget,
     window: SyncDateWindow,
     fetcher?: typeof fetch,
+    now?: () => Date,
   ): Promise<SyncedAccountResult>;
 };
 
@@ -126,12 +128,14 @@ export type TokenPayoutBatchConnector = BaseBankConnector & {
     credentials: { token: string },
     fetcher?: typeof fetch,
     defaultCurrency?: AppCurrency,
+    now?: () => Date,
   ): Promise<TokenValidationResult>;
   syncPayoutBatches(
     credentials: { token: string },
     window: SyncDateWindow,
     fetcher?: typeof fetch,
     defaultCurrency?: AppCurrency,
+    options?: { existingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult>;
 };
 

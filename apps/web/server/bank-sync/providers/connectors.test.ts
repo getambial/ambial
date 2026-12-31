@@ -112,6 +112,15 @@ describe("Starling Bank connector", () => {
               settlementTime: "2026-03-25T09:00:00.000Z",
               counterPartyName: "Corrupt Negative",
             },
+            // Invalid calendar date (2026-02-30) MUST NOT silently roll over to 2026-03-02!
+            {
+              feedItemUid: "fi-feb-30",
+              amount: { currency: "GBP", minorUnits: 500 },
+              direction: "OUT",
+              status: "SETTLED",
+              settlementTime: "2026-02-30T10:00:00.000Z",
+              counterPartyName: "Impossible Date",
+            },
             // Invalid settlementTime MUST NOT silently fall back to creation time!
             {
               feedItemUid: "fi-bad-settlement-ts",
@@ -182,7 +191,7 @@ describe("Starling Bank connector", () => {
         balanceAfter: null,
       },
     ]);
-    expect(synced.warnings).toHaveLength(2);
+    expect(synced.warnings).toHaveLength(3);
     expect(synced.unresolvedFromDate).toBe("2026-03-18");
     expect(synced.latestBalanceMinorUnits).toBe(390200n);
 
@@ -260,6 +269,16 @@ describe("Stripe API connector", () => {
               arrival_date: Math.floor(Date.parse("2026-04-09T00:00:00Z") / 1000),
               status: "paid",
               automatic: false,
+            },
+            // Unknown reconciliation status -> deferred with unresolvedFromDate
+            {
+              id: "po_unknown_status",
+              amount: 1500,
+              currency: "gbp",
+              arrival_date: Math.floor(Date.parse("2026-04-07T00:00:00Z") / 1000),
+              status: "paid",
+              automatic: true,
+              reconciliation_status: "future_stripe_state",
             },
             // Reconciliation still in progress -> deferred with unresolvedFromDate without fetching balance_transactions
             {
@@ -357,10 +376,10 @@ describe("Stripe API connector", () => {
       feesMinorUnits: 300n,
       netMinorUnits: 9700n,
     });
-    expect(synced.skippedWarnings).toHaveLength(3);
+    expect(synced.skippedWarnings).toHaveLength(4);
     expect(synced.unresolvedFromDate).toBe("2026-04-07");
 
-    // Resumable per-run request budget: 50 payouts stops cleanly after budget, returning earlier batches + unresolvedFromDate!
+    // Resumable per-run request budget: 50 payouts stops after 38 on Pass 1, then skips those 38 on Pass 2 -> 50/50 total!
     const manyPayouts = Array.from({ length: 50 }, (_, idx) => ({
       id: `po_b_${String(idx).padStart(2, "0")}`,
       amount: 1000,
@@ -390,15 +409,24 @@ describe("Stripe API connector", () => {
         has_more: false,
       });
     });
-    const budgetRes = await stripeConnector.syncPayoutBatches(
+    const pass1 = await stripeConnector.syncPayoutBatches(
       { token: "rk_live_testkey" },
       { fromDate: "2026-04-01", toDate: "2026-05-30" },
       budgetFetcher,
     );
-    expect(budgetRes.batches.length).toBeGreaterThan(30);
-    expect(budgetRes.batches.length).toBeLessThan(50);
-    expect(budgetRes.unresolvedFromDate).toBeTruthy();
-    expect(budgetRes.skippedWarnings?.some((w) => w.includes("request limit"))).toBe(true);
+    expect(pass1.batches.length).toBe(38);
+    expect(pass1.unresolvedFromDate).toBeTruthy();
+
+    const pass2 = await stripeConnector.syncPayoutBatches(
+      { token: "rk_live_testkey" },
+      { fromDate: "2026-04-01", toDate: "2026-05-30" },
+      budgetFetcher,
+      "GBP",
+      { existingPayoutIds: new Set(pass1.batches.map((b) => b.payoutId)) },
+    );
+    expect(pass2.batches.length).toBe(12);
+    expect(pass2.unresolvedFromDate).toBeUndefined();
+    expect(pass1.batches.length + pass2.batches.length).toBe(50);
 
     // Invalid item-level gross - fee !== net must fail closed
     const badRowFetcher = vi.fn<typeof fetch>(async (input) => {

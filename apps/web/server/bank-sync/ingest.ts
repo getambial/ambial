@@ -5,7 +5,10 @@ import { serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import type { AppCurrency } from "../../lib/currencies";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
-import type { ParsedStripePayoutBatch } from "../imports/stripe/read-payouts";
+import {
+  canonicalStripeBatchHash,
+  type ParsedStripePayoutBatch,
+} from "../imports/stripe/read-payouts";
 import { readCompanyLockDate } from "../period-locks/store";
 import { BankSyncError, type NormalizedBankTransaction } from "./types";
 
@@ -29,20 +32,7 @@ function statementEvidenceHash(row: SerializedStatementRow): string {
 }
 
 function stripeBatchHash(batch: ParsedStripePayoutBatch): string {
-  return sha256(
-    JSON.stringify({
-      payoutId: batch.payoutId,
-      payoutDate: batch.payoutDate,
-      currency: batch.currency,
-      gross: batch.grossSalesMinorUnits.toString(),
-      refunds: batch.refundsMinorUnits.toString(),
-      fees: batch.feesMinorUnits.toString(),
-      net: batch.netMinorUnits.toString(),
-      items: [...batch.items].sort((a, b) =>
-        a.balanceTransactionId.localeCompare(b.balanceTransactionId),
-      ),
-    }),
-  );
+  return canonicalStripeBatchHash(batch);
 }
 
 /**
@@ -328,13 +318,41 @@ export async function ingestStripePayoutBatches(
   const unique = [...uniqueByPayoutId.values()];
   const intraBatchDuplicates = params.batches.length - unique.length;
 
-  const existing = await client.query<{ payout_id: string; batch_hash: string }>(
-    `SELECT payout_id, batch_hash
+  const existing = await client.query<{
+    payout_id: string;
+    payout_date: string;
+    currency: AppCurrency;
+    gross_sales_minor_units: string;
+    refunds_minor_units: string;
+    fees_minor_units: string;
+    net_minor_units: string;
+    items: ParsedStripePayoutBatch["items"];
+    batch_hash: string;
+  }>(
+    `SELECT payout_id, payout_date::text, currency,
+            gross_sales_minor_units::text, refunds_minor_units::text,
+            fees_minor_units::text, net_minor_units::text, items, batch_hash
      FROM stripe_payout_batch
      WHERE company_id = $1 AND payout_id = ANY($2::text[])`,
     [params.companyId, unique.map((u) => u.batch.payoutId)],
   );
-  const existingHashes = new Map(existing.rows.map((r) => [r.payout_id, r.batch_hash]));
+  const existingHashes = new Map<string, string>();
+  for (const r of existing.rows) {
+    // Recompute canonical hash for legacy rows stored prior to order-independent hashing so unchanged
+    // pre-existing imports remain valid duplicates while genuine financial changes still raise conflict.
+    const canonicalStored = stripeBatchHash({
+      payoutId: r.payout_id,
+      payoutDate: r.payout_date,
+      currency: r.currency,
+      grossSalesMinorUnits: BigInt(r.gross_sales_minor_units),
+      refundsMinorUnits: BigInt(r.refunds_minor_units),
+      feesMinorUnits: BigInt(r.fees_minor_units),
+      netMinorUnits: BigInt(r.net_minor_units),
+      transactionCount: r.items.length,
+      items: r.items,
+    });
+    existingHashes.set(r.payout_id, canonicalStored);
+  }
   const lockDate = await readCompanyLockDate(client, params.companyId);
 
   let importedCount = 0;

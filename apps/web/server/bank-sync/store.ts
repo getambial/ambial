@@ -367,7 +367,16 @@ async function upsertDiscoveredAccounts(
     }
   }
 
+  const seenInBatch = new Map<string, AppCurrency>();
   for (const acc of accounts) {
+    const batchCurrency = seenInBatch.get(acc.externalAccountId);
+    if (batchCurrency && batchCurrency !== acc.currency) {
+      throw new BankSyncError(
+        "conflict",
+        `Provider returned conflicting currencies (${batchCurrency} and ${acc.currency}) for account ${acc.externalAccountId}.`,
+      );
+    }
+    seenInBatch.set(acc.externalAccountId, acc.currency);
     const previousCurrency = existingCurrencyOnConnection.get(acc.externalAccountId);
     if (previousCurrency && previousCurrency !== acc.currency) {
       throw new BankSyncError(
@@ -586,6 +595,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                   target,
                   window,
                   fetcher,
+                  now,
                 )
               : await connector.syncAccount(credentials, target, window, fetcher);
           syncedPerAccount.push({
@@ -666,7 +676,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               accountName: item.account.account_name,
               currency: item.account.currency,
               syncBatchKey,
-              importedAt: finishedAt,
+              importedAt: startedAt,
               transactions: item.transactions,
             });
             importedCount += counts.importedCount;
@@ -825,12 +835,27 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         toDate: today,
       };
 
+      // Load already-imported payout IDs in the window so multi-pass backfills can resume past
+      // earlier payouts without re-exhausting the per-run request budget when dormant currencies keep the window wide.
+      const existingPayoutIds = enabledAccounts.length
+        ? await readOnly(actorUserId, companyId, async (client) => {
+            const res = await client.query<{ payout_id: string }>(
+              `SELECT payout_id
+               FROM stripe_payout_batch
+               WHERE company_id = $1 AND payout_date BETWEEN $2::date AND $3::date`,
+              [companyId, window.fromDate, window.toDate],
+            );
+            return new Set(res.rows.map((r) => r.payout_id));
+          })
+        : new Set<string>();
+
       const result = enabledAccounts.length
         ? await connector.syncPayoutBatches(
             { token: String(credentials.token ?? "") },
             window,
             fetcher,
             reportingCurrency,
+            { existingPayoutIds, now },
           )
         : {
             batches: [],
@@ -923,18 +948,15 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           if (!acc.sync_enabled || acc.removed_at) continue;
           const currencyMax = counts.maxDateByCurrency.get(acc.currency) ?? null;
           const currencyLocked = counts.earliestLockedByCurrency.get(acc.currency) ?? null;
-          // If this currency had no cursor yet and the fetch window started after its history_start_date,
-          // mark unresolved_from_date so the next sync backfills its full initial history window.
-          const needsBackfill =
-            acc.cursor_date === null &&
-            acc.history_start_date !== null &&
-            window.fromDate > acc.history_start_date
-              ? acc.history_start_date
-              : null;
+          const requiredStart = computeAccountWindow(acc, effectiveInitialDays, today).fromDate;
+          // If the fetch window started after this account's required coverage start, do NOT advance its cursor
+          // past the uncovered gap and record unresolved_from_date so the next sync backfills completely.
+          const uncoveredStart = window.fromDate > requiredStart ? requiredStart : null;
+          const safeCursorMax = uncoveredStart ? null : currencyMax;
           const newUnresolved = minIsoDate(
             currencyLocked,
             result.unresolvedFromDate,
-            needsBackfill,
+            uncoveredStart,
           );
           const nextUnresolved =
             newUnresolved ??
@@ -951,7 +973,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                  END,
                  unresolved_from_date = $4::date
              WHERE company_id = $1 AND id = $2`,
-            [companyId, acc.id, currencyMax, nextUnresolved],
+            [companyId, acc.id, safeCursorMax, nextUnresolved],
           );
         }
 
@@ -1199,7 +1221,12 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         );
       }
 
-      const discovered = await connector.validateAndDiscover({ token }, fetcher, reportingCurrency);
+      const discovered = await connector.validateAndDiscover(
+        { token },
+        fetcher,
+        reportingCurrency,
+        now,
+      );
       const displayName = (requestedLabel || discovered.displayName).slice(0, 120);
       const connectionId = randomUUID();
       const encrypted = encryptCredentials(
@@ -1343,6 +1370,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         { token },
         fetcher,
         existing.reportingCurrency,
+        now,
       );
 
       // Guard 1: Verify Stripe live/test mode continuity.
@@ -1527,6 +1555,13 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         if (!res.rowCount) {
           throw new BankSyncError("not-found", "Connected account not found.");
         }
+        // Invalidate any in-flight sync so re-enabling a paused account cannot advance its cursor over uncovered history.
+        await client.query(
+          `UPDATE bank_connection
+           SET sync_generation = sync_generation + 1, updated_at = $3
+           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
+          [companyId, connectionId, now()],
+        );
       });
     },
 

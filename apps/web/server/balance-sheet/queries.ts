@@ -140,12 +140,9 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
        ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC
      ),
      active_accounts AS (
-       SELECT c.connector_id AS provider,
+       SELECT DISTINCT c.connector_id AS provider,
               a.account_name AS account,
-              a.currency,
-              min(a.unresolved_from_date) FILTER (
-                WHERE a.unresolved_from_date IS NOT NULL AND a.unresolved_from_date <= $2::date
-              )::text AS unresolved_from_date
+              a.currency
        FROM bank_connection_account a
        JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
        WHERE a.company_id = $1
@@ -153,19 +150,44 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
          AND c.status <> 'disconnected'
          AND a.removed_at IS NULL
          AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
+     ),
+     -- Unresolved history boundaries persist across disconnection/removal so disconnecting a feed
+     -- can never conceal known skipped or incomplete transactions on the Balance Sheet.
+     unresolved_accounts AS (
+       SELECT c.connector_id AS provider,
+              a.account_name AS account,
+              a.currency,
+              min(a.unresolved_from_date)::text AS unresolved_from_date
+       FROM bank_connection_account a
+       JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+       WHERE a.company_id = $1
+         AND c.connector_id IN ('starling', 'enable-banking')
+         AND a.unresolved_from_date IS NOT NULL
+         AND a.unresolved_from_date <= $2::date
        GROUP BY c.connector_id, a.account_name, a.currency
+     ),
+     wallets AS (
+       SELECT coalesce(o.provider, a.provider) AS provider,
+              coalesce(o.account, a.account) AS account,
+              coalesce(o.currency, a.currency) AS currency,
+              o.minor_units,
+              o.observed_date,
+              o.observed_at
+       FROM latest_obs o
+       FULL OUTER JOIN active_accounts a
+         ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
      )
-     SELECT coalesce(o.provider, a.provider) AS provider,
-            coalesce(o.account, a.account) AS account,
-            coalesce(o.currency, a.currency) AS currency,
-            o.minor_units,
-            o.observed_date,
-            o.observed_at,
-            a.unresolved_from_date
-     FROM latest_obs o
-     FULL OUTER JOIN active_accounts a
-       ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
-     ORDER BY coalesce(o.account, a.account), coalesce(o.currency, a.currency), coalesce(o.provider, a.provider)`,
+     SELECT coalesce(w.provider, u.provider) AS provider,
+            coalesce(w.account, u.account) AS account,
+            coalesce(w.currency, u.currency) AS currency,
+            w.minor_units,
+            w.observed_date,
+            w.observed_at,
+            u.unresolved_from_date
+     FROM wallets w
+     FULL OUTER JOIN unresolved_accounts u
+       ON u.provider = w.provider AND u.account = w.account AND u.currency = w.currency
+     ORDER BY coalesce(w.account, u.account), coalesce(w.currency, u.currency), coalesce(w.provider, u.provider)`,
     [companyId, asOf],
   );
   return {

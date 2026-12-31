@@ -228,7 +228,7 @@ export async function queryTransactions(
      LEFT JOIN active_invoice_payment_match m ON m.company_id = t.company_id AND m.transaction_id = t.id
      LEFT JOIN invoice i ON i.company_id = m.company_id AND i.id = m.invoice_id
      WHERE t.company_id = $1${dateFilter}
-     ORDER BY t.completed_date DESC, t.imported_at DESC, t.row_number, t.id`,
+     ORDER BY t.completed_date DESC, t.row_number, t.imported_at DESC, t.id`,
     params,
   );
   const exchanges = rows.rows.flatMap((row) => {

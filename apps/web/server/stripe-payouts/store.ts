@@ -21,6 +21,7 @@ import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
 import {
+  canonicalStripeBatchHash,
   type ParsedStripePayoutBatch,
   readStripePayoutReconciliation,
 } from "../imports/stripe/read-payouts";
@@ -35,20 +36,7 @@ function sha256(value: string) {
 }
 
 function batchHash(batch: ParsedStripePayoutBatch) {
-  return sha256(
-    JSON.stringify({
-      payoutId: batch.payoutId,
-      payoutDate: batch.payoutDate,
-      currency: batch.currency,
-      gross: batch.grossSalesMinorUnits.toString(),
-      refunds: batch.refundsMinorUnits.toString(),
-      fees: batch.feesMinorUnits.toString(),
-      net: batch.netMinorUnits.toString(),
-      items: [...batch.items].sort((a, b) =>
-        a.balanceTransactionId.localeCompare(b.balanceTransactionId),
-      ),
-    }),
-  );
+  return canonicalStripeBatchHash(batch);
 }
 
 function parseInput(input: string): ParsedStripePayoutBatch[] {
@@ -100,19 +88,48 @@ export function stripePayoutStore(database: Pool) {
     companyId: string,
     batches: ParsedStripePayoutBatch[],
   ): Promise<PreviewStripePayoutBatch[]> {
-    const existing = await client.query<{ payout_id: string; batch_hash: string }>(
-      "SELECT payout_id, batch_hash FROM stripe_payout_batch WHERE company_id = $1 AND payout_id = ANY($2::text[])",
+    const existing = await client.query<{
+      payout_id: string;
+      payout_date: string;
+      currency: Currency;
+      gross_sales_minor_units: string;
+      refunds_minor_units: string;
+      fees_minor_units: string;
+      net_minor_units: string;
+      items: ParsedStripePayoutBatch["items"];
+      batch_hash: string;
+    }>(
+      `SELECT payout_id, payout_date::text, currency,
+              gross_sales_minor_units::text, refunds_minor_units::text,
+              fees_minor_units::text, net_minor_units::text, items, batch_hash
+       FROM stripe_payout_batch
+       WHERE company_id = $1 AND payout_id = ANY($2::text[])`,
       [companyId, batches.map((b) => b.payoutId)],
     );
-    const seen = new Map(existing.rows.map((r) => [r.payout_id, r.batch_hash]));
+    const seen = new Map(existing.rows.map((r) => [r.payout_id, r]));
     return batches.map((batch) => {
       const fingerprint = batchHash(batch);
       const previous = seen.get(batch.payoutId);
-      if (previous && previous !== fingerprint) {
-        throw new StripePayoutError(
-          "conflict",
-          t("server.stripePayoutChanged", { payoutId: batch.payoutId }),
-        );
+      if (previous && previous.batch_hash !== fingerprint) {
+        // Backwards compatibility for pre-canonicalized batches hashed with unsorted items:
+        // recompute the canonical hash from the stored row's financial fields and items before declaring conflict.
+        const storedCanonical = batchHash({
+          payoutId: previous.payout_id,
+          payoutDate: previous.payout_date,
+          currency: previous.currency,
+          grossSalesMinorUnits: BigInt(previous.gross_sales_minor_units),
+          refundsMinorUnits: BigInt(previous.refunds_minor_units),
+          feesMinorUnits: BigInt(previous.fees_minor_units),
+          netMinorUnits: BigInt(previous.net_minor_units),
+          transactionCount: previous.items.length,
+          items: previous.items,
+        });
+        if (storedCanonical !== fingerprint) {
+          throw new StripePayoutError(
+            "conflict",
+            t("server.stripePayoutChanged", { payoutId: batch.payoutId }),
+          );
+        }
       }
       return toPreviewBatch(batch, previous ? "duplicate" : "new");
     });
