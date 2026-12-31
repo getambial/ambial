@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createMoney, type Currency, type Money, parseMoney } from "@ambial/core/money";
+import { createMoney, type Currency, isCurrency, type Money, parseMoney } from "@ambial/core/money";
 import { isVerifiedConnectorCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
@@ -68,17 +68,44 @@ function matchHeader(headers: string[], patterns: RegExp[]): string | undefined 
   return undefined;
 }
 
-function detectCurrency(headers: string[], sampleRows: string[][]): Currency {
-  const joined = headers.join(" ").toUpperCase();
-  if (joined.includes("(EUR)") || joined.includes(" EUR")) return "EUR";
-  if (joined.includes("(USD)") || joined.includes(" USD")) return "USD";
+function headerCurrencyCode(header: string): Currency | null {
+  const paren = /\(([A-Z]{3})\)/i.exec(header);
+  if (paren?.[1]) {
+    const code = paren[1].toUpperCase();
+    if (isCurrency(code)) return code;
+  }
+  const suffix = /\s([A-Z]{3})$/i.exec(header.trim());
+  if (suffix?.[1]) {
+    const code = suffix[1].toUpperCase();
+    if (isCurrency(code)) return code;
+  }
+  return null;
+}
+
+function detectCurrency(headers: string[], sampleRows: string[][]): Currency | undefined {
   const currencyIdx = headers.findIndex((h) => /^currency$/i.test(h.trim()));
   if (currencyIdx >= 0) {
+    const found = new Set<string>();
     for (const row of sampleRows) {
       const value = row[currencyIdx]?.trim().toUpperCase();
-      if (value && isVerifiedConnectorCurrency(value)) return value;
+      if (value) found.add(value);
     }
+    if (found.size === 1) {
+      const only = [...found][0];
+      return only && isVerifiedConnectorCurrency(only) ? only : undefined;
+    }
+    if (found.size > 1) return undefined;
   }
+  const headerCurrencies = new Set<Currency>();
+  for (const header of headers) {
+    const code = headerCurrencyCode(header);
+    if (code) headerCurrencies.add(code);
+  }
+  if (headerCurrencies.size === 1) {
+    const only = [...headerCurrencies][0];
+    return only && isVerifiedConnectorCurrency(only) ? only : undefined;
+  }
+  if (headerCurrencies.size > 1) return undefined;
   return "GBP";
 }
 
@@ -144,8 +171,9 @@ export function inspectBankCsv(input: string): CsvHeaderInspection {
   ]);
 
   const useSplit = Boolean(debitColumn && creditColumn && !amountColumn);
+  const detectedCurrency = detectCurrency(headers, sampleRows);
   const suggested: Partial<CsvColumnMapping> = {
-    currency: detectCurrency(headers, sampleRows),
+    ...(detectedCurrency ? { currency: detectedCurrency } : {}),
     dateFormat: "auto",
     ...(dateColumn ? { dateColumn } : {}),
     ...(descriptionColumn ? { descriptionColumn } : {}),
@@ -302,6 +330,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   const descIdx = colIndex(mapping.descriptionColumn);
   const refIdx = mapping.referenceColumn ? colIndex(mapping.referenceColumn) : -1;
   const balanceIdx = mapping.balanceColumn ? colIndex(mapping.balanceColumn) : -1;
+  const currencyIdx = headers.findIndex((h) => /^currency$/i.test(h.trim()));
 
   let amountIdx = -1;
   let debitIdx = -1;
@@ -311,6 +340,20 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   } else {
     debitIdx = colIndex(mapping.debitColumn);
     creditIdx = colIndex(mapping.creditColumn);
+  }
+
+  // Reject explicit currency mismatches between mapped amount/balance headers and selected currency.
+  for (const colName of [
+    mapping.amountColumn,
+    mapping.debitColumn,
+    mapping.creditColumn,
+    mapping.balanceColumn,
+  ]) {
+    if (!colName) continue;
+    const headerCur = headerCurrencyCode(colName);
+    if (headerCur && headerCur !== mapping.currency) {
+      throw new Error(t("server.genericCsvCurrencyRequired"));
+    }
   }
 
   const resolvedSlash = resolveSlashFormat(
@@ -326,6 +369,17 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     const raw = dataRows[i];
     if (!raw) continue;
     const csvLine = i + 2;
+    if (currencyIdx >= 0) {
+      const rowCurrency = (raw[currencyIdx] ?? "").trim().toUpperCase();
+      if (rowCurrency && rowCurrency !== mapping.currency) {
+        throw new Error(
+          t("server.genericCsvFieldInvalid", {
+            rowNumber: csvLine,
+            field: headers[currencyIdx] ?? "Currency",
+          }),
+        );
+      }
+    }
     const completedDate = parseDateValue(raw[dateIdx] ?? "", mapping.dateFormat, resolvedSlash);
     if (!completedDate) {
       throw new Error(

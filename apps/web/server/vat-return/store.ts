@@ -16,6 +16,7 @@ import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { isFeatureAccessible } from "../../lib/company-capabilities";
 import { resolveAddressCountryCode } from "../../lib/country-packs";
+import { isEcbBackedCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { ReportPeriod } from "../../lib/reports";
 import type {
@@ -166,21 +167,24 @@ export function vatReturnStore(
         client.release();
       }
 
-      // Collect non-GBP dates outside the DB transaction so ECB rate fetches never hold a snapshot.
+      // Collect non-GBP ECB-backed dates outside the DB transaction so ECB rate fetches never hold a snapshot
+      // and non-ECB currencies (such as KWD) do not trigger futile refreshes.
       const fxDates: string[] = [];
       for (const row of snapshot.invoices) {
-        if (invoiceCurrency(row.terms) !== "GBP" && invoiceTaxSummary(row.terms)) {
+        const currency = invoiceCurrency(row.terms);
+        if (currency !== "GBP" && isEcbBackedCurrency(currency) && invoiceTaxSummary(row.terms)) {
           fxDates.push(row.terms.issueDate);
         }
       }
       for (const row of snapshot.creditNotes) {
-        if (invoiceCurrency(row.terms) !== "GBP" && invoiceTaxSummary(row.terms)) {
+        const currency = invoiceCurrency(row.terms);
+        if (currency !== "GBP" && isEcbBackedCurrency(currency) && invoiceTaxSummary(row.terms)) {
           fxDates.push(row.issue_date);
         }
       }
 
       for (const row of snapshot.expenses) {
-        if (row.currency !== "GBP" && row.vat_rate_id) {
+        if (row.currency !== "GBP" && isEcbBackedCurrency(row.currency) && row.vat_rate_id) {
           fxDates.push(row.expense_date);
         }
       }

@@ -150,12 +150,22 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
       financialYearEnd: { month: 6, day: 30 },
     });
 
-    // Validation rejects non-ECB reporting currency (KWD) and impossible dates
+    // Validation rejects non-ECB (KWD) and discontinued ECB (BGN) reporting currencies and impossible dates
     await expect(
       companies.createCompany(user, "Bad Currency", gbLtd, {
         reportingCurrency: "KWD" as unknown as "GBP",
       }),
     ).rejects.toThrow();
+    await expect(
+      companies.createCompany(user, "Discontinued BGN", gbLtd, {
+        reportingCurrency: "BGN" as unknown as "GBP",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      settings.saveCompanySettings(user, custom.id, {
+        reportingCurrency: "BGN" as unknown as "GBP",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
     await expect(
       companies.createCompany(user, "Bad FYE", gbLtd, {
         financialYearEnd: { month: 2, day: 30 },
@@ -290,8 +300,9 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
     expect(readme).toContain("Financial year end: 31 Mar");
     expect(readme).toContain("USD valuation");
     expect(pnlCsv).toContain('"USD valuation","USD","Profit / loss",375.00');
+    expect(cashCsv).toContain('"Rate basis"');
     expect(cashCsv).toContain('"Valued (USD)"');
-    expect(cashCsv).toContain('"Total","USD","2026-03-31","","","",500.00,"total"');
+    expect(cashCsv).toContain('"Total","USD","2026-03-31","","","","",500.00,"total"');
 
     // 3) Switch reporting currency to 0-decimal JPY (triangulates GBP & USD -> JPY via EUR)
     await settings.saveCompanySettings(user, company.id, { reportingCurrency: "JPY" });
@@ -379,9 +390,46 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
     expect(readRates).not.toHaveBeenCalled();
     expect(val.missingCount).toBe(1);
     expect(val.income).toBeNull();
+
+    // Historical BGN entries (pre-2026) still trigger ECB lookup and value cleanly
+    const readHistoricalBgn = vi.fn(async () => [
+      {
+        date: "2025-12-31",
+        from: "EUR" as const,
+        to: "BGN" as const,
+        rate: "1.9558",
+        source: ECB_HISTORY_URL,
+      },
+      {
+        date: "2025-12-31",
+        from: "EUR" as const,
+        to: "GBP" as const,
+        rate: "0.85",
+        source: ECB_HISTORY_URL,
+      },
+    ]);
+    const bgnVal = await reportingValuation(
+      {
+        issuedInvoices: [
+          {
+            id: "inv-bgn-2025",
+            number: "INV-2025",
+            date: "2025-12-31",
+            amount: { currency: "BGN", minorUnits: "19558" },
+          },
+        ],
+        approvedTransactions: [],
+        otherIncome: [],
+      },
+      "GBP",
+      readHistoricalBgn,
+    );
+    expect(readHistoricalBgn).toHaveBeenCalledTimes(1);
+    expect(bgnVal.income).toEqual({ currency: "GBP", minorUnits: "8500" });
+    expect(bgnVal.missingCount).toBe(0);
   });
 
-  it("replaces legacy wide ECB tables cleanly on upgrade to 0038 with fresh refresh state", async () => {
+  it("preserves raw EUR -> GBP evidence across 0038 upgrade (usable offline) while dropping derived USD and resetting refresh state", async () => {
     const upgradeSchema = `fx_upgrade_${randomUUID().replaceAll("-", "")}`;
     const upgradeDb = new Pool({
       connectionString: databaseUrl,
@@ -416,15 +464,48 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
 
       await migrate(upgradeDb);
 
-      // Legacy tables dropped and refresh state starts clean so all 30+ ECB currencies fetch on demand
+      // Legacy tables dropped; refresh state starts empty so full 30+ currency backfill runs when online,
+      // while trustworthy raw EUR -> GBP observations remain immediately available even offline.
       const refreshRows = await upgradeDb.query("SELECT * FROM fx_reference_rate_refresh");
       expect(refreshRows.rows).toEqual([]);
-      const rateRows = await upgradeDb.query("SELECT * FROM fx_reference_rate");
-      expect(rateRows.rows).toEqual([]);
+      const rateRows = await upgradeDb.query<{
+        rate_date: string;
+        base_currency: string;
+        quote_currency: string;
+        rate: string;
+        source_url: string;
+      }>(
+        "SELECT rate_date::text, base_currency, quote_currency, rate::text, source_url FROM fx_reference_rate",
+      );
+      expect(rateRows.rows).toEqual([
+        {
+          rate_date: "2026-03-10",
+          base_currency: "EUR",
+          quote_currency: "GBP",
+          rate: "0.80",
+          source_url: ECB_HISTORY_URL,
+        },
+      ]);
       const legacy = await upgradeDb.query<{ present: string | null }>(
         "SELECT to_regclass('ecb_reference_rate')::text AS present",
       );
       expect(legacy.rows[0]?.present).toBeNull();
+
+      // Offline ECB endpoint after upgrade still serves preserved EUR -> GBP observations
+      const { ecbRateStore } = await import("./fx/store");
+      const offlineStore = ecbRateStore(upgradeDb, async () => {
+        throw new Error("Offline");
+      });
+      const served = await offlineStore.loadEcbRates("2026-03-10", "2026-03-10");
+      expect(served).toEqual([
+        {
+          date: "2026-03-10",
+          from: "EUR",
+          to: "GBP",
+          rate: "0.80",
+          source: ECB_HISTORY_URL,
+        },
+      ]);
     } finally {
       await upgradeDb.end();
       await admin.query(`DROP SCHEMA ${upgradeSchema} CASCADE`);

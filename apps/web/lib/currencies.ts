@@ -1,8 +1,10 @@
 import { type Currency, currencies, currencyDecimals, isCurrency } from "@ambial/core/money";
 
 /**
- * Currencies backed by our reference FX reporting valuation pipeline
- * (all ISO 4217 currencies published by ECB, plus EUR itself).
+ * Currently selectable reporting currencies actively published by ECB (plus EUR itself).
+ * Discontinued currencies (such as BGN after Bulgaria's 1 Jan 2026 euro adoption) are excluded
+ * from company reporting currency selection while remaining supported in `ecbBackedCurrencies`
+ * for historical valuation.
  * Kept distinct from `nativeCurrencies` (all 49 kernel currencies allowed on native records)
  * and `verifiedConnectorCurrencies` (explicitly verified bank/payment connector currencies).
  */
@@ -21,7 +23,6 @@ export const reportingCurrencies = [
   "CZK",
   "HUF",
   "RON",
-  "BGN",
   "ISK",
   "TRY",
   "BRL",
@@ -42,7 +43,7 @@ export const reportingCurrencies = [
 
 export type ReportingCurrency = (typeof reportingCurrencies)[number];
 
-/** Backwards-compatible alias for FX-backed reporting currencies. */
+/** Backwards-compatible alias for selectable FX-backed reporting currencies. */
 export const appCurrencies = reportingCurrencies;
 export type AppCurrency = ReportingCurrency;
 
@@ -53,6 +54,23 @@ export function isReportingCurrency(value: unknown): value is ReportingCurrency 
 }
 
 export const isAppCurrency = isReportingCurrency;
+
+/**
+ * Currencies that have current or historical observations in the ECB archive (includes
+ * discontinued currencies such as BGN so pre-2026 records continue to value cleanly).
+ */
+export const ecbBackedCurrencies = [
+  ...reportingCurrencies,
+  "BGN",
+] as const satisfies readonly Currency[];
+
+export type EcbBackedCurrency = (typeof ecbBackedCurrencies)[number];
+
+const ecbBackedCurrencySet = new Set<string>(ecbBackedCurrencies);
+
+export function isEcbBackedCurrency(value: unknown): value is EcbBackedCurrency {
+  return typeof value === "string" && ecbBackedCurrencySet.has(value);
+}
 
 /**
  * Currencies verified for live bank/payment connectors and CSV statement importers.

@@ -1,9 +1,10 @@
+import { isCurrency } from "@ambial/core/money";
 import {
   MAX_RATE_AGE_DAYS,
   type ValuationRateInput,
   valueCashBalances,
 } from "@ambial/core/reporting";
-import { type ReportingCurrency, isReportingCurrency } from "../../lib/currencies";
+import { type ReportingCurrency, isEcbBackedCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
 import { isSyncedBankProvider } from "../../lib/statement-import";
 import { balanceObservationCoversWallet, syncedWalletId, walletId } from "./evidence";
@@ -64,9 +65,15 @@ export async function cashValuation(
       (row) => row.evidence.completedDate === latest.evidence.completedDate,
     );
     let issue: CashValuation["wallets"][number]["issue"] = null;
+    const isZeroBalance =
+      Boolean(amount) && /^-?\d+$/.test(amount.minorUnits) && BigInt(amount.minorUnits) === 0n;
     if (!rowHasBalance && !synced) {
       issue = "missing-balance";
-    } else if (!amount || !isReportingCurrency(amount.currency)) {
+    } else if (
+      !amount ||
+      !isCurrency(amount.currency) ||
+      (!isZeroBalance && !isEcbBackedCurrency(amount.currency))
+    ) {
       issue = "unsupported-currency";
     } else if (
       rowHasBalance &&
@@ -99,7 +106,9 @@ export async function cashValuation(
   for (const [id, synced] of syncedByWallet) {
     if (grouped.has(id)) continue;
     const hasObservation = synced.minor_units !== null && Boolean(synced.observed_date);
-    const supported = isReportingCurrency(synced.currency);
+    const isZero = synced.minor_units !== null && BigInt(synced.minor_units) === 0n;
+    const supported =
+      isCurrency(synced.currency) && (isZero || isEcbBackedCurrency(synced.currency));
     const issue: CashValuation["wallets"][number]["issue"] = !hasObservation
       ? "missing-balance"
       : supported

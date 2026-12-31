@@ -7,8 +7,12 @@ export default {
   originalAmount: "Original amount",
   convertedAmount: "Equivalent in {currency}",
   ecbPublishedRate: "ECB rate published {date}",
+  ecbDerivedRate: "Derived from ECB rates ({date})",
   referenceRate: "Reference exchange rate",
   rateUnits: "1 {currency} = {baseUnitsPerUnit} {baseCurrency}",
+  derivedRateUnits: "1 {currency} ≈ {baseUnitsPerUnit} {baseCurrency}",
+  derivedTriangulatedRateUnits:
+    "1 {currency} ≈ {baseUnitsPerUnit} {baseCurrency} (via {pivotCurrency})",
   missingRatesTitle: "Exchange rates are missing",
   missingRates:
     "{count, plural, one {# entry has no reference exchange rate.} other {# entries have no reference exchange rate.}} Totals that need these rates are not available.",

@@ -163,8 +163,20 @@ describe("cash valuation at the balance sheet cutoff", () => {
     expect(result.total).toEqual({ currency: "GBP", minorUnits: "40000" });
   });
 
-  it("withholds cash without evidence, for non-ECB currencies (KWD) or conflicting latest-day files", async () => {
+  it("withholds cash without evidence, for nonzero non-ECB currencies (KWD) or conflicting latest-day files, while allowing zero KWD balances", async () => {
     expect((await cashValuation([], "2026-11-30", async () => [])).total).toBeNull();
+    const zeroKwd = await cashValuation(
+      [row("GBP", "100"), row("KWD", "0")],
+      "2026-11-30",
+      async () => [],
+    );
+    expect(zeroKwd.total).toEqual({ currency: "GBP", minorUnits: "100" });
+    expect(zeroKwd.missingCount).toBe(0);
+    expect(zeroKwd.wallets[1]).toMatchObject({
+      converted: { currency: "GBP", minorUnits: "0" },
+      rate: null,
+      issue: null,
+    });
     const kwd = await cashValuation(
       [row("GBP", "100"), row("KWD", "1000")],
       "2026-11-30",

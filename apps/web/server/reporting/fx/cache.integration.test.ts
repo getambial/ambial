@@ -157,4 +157,28 @@ describe.skipIf(!databaseUrl)("Durable normalized FX reference rate cache", () =
     ]);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it("handles multi-batch UNNEST inserts (>10,000 rows) and intra-batch duplicate keys without overwriting", async () => {
+    const batch: FxRateInput[] = [];
+    const start = Date.UTC(2020, 0, 1);
+    const quotes: FxRateInput["to"][] = ["GBP", "USD", "CHF", "JPY", "SEK", "NOK", "CAD", "AUD"];
+    for (let dayOffset = 0; dayOffset < 1260; dayOffset += 1) {
+      const date = new Date(start + dayOffset * 86_400_000).toISOString().slice(0, 10);
+      for (const quote of quotes) {
+        batch.push(obs(date, quote, "1.2345"));
+      }
+    }
+    // Inject an intra-batch duplicate with a conflicting rate; ON CONFLICT DO NOTHING must keep the first.
+    batch.push(obs("2020-01-01", "GBP", "9.9999"));
+    expect(batch.length).toBeGreaterThan(10_000);
+
+    const store = ecbRateStore(database, async () => batch);
+    const firstDay = await store.loadEcbRates("2020-01-01", "2020-01-01");
+    expect(firstDay).toHaveLength(quotes.length);
+    expect(firstDay.find((r) => r.to === "GBP")?.rate).toBe("1.2345");
+    const totalCount = await database.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM fx_reference_rate",
+    );
+    expect(totalCount.rows[0]?.count).toBe(String(1260 * quotes.length));
+  });
 });

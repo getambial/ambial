@@ -159,4 +159,38 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/both money out and money in/i);
   });
+
+  it("does not silently reinterpret unsupported or mismatched CSV currencies as GBP", () => {
+    const jpyCsv = ["Date,Description,Currency,Amount", "2026-04-01,Tokyo Hotel,JPY,-1000"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(jpyCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(jpyCsv, {
+        accountName: "JPY Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Currency/);
+
+    const jpyHeaderCsv = ["Date,Description,Amount (JPY)", "2026-04-01,Tokyo Hotel,-1000"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(jpyHeaderCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(jpyHeaderCsv, {
+        accountName: "JPY Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (JPY)",
+      }),
+    ).toThrow(/GBP, EUR or USD/);
+  });
 });

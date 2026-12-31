@@ -6,12 +6,10 @@ import {
   type Currency,
   type SerializedMoney,
 } from "@ambial/core/money";
+import { csvEscape } from "../../lib/csv-safe";
 import type { CompanyReport } from "../../lib/reports";
 
-export function csvEscape(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return `"${safe.replaceAll('"', '""')}"`;
-}
+export { csvEscape };
 
 /**
  * Formats an RFC 4180 CSV with UTF-8 BOM and CRLF line endings for Excel/accountant software.

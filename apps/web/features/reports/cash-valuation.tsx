@@ -99,17 +99,43 @@ export function CashValuation({ valuation }: { valuation: Valuation }) {
                         rel="noreferrer"
                         className="font-medium text-foreground underline underline-offset-4"
                       >
-                        {t("reportDetails.ecbPublishedRate", {
-                          date: formatDate(wallet.rate.date),
-                        })}
+                        {wallet.rate.method && wallet.rate.method !== "direct"
+                          ? t("reportDetails.ecbDerivedRate", {
+                              date: formatDate(wallet.rate.date),
+                            })
+                          : t("reportDetails.ecbPublishedRate", {
+                              date: formatDate(wallet.rate.date),
+                            })}
                       </a>
                       <span>
-                        {t("reportDetails.rateUnits", {
-                          baseCurrency: wallet.rate.baseCurrency,
-                          baseUnitsPerUnit: wallet.rate.baseUnitsPerUnit,
-                          currency: wallet.rate.currency,
-                        })}
+                        {wallet.rate.method === "triangulated" && wallet.rate.pivotCurrency
+                          ? t("reportDetails.derivedTriangulatedRateUnits", {
+                              baseCurrency: wallet.rate.baseCurrency,
+                              baseUnitsPerUnit: wallet.rate.baseUnitsPerUnit,
+                              currency: wallet.rate.currency,
+                              pivotCurrency: wallet.rate.pivotCurrency,
+                            })
+                          : wallet.rate.method === "inverse"
+                            ? t("reportDetails.derivedRateUnits", {
+                                baseCurrency: wallet.rate.baseCurrency,
+                                baseUnitsPerUnit: wallet.rate.baseUnitsPerUnit,
+                                currency: wallet.rate.currency,
+                              })
+                            : t("reportDetails.rateUnits", {
+                                baseCurrency: wallet.rate.baseCurrency,
+                                baseUnitsPerUnit: wallet.rate.baseUnitsPerUnit,
+                                currency: wallet.rate.currency,
+                              })}
                       </span>
+                      {wallet.rate.method &&
+                      wallet.rate.method !== "direct" &&
+                      wallet.rate.legs?.length ? (
+                        <span className="text-muted-foreground">
+                          {wallet.rate.legs
+                            .map((leg) => `1 ${leg.from} = ${leg.rate} ${leg.to}`)
+                            .join(" · ")}
+                        </span>
+                      ) : null}
                     </div>
                   ) : !wallet.amount ? (
                     t("reports.notAvailable")

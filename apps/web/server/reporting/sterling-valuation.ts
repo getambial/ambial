@@ -4,7 +4,7 @@ import {
   type ValuationRateInput,
   valueProfitAndLoss,
 } from "@ambial/core/reporting";
-import { type ReportingCurrency, isReportingCurrency } from "../../lib/currencies";
+import { type ReportingCurrency, isEcbBackedCurrency } from "../../lib/currencies";
 import type { ProfitAndLossReport } from "../../lib/reports";
 
 const ECB_PIVOT_CURRENCIES = ["EUR"] as const;
@@ -37,7 +37,7 @@ export async function reportingValuation(
   const dates = entries
     .filter(
       (row) =>
-        isReportingCurrency(row.amount.currency) && row.amount.currency !== reportingCurrency,
+        isEcbBackedCurrency(row.amount.currency) && row.amount.currency !== reportingCurrency,
     )
     .map((row) => row.date)
     .sort();

@@ -47,25 +47,50 @@ describe("vatReturnCsv completeness reporting", () => {
     expect(csv).not.toContain("Excluded items");
   });
 
-  it("marks missing-FX VAT returns as INCOMPLETE, lists excluded items and neutralises spreadsheet formulas", () => {
+  it("marks missing-FX VAT returns as INCOMPLETE, lists all excluded items and neutralises OWASP formula prefixes", () => {
+    const labels = [
+      "=HYPERLINK(1)",
+      "+SUM(A1:A2)",
+      "-1+1",
+      "@SUM(1,1)",
+      "\t=1",
+      "\r=1",
+      "\n=1",
+      "  =CMD()",
+      "\uFF1D1+1",
+      "\uFF0B1+1",
+      "\uFF0D1+1",
+      "\uFF20SUM(1)",
+      'Vendor, "Ltd"\nSecond line',
+    ];
     const csv = vatReturnCsv(
       baseReport({
-        missingFxItems: [
-          {
-            sourceKind: "invoice",
-            id: "inv-kwd",
-            label: "=HYPERLINK(1)",
-            date: "2026-04-15",
-            currency: "KWD",
-          },
-        ],
+        missingFxItems: labels.map((label, idx) => ({
+          sourceKind: "invoice",
+          id: `inv-${idx}`,
+          label,
+          date: "2026-04-15",
+          currency: "KWD",
+        })),
         pendingReviewCount: 2,
       }),
     );
     expect(csv).toContain(
-      '"Status","INCOMPLETE (1 missing GBP exchange rate; 2 unreviewed transactions) - do not file until resolved"',
+      '"Status","INCOMPLETE (13 missing GBP exchange rates; 2 unreviewed transactions) - do not file until resolved"',
     );
     expect(csv).toContain('"Excluded items (missing GBP exchange rate)"');
     expect(csv).toContain('"invoice","\'=HYPERLINK(1)","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'+SUM(A1:A2)","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'-1+1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'@SUM(1,1)","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\t=1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\r=1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\n=1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'  =CMD()","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\uFF1D1+1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\uFF0B1+1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\uFF0D1+1","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","\'\uFF20SUM(1)","15 Apr 2026","KWD"');
+    expect(csv).toContain('"invoice","Vendor, ""Ltd""\nSecond line","15 Apr 2026","KWD"');
   });
 });

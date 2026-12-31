@@ -572,6 +572,21 @@ export function accountantPackStore(
 
       let includedCashValuation = false;
       if (balanceSheet.cashValuation && balanceSheet.cashValuation.wallets.length > 0) {
+        const rateBasis = (
+          rate: NonNullable<typeof balanceSheet.cashValuation>["wallets"][number]["rate"],
+        ): string => {
+          if (!rate) return "";
+          if (rate.method === "triangulated") {
+            const legs = rate.legs?.map((l) => `1 ${l.from}=${l.rate} ${l.to}`).join("; ");
+            const via = rate.pivotCurrency ? ` via ${rate.pivotCurrency}` : "";
+            return legs ? `ECB derived${via} (${legs})` : `ECB derived${via}`;
+          }
+          if (rate.method === "inverse") {
+            const leg = rate.legs?.[0];
+            return leg ? `ECB inverse (1 ${leg.from}=${leg.rate} ${leg.to})` : "ECB inverse";
+          }
+          return "ECB direct";
+        };
         const cashRows: (string | { decimal: string })[][] = balanceSheet.cashValuation.wallets.map(
           (w) => [
             w.account,
@@ -579,6 +594,7 @@ export function accountantPackStore(
             w.observedDate ?? "",
             w.amount ? decimal(w.amount) : "",
             w.rate?.baseUnitsPerUnit ?? "",
+            rateBasis(w.rate),
             w.rate?.date ?? "",
             w.converted ? decimal(w.converted) : "",
             w.issue ?? "valued",
@@ -589,6 +605,7 @@ export function accountantPackStore(
             "Total",
             balanceSheet.cashValuation.currency,
             period.to,
+            "",
             "",
             "",
             "",
@@ -603,6 +620,7 @@ export function accountantPackStore(
             "Observed date",
             "Original balance",
             "Exchange rate",
+            "Rate basis",
             "Rate date",
             `Valued (${balanceSheet.cashValuation.currency})`,
             "Status",

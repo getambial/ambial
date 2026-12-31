@@ -17,8 +17,35 @@ CREATE TABLE fx_reference_rate (
   CHECK (base_currency <> quote_currency)
 );
 
+-- Preserve raw published EUR -> GBP observations from the legacy table so offline
+-- installations retain historical FX evidence across upgrades. Do not migrate legacy
+-- gbp_per_usd or usd_per_eur because earlier migrations derived some of those via
+-- six-decimal rounding.
+INSERT INTO fx_reference_rate (
+  source,
+  rate_date,
+  base_currency,
+  quote_currency,
+  rate,
+  source_url,
+  fetched_at
+)
+SELECT
+  'ecb',
+  rate_date,
+  'EUR',
+  'GBP',
+  gbp_per_eur::numeric,
+  source_url,
+  imported_at
+FROM ecb_reference_rate
+WHERE gbp_per_eur ~ '^(0|[1-9][0-9]*)(\.[0-9]+)?$'
+  AND gbp_per_eur::numeric > 0
+  AND btrim(source_url) <> ''
+ON CONFLICT (source, rate_date, base_currency, quote_currency) DO NOTHING;
+
 -- Fresh refresh metadata ensures the full multi-currency ECB archive is fetched
--- on first use rather than letting legacy GBP/USD-only latest_date suppress backfill.
+-- on first online use rather than letting legacy GBP/USD-only latest_date suppress backfill.
 CREATE TABLE fx_reference_rate_refresh (
   source text PRIMARY KEY CHECK (source ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'),
   source_url text NOT NULL CHECK (btrim(source_url) <> ''),

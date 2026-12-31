@@ -491,6 +491,70 @@ describe("Stripe API connector", () => {
       ),
     ).rejects.toMatchObject({ code: "conflict" });
   });
+
+  it("excludes unverified connector currencies (ISK, HUF, TWD, CHF, JPY) from Stripe discovery and payout sync", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          available: [
+            { currency: "gbp", amount: 5000 },
+            { currency: "isk", amount: 100000 },
+            { currency: "huf", amount: 250000 },
+            { currency: "twd", amount: 30000 },
+            { currency: "chf", amount: 4000 },
+          ],
+          pending: [],
+        });
+      }
+      if (url.includes("/payouts")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "po_isk",
+              amount: 100000,
+              currency: "isk",
+              arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              status: "paid",
+              reconciliation_status: "completed",
+            },
+            {
+              id: "po_huf",
+              amount: 250000,
+              currency: "huf",
+              arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              status: "paid",
+              reconciliation_status: "completed",
+            },
+            {
+              id: "po_twd",
+              amount: 30000,
+              currency: "twd",
+              arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              status: "paid",
+              reconciliation_status: "completed",
+            },
+          ],
+          has_more: false,
+        });
+      }
+      return jsonResponse({ id: "acct_123" });
+    });
+
+    const discovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      fetcher,
+      "GBP",
+    );
+    expect(discovered.accounts.map((a) => a.currency)).toEqual(["GBP"]);
+
+    const synced = await stripeConnector.syncPayoutBatches(
+      { token: "rk_live_testkey" },
+      { fromDate: "2026-04-01", toDate: "2026-04-10" },
+      fetcher,
+    );
+    expect(synced.batches).toEqual([]);
+  });
 });
 
 describe("Shared wallet key filter encoding", () => {

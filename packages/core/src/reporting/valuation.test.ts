@@ -102,6 +102,33 @@ describe("valueProfitAndLoss", () => {
     });
     expect(gbpResult.entries[0]?.rate?.legs).toHaveLength(2);
 
+    // Passing derived inverse or triangulated ReportingRate back as authoritative input must throw
+    // rather than silently reusing the display-rounded baseUnitsPerUnit string.
+    const derivedTriangulated = gbpResult.entries[0]?.rate;
+    if (!derivedTriangulated) throw new Error("Expected triangulated rate");
+    expect(() =>
+      valueProfitAndLoss([entry("usd-sale", "invoice", "100000000", "USD", "2026-12-06")], "GBP", [
+        derivedTriangulated,
+      ]),
+    ).toThrow(FxValidationError);
+    expect(() =>
+      valueCashBalances(
+        [{ id: "usd", amount: { currency: "USD", minorUnits: "100000000" } }],
+        "2026-12-06",
+        "GBP",
+        [derivedTriangulated],
+      ),
+    ).toThrow(FxValidationError);
+
+    // Passing the underlying legs preserves exact £772,271.09 with zero rounding drift.
+    const replay = valueProfitAndLoss(
+      [entry("usd-sale", "invoice", "100000000", "USD", "2026-12-06")],
+      "GBP",
+      derivedTriangulated.legs ?? [],
+      { pivotCurrencies: ["EUR"] },
+    );
+    expect(replay.income).toEqual({ currency: "GBP", minorUnits: "77227109" });
+
     // USD -> JPY (2-decimal to 0-decimal) via EUR pivot:
     // USD 108.01 (= EUR 100.00) -> JPY 16,245 exact
     const jpyResult = valueProfitAndLoss(
@@ -127,6 +154,19 @@ describe("valueProfitAndLoss", () => {
       baseCurrency: "EUR",
       baseUnitsPerUnit: "1.204819",
     });
+    const derivedInverse = toEur.entries[0]?.rate;
+    if (!derivedInverse) throw new Error("Expected inverse rate");
+    expect(() =>
+      valueProfitAndLoss([entry("gbp", "invoice", "8300", "GBP")], "EUR", [derivedInverse]),
+    ).toThrow(FxValidationError);
+    expect(() =>
+      valueCashBalances(
+        [{ id: "gbp", amount: { currency: "GBP", minorUnits: "8300" } }],
+        "2026-01-09",
+        "EUR",
+        [derivedInverse],
+      ),
+    ).toThrow(FxValidationError);
 
     // IDR 17,000.00 -> GBP 0.83 via EUR pivot; display rate ~0.00004882 (never rounds to "0")
     const idrToGbp = valueProfitAndLoss(

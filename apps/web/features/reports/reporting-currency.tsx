@@ -154,17 +154,43 @@ export function ReportingCurrency({
                           rel="noreferrer"
                           className="font-medium text-foreground underline underline-offset-4"
                         >
-                          {t("reportDetails.ecbPublishedRate", {
-                            date: formatDate(entry.rate.date),
-                          })}
+                          {entry.rate.method && entry.rate.method !== "direct"
+                            ? t("reportDetails.ecbDerivedRate", {
+                                date: formatDate(entry.rate.date),
+                              })
+                            : t("reportDetails.ecbPublishedRate", {
+                                date: formatDate(entry.rate.date),
+                              })}
                         </a>
                         <span>
-                          {t("reportDetails.rateUnits", {
-                            baseCurrency: entry.rate.baseCurrency,
-                            baseUnitsPerUnit: entry.rate.baseUnitsPerUnit,
-                            currency: entry.rate.currency,
-                          })}
+                          {entry.rate.method === "triangulated" && entry.rate.pivotCurrency
+                            ? t("reportDetails.derivedTriangulatedRateUnits", {
+                                baseCurrency: entry.rate.baseCurrency,
+                                baseUnitsPerUnit: entry.rate.baseUnitsPerUnit,
+                                currency: entry.rate.currency,
+                                pivotCurrency: entry.rate.pivotCurrency,
+                              })
+                            : entry.rate.method === "inverse"
+                              ? t("reportDetails.derivedRateUnits", {
+                                  baseCurrency: entry.rate.baseCurrency,
+                                  baseUnitsPerUnit: entry.rate.baseUnitsPerUnit,
+                                  currency: entry.rate.currency,
+                                })
+                              : t("reportDetails.rateUnits", {
+                                  baseCurrency: entry.rate.baseCurrency,
+                                  baseUnitsPerUnit: entry.rate.baseUnitsPerUnit,
+                                  currency: entry.rate.currency,
+                                })}
                         </span>
+                        {entry.rate.method &&
+                        entry.rate.method !== "direct" &&
+                        entry.rate.legs?.length ? (
+                          <span className="text-muted-foreground">
+                            {entry.rate.legs
+                              .map((leg) => `1 ${leg.from} = ${leg.rate} ${leg.to}`)
+                              .join(" · ")}
+                          </span>
+                        ) : null}
                       </div>
                     ) : (
                       <span className="text-caption text-warning">

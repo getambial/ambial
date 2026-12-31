@@ -3,6 +3,7 @@ import {
   type FxRate,
   type FxRateInput,
   type FxRateResolution,
+  FxValidationError,
   createFxRateTable,
   tryConvertMoney,
 } from "../fx/index.ts";
@@ -64,6 +65,12 @@ export const MAX_RATE_AGE_DAYS = 7;
 function toFxRateInput(rate: ValuationRateInput): FxRateInput {
   if ("from" in rate) {
     return rate;
+  }
+  if (rate.method && rate.method !== "direct") {
+    throw new FxValidationError(
+      "invalid-rate",
+      `Derived ${rate.method} ReportingRate cannot be reused as an authoritative FX rate input; supply raw FxRateInput observations or rate.legs instead`,
+    );
   }
   return {
     date: rate.date,
