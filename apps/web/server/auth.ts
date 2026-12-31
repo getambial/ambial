@@ -5,7 +5,6 @@ import { APIError } from "better-auth/api";
 import type { Pool } from "pg";
 import { allowedOrigins } from "./auth-origins";
 import { getDatabase } from "./database";
-import { DEMO_EMAIL, isDemoEnabled } from "./demo/seed";
 
 let auth: ReturnType<typeof createAuth> | undefined;
 
@@ -78,9 +77,8 @@ export function createAuth(database: Pool = getDatabase()) {
     databaseHooks: {
       user: {
         create: {
-          before: async (user) => {
+          before: async () => {
             if (isPublicSignUpAllowed()) return;
-            if (isDemoEnabled() && user.email === DEMO_EMAIL) return;
             if (await hasAnyUser(database)) {
               throw new APIError("FORBIDDEN", {
                 code: "SIGNUP_DISABLED",

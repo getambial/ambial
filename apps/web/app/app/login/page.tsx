@@ -4,7 +4,6 @@ import { connection } from "next/server";
 import { AuthForm } from "@/features/auth/auth-form";
 import { AuthFrame } from "@/features/auth/auth-frame";
 import { isSignUpOpen } from "@/server/auth";
-import { isDemoEnabled } from "@/server/demo";
 import { getUser } from "@/server/session";
 
 export default async function LoginPage() {
@@ -13,7 +12,7 @@ export default async function LoginPage() {
   const signUpOpen = await isSignUpOpen();
   return (
     <AuthFrame>
-      <AuthForm mode="login" demoEnabled={isDemoEnabled()} signUpOpen={signUpOpen} />
+      <AuthForm mode="login" signUpOpen={signUpOpen} />
     </AuthFrame>
   );
 }

@@ -2,12 +2,7 @@ import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { BankAccountsScreen } from "@/features/bank-accounts/bank-accounts-screen";
 import { t } from "@/i18n";
-import {
-  BankSyncError,
-  isSharedDemoWorkspace,
-  listAvailableConnectors,
-  listBankConnections,
-} from "@/server/bank-sync";
+import { BankSyncError, listAvailableConnectors, listBankConnections } from "@/server/bank-sync";
 import { listWallets, StatementImportError } from "@/server/imports/statements";
 import { getUser } from "@/server/session";
 
@@ -23,10 +18,9 @@ export default async function BankAccountsPage({
   const user = await getUser();
   if (!user) redirect("/app/login");
   const { companyId } = await params;
-  const [wallets, connections, sharedDemo] = await Promise.all([
+  const [wallets, connections] = await Promise.all([
     listWallets(user.id, companyId),
     listBankConnections(user.id, companyId),
-    isSharedDemoWorkspace(user.id, companyId),
   ]).catch((error: unknown) => {
     if (
       (error instanceof StatementImportError || error instanceof BankSyncError) &&
@@ -36,7 +30,7 @@ export default async function BankAccountsPage({
     }
     throw error;
   });
-  const connectors = sharedDemo ? [] : listAvailableConnectors();
+  const connectors = listAvailableConnectors();
   const schedulerDisabled = process.env.AMBIAL_DISABLE_BANK_SYNC_SCHEDULER === "true";
   const { wallet } = await searchParams;
   return (

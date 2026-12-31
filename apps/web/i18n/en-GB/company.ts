@@ -156,7 +156,6 @@ export default {
   directorLoanOpeningHint:
     "Positive if the company owed you money on the opening date. Negative if you owed the company.",
   asAtOpeningDate: "As at {date}",
-  demoWorkspaceBanner: "Demo workspace using synthetic books for {companyName}.",
   lockDateTitle: "Lock date",
   lockDateHelp:
     "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",

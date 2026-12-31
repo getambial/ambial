@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 
 import { CompanyShell } from "@/features/shell/company-shell";
 import { getCompany, listCompanies } from "@/server/companies";
-import { DEMO_EMAIL, isDemoEnabled } from "@/server/demo";
 import { countPendingReview } from "@/server/expenses";
 import { getUser } from "@/server/session";
 
@@ -23,14 +22,12 @@ export default async function CompanyLayout({
     listCompanies(user.id),
     countPendingReview(user.id, companyId),
   ]);
-  const isDemo = isDemoEnabled() && user.email === DEMO_EMAIL;
   return (
     <CompanyShell
       company={company}
       companies={companies}
       email={user.email}
       pendingReviewCount={pendingReviewCount}
-      isDemo={isDemo}
     >
       {children}
     </CompanyShell>
