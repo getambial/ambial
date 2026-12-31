@@ -19,6 +19,7 @@ export type InvoiceLinesEditorProps = {
   currency?: Currency;
   sections: InvoiceSection[];
   vatRates?: readonly TaxRate[];
+  vatEligible?: boolean;
   onChange: (sections: InvoiceSection[]) => void;
 };
 
@@ -44,19 +45,25 @@ export function InvoiceLinesEditor({
   currency = "GBP",
   sections,
   vatRates = [],
+  vatEligible = vatRates.length > 0,
   onChange,
 }: InvoiceLinesEditorProps) {
   const root = useRef<HTMLDivElement>(null);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const showVat = vatRates.length > 0;
-  const defaultRate = vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0];
+  const hasExistingTax = sections.some((section) =>
+    section.lines.some((line) => Boolean(line.tax)),
+  );
+  const showVat = vatEligible || hasExistingTax;
+  const defaultRate = vatEligible
+    ? (vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0])
+    : undefined;
   const totals = sections.map((section) => totalFor(section, currency));
   const netTotal = totals.every((amount) => amount !== null)
     ? addMoney(createMoney(0n, currency), ...totals)
     : null;
   let taxSummary = null;
-  if (netTotal && showVat) {
+  if (netTotal && hasExistingTax) {
     try {
       taxSummary = invoiceTaxSummary({
         customer: "",

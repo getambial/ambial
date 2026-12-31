@@ -10,7 +10,7 @@ import { ReceiptPreview } from "@/features/documents/receipt-preview";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
-import { isActionAllowed } from "@/lib/company-capabilities";
+import { canRecordVatOn } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -35,10 +35,6 @@ export function PersonalExpenseDialog({
 }) {
   const id = useId();
   const shell = useOptionalShell();
-  const vatRates =
-    shell && isActionAllowed(shell.capabilities.vat.record)
-      ? getCountryVatRates(shell.company.businessProfile?.countryCode)
-      : [];
   const lockDate = shell?.company.lockDate ?? null;
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
@@ -66,6 +62,12 @@ export function PersonalExpenseDialog({
     vatRateId: "",
     purpose: "",
   });
+  const dateVatEligible = shell
+    ? canRecordVatOn(shell.company, fields.date, shell.capabilities.role)
+    : false;
+  const vatRates = dateVatEligible
+    ? getCountryVatRates(shell?.company.businessProfile?.countryCode)
+    : [];
 
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -104,7 +106,7 @@ export function PersonalExpenseDialog({
         categoryName: category.name,
         purpose: fields.purpose.trim(),
         receiptId: receipt?.id ?? null,
-        ...(fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
+        ...(dateVatEligible && fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
       });
       setConfirmed(false);
     } catch {
@@ -230,7 +232,17 @@ export function PersonalExpenseDialog({
               value={fields.date}
               max={today}
               required
-              onChange={(event) => setFields({ ...fields, date: event.currentTarget.value })}
+              onChange={(event) => {
+                const nextDate = event.currentTarget.value;
+                const nextEligible = shell
+                  ? canRecordVatOn(shell.company, nextDate, shell.capabilities.role)
+                  : false;
+                setFields({
+                  ...fields,
+                  date: nextDate,
+                  vatRateId: nextEligible ? fields.vatRateId : "",
+                });
+              }}
             />
             <div className="grid grid-cols-[minmax(0,1fr)_100px] gap-3">
               <TextField

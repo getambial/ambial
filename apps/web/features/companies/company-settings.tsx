@@ -23,6 +23,7 @@ import { bankDetailFields } from "@/features/invoices/bank-detail-fields";
 import { BillingAddressFields } from "@/features/invoices/billing-address-fields";
 import type { InvoiceActionResult } from "@/features/invoices/invoice-actions";
 import { CompanyPage } from "@/features/shell/company-page";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { type BusinessProfile, isBusinessProfile } from "@/lib/business-profile";
 import {
   getCompanyCapabilities,
@@ -71,6 +72,7 @@ export function CompanySettings({
   save: (changes: CompanySettingsInput) => Promise<InvoiceActionResult<CompanySettingsInput>>;
 }) {
   const id = useId();
+  const shell = useOptionalShell();
   const [draft, setDraft] = useState<BillingParty>(
     seller ?? {
       name: companyName,
@@ -140,19 +142,26 @@ export function CompanySettings({
       : null;
   const activeProfile = isBusinessProfile(activeProfileCandidate) ? activeProfileCandidate : null;
   const resolvedDraftEntity = resolvePackEntity(activeProfile);
+  const actorRole = shell?.company.role;
   const draftCapabilities = getCompanyCapabilities({
     company: {
       businessProfile: activeProfile,
       vatSettings: vatDraft,
     },
+    role: actorRole,
   });
   const savedCapabilities = getCompanyCapabilities({
     company: {
       businessProfile: isBusinessProfile(savedProfile) ? savedProfile : null,
       vatSettings: savedVat,
     },
+    role: actorRole,
   });
-  const hideCompanyNumber = Boolean(resolvedDraftEntity?.entity.capabilities.ownerEquity);
+  // Unincorporated sole-proprietor entities do not carry a corporate registration number.
+  const hideCompanyNumber = Boolean(
+    resolvedDraftEntity?.entity.capabilities.ownerEquity &&
+      !resolvedDraftEntity.entity.capabilities.dividends,
+  );
   const supportsVat = draftCapabilities.vat.supported;
   const companyNumberSpec = getCountryFieldSpec(activeCountryCode, "company-number", "company");
   const vatNumberSpec = getCountryFieldSpec(activeCountryCode, "vat-number", "company");

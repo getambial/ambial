@@ -14,6 +14,7 @@ import {
   matchBankRuleForTransaction,
   normalizeBankRuleInput,
 } from "../../lib/bank-rules";
+import { hasCompanyPermission } from "../../lib/company-capabilities";
 import { isDateLocked } from "../../lib/period-locks";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
 import { getCountryVatRate } from "../../lib/vat";
@@ -296,7 +297,10 @@ export function bankRuleStore(database: Pool) {
         throw new BankRuleError("validation", normalized.error);
       }
       const data = normalized.value;
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankRuleError("validation", t("server.insufficientPermission"));
+        }
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         await verifyRuleTarget(client, companyId, data.categoryId, data.vatRateId);
         const posRes = await client.query<{ next_pos: number }>(
@@ -353,7 +357,10 @@ export function bankRuleStore(database: Pool) {
         throw new BankRuleError("validation", normalized.error);
       }
       const data = normalized.value;
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankRuleError("validation", t("server.insufficientPermission"));
+        }
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const existing = await client.query<{ id: string }>(
           "SELECT id FROM bank_rule WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -401,7 +408,10 @@ export function bankRuleStore(database: Pool) {
       if (typeof ruleId !== "string" || !ruleId.trim()) {
         throw new BankRuleError("not-found", t("server.bankRuleUnavailable"));
       }
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankRuleError("validation", t("server.insufficientPermission"));
+        }
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const deleted = await client.query(
           "DELETE FROM bank_rule WHERE company_id = $1 AND id = $2",
@@ -425,7 +435,10 @@ export function bankRuleStore(database: Pool) {
       ) {
         throw new BankRuleError("validation", t("server.bankRuleOrderInvalid"));
       }
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankRuleError("validation", t("server.insufficientPermission"));
+        }
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const existing = await client.query<{ id: string }>(
           "SELECT id FROM bank_rule WHERE company_id = $1 FOR UPDATE",
@@ -521,7 +534,10 @@ export function bankRuleStore(database: Pool) {
       const confirmation = JSON.stringify({ kind: "bank-rule-batch", items });
 
       try {
-        return await scoped(userId, companyId, async (client) => {
+        return await scoped(userId, companyId, async (client, role) => {
+          if (!hasCompanyPermission(role, "bookkeeping.write")) {
+            throw new BankRuleError("validation", t("server.insufficientPermission"));
+          }
           const receipt = await client.query(
             `INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation)
              VALUES ($1, $2, $3, $4::jsonb)
@@ -644,6 +660,7 @@ export function bankRuleStore(database: Pool) {
                 ruleName,
                 autoApproved: false,
               },
+              role,
             );
           }
 

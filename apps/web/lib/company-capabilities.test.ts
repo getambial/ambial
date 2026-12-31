@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  companyPermissions,
+  companyRoles,
   canRecordVatOn,
   getCompanyCapabilities,
   getPackDefaultCurrency,
@@ -10,6 +12,7 @@ import {
   isFeatureAccessible,
   isFeatureActive,
   normalizeCompanyRole,
+  parsePersistedCompanyRole,
   resolvePackEntity,
 } from "./company-capabilities";
 
@@ -157,13 +160,32 @@ describe("getCompanyCapabilities", () => {
       reason: "insufficient-permission",
     });
 
-    // Unknown explicit roles fail closed to viewer.
+    // Unknown or explicit null roles fail closed to viewer; persisted parser fails closed on undefined too.
+    expect(normalizeCompanyRole(undefined)).toBe("owner");
+    expect(normalizeCompanyRole(null)).toBe("viewer");
     expect(normalizeCompanyRole("unknown-role")).toBe("viewer");
-    expect(hasCompanyPermission("bookkeeper", "bookkeeping.write")).toBe(true);
-    expect(hasCompanyPermission("bookkeeper", "periodLock.manage")).toBe(false);
+    expect(parsePersistedCompanyRole(undefined)).toBe("viewer");
+    expect(parsePersistedCompanyRole(null)).toBe("viewer");
+    expect(parsePersistedCompanyRole("unknown-role")).toBe("viewer");
+    expect(parsePersistedCompanyRole("accountant")).toBe("accountant");
+
+    // Exhaustive role-permission matrix.
+    const expectedMatrix: Record<string, readonly string[]> = {
+      owner: companyPermissions,
+      accountant: ["bookkeeping.write", "invoices.write", "periodLock.manage"],
+      bookkeeper: ["bookkeeping.write", "invoices.write"],
+      viewer: [],
+    };
+    for (const role of companyRoles) {
+      for (const permission of companyPermissions) {
+        expect(hasCompanyPermission(role, permission)).toBe(
+          expectedMatrix[role]?.includes(permission) ?? false,
+        );
+      }
+    }
   });
 
-  it("evaluates date-specific VAT recording eligibility and pack defaults accurately", () => {
+  it("evaluates date-specific VAT recording eligibility, malformed dates, and pack defaults accurately", () => {
     const vatLtd = {
       businessProfile: ukLtd,
       vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
@@ -171,9 +193,33 @@ describe("getCompanyCapabilities", () => {
     expect(canRecordVatOn(vatLtd, "2026-03-31")).toBe(false);
     expect(canRecordVatOn(vatLtd, "2026-04-01")).toBe(true);
     expect(canRecordVatOn(vatLtd, "2026-04-01", "viewer")).toBe(false);
+    expect(canRecordVatOn(vatLtd, "2026-04-01", null)).toBe(false);
+    // Malformed or impossible calendar dates always fail closed.
+    expect(canRecordVatOn(vatLtd, "")).toBe(false);
+    expect(canRecordVatOn(vatLtd, "not-a-date")).toBe(false);
+    expect(canRecordVatOn(vatLtd, "2026-02-30")).toBe(false);
+    expect(
+      canRecordVatOn(
+        {
+          businessProfile: ukLtd,
+          vatSettings: { registered: true, effectiveFrom: "2026-02-30" },
+        },
+        "2026-04-01",
+      ),
+    ).toBe(false);
     expect(
       canRecordVatOn(
         { businessProfile: ukLtd, vatSettings: { registered: false, effectiveFrom: null } },
+        "2026-04-01",
+      ),
+    ).toBe(false);
+    // Company without a registered VAT country pack cannot record VAT even if flag were set.
+    expect(
+      canRecordVatOn(
+        {
+          businessProfile: null,
+          vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+        },
         "2026-04-01",
       ),
     ).toBe(false);

@@ -219,4 +219,8 @@ export default {
   creditNoteVatTotal: "VAT credited",
   creditNoteTotal: "Total credit",
   printCreditNote: "Print credit note",
+  vatIneligibleDraftTitle: "VAT does not apply to this invoice",
+  vatIneligibleDraftBody:
+    "This draft includes VAT lines, but VAT is not active for this company on the selected issue date. Remove VAT from all lines, or update the issue date or company VAT settings before saving.",
+  removeVatFromAllLines: "Remove VAT from all lines",
 } as const;

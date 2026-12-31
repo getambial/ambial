@@ -194,7 +194,10 @@ export function InvoiceEditorLine({
               }}
               className="px-2 text-caption"
             >
-              {!line.tax ? <option value="">{t("invoices.noVat")}</option> : null}
+              <option value="">{t("invoices.noVat")}</option>
+              {line.tax && !vatRates.some((rate) => rate.id === line.tax?.rateId) ? (
+                <option value={line.tax.rateId}>{line.tax.name}</option>
+              ) : null}
               {vatRates.map((rate) => (
                 <option key={rate.id} value={rate.id}>
                   {rate.name}

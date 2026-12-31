@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { type BusinessProfile, isBusinessProfile } from "../lib/business-profile";
-import { type CompanyRole, normalizeCompanyRole } from "../lib/company-capabilities";
+import { type CompanyRole, parsePersistedCompanyRole } from "../lib/company-capabilities";
 import { type AppCurrency, isAppCurrency } from "../lib/currencies";
 import {
   defaultFinancialYearEnd,
@@ -41,7 +41,7 @@ const companyFields = `c.id, c.name, CASE WHEN c.country_code IS NULL THEN NULL
 
 function mapCompanyRow(row: Omit<Company, "role"> & { role?: string }): Company {
   const { role, ...rest } = row;
-  return role === undefined ? rest : { ...rest, role: normalizeCompanyRole(role) };
+  return role === undefined ? rest : { ...rest, role: parsePersistedCompanyRole(role) };
 }
 
 export function companyStore(database: Pool) {

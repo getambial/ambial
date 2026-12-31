@@ -294,7 +294,22 @@ describe("createCountryPackRegistry", () => {
         validate: (v: string) => ({ valid: true as const, normalized: v.trim().toUpperCase() }),
       },
     ];
-    const pack = makePack({ fields: mutableFields });
+    const mutablePackModules = ["gb:vat-return"];
+    const mutableEntityModules = ["gb:ct600"];
+    const mutableCapabilities = { directorLoan: true, dividends: true, ownerEquity: false };
+    const pack = makePack({
+      fields: mutableFields,
+      modules: mutablePackModules,
+      entityTypes: [
+        {
+          id: "ltd",
+          label: "Limited company",
+          defaultChartOfAccounts: () => createChartOfAccounts([]),
+          capabilities: mutableCapabilities,
+          modules: mutableEntityModules,
+        },
+      ],
+    });
     const registry = createCountryPackRegistry([pack]);
     mutableFields.push({
       id: "injected",
@@ -303,8 +318,24 @@ describe("createCountryPackRegistry", () => {
       normalize: (v: string) => v,
       validate: (v: string) => ({ valid: true as const, normalized: v }),
     });
+    mutablePackModules.push("gb:injected");
+    mutableEntityModules.push("gb:entity-injected");
+    mutableCapabilities.directorLoan = false;
+    mutableCapabilities.ownerEquity = true;
+
+    const storedPack = registry.get("GB");
+    const storedEntity = storedPack?.entityTypes[0];
     expect(registry.getFields("GB").map((f) => f.id)).toEqual(["postcode"]);
     expect(Object.isFrozen(registry.getFields("GB"))).toBe(true);
+    expect(registry.getModules("GB", "ltd")).toEqual(["gb:vat-return", "gb:ct600"]);
+    expect(storedEntity?.capabilities).toEqual({
+      directorLoan: true,
+      dividends: true,
+      ownerEquity: false,
+    });
+    expect(Object.isFrozen(storedPack?.modules)).toBe(true);
+    expect(Object.isFrozen(storedEntity?.capabilities)).toBe(true);
+    expect(Object.isFrozen(storedEntity?.modules)).toBe(true);
   });
 
   it("resolves country-scoped and entity-scoped modules independently across countries", () => {

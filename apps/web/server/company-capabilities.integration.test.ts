@@ -13,6 +13,7 @@ import { statementStore } from "./imports/statement-store";
 import { invoiceStore } from "./invoice-store";
 import { openingBalanceStore } from "./opening-balances/store";
 import { personalExpenseStore } from "./personal-expenses/store";
+import { bankTreatmentStore } from "./treatments/store";
 import { vatReturnStore } from "./vat-return/store";
 
 vi.mock("server-only", () => ({}));
@@ -136,6 +137,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   const invoices = invoiceStore(database);
   const loans = directorLoanStore(database);
   const openings = openingBalanceStore(database);
+  const treatments = bankTreatmentStore(database);
   const vatReturns = vatReturnStore(database, async () => []);
 
   const owner = randomUUID();
@@ -392,35 +394,250 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     expect(historicalReturn.boxes.box1VatDueSales.minorUnits).toBe("2000");
   });
 
-  it("preserves historical director loan report access for fully repaid loans and opening balances on unconfirmed profiles", async () => {
-    const company = await companies.createCompany(owner, "Legacy Loan Ltd", {
+  it("preserves VAT audit history when a reversed VAT expense is reapproved without VAT after deregistration", async () => {
+    const company = await companies.createCompany(owner, "Reversal VAT History Ltd", {
       countryCode: "GB",
       businessType: "limited-company",
     });
-    await openings.saveOpeningBalance(owner, company.id, {
-      accountKind: "director-loan",
-      currency: "GBP",
-      amount: "500.00",
-      asOfDate: "2026-01-01",
+    await settings.saveCompanySettings(owner, company.id, {
+      vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+    });
+    const cat = (await settings.loadCategories(owner, company.id)).items.find((c) => !c.archived);
+    if (!cat) throw new Error("Expected default category");
+
+    const csv = revolutCsv([
+      {
+        date: "2026-04-10",
+        id: "rev-vat-tx-1",
+        type: "CARD_PAYMENT",
+        description: "CLOUD HOSTING",
+        amount: "-120.00",
+        balance: "880.00",
+      },
+    ]);
+    const preview = await statements.preview(owner, company.id, csv);
+    await statements.confirm(owner, company.id, csv, preview.fileHash);
+    const tx = (await statements.listTransactions(owner, company.id))[0];
+    if (!tx) throw new Error("Expected imported transaction");
+
+    // 1. Approve £120 expense with 20% VAT (£100 net + £20 VAT).
+    await expenses.recordExpense(owner, company.id, {
+      transactionId: tx.id,
+      evidenceHash: tx.evidenceHash,
+      category: cat.id,
+      categoryName: cat.name,
+      vatRateId: ukVatRates.standard20.id,
     });
 
-    // Simulate a legacy company whose business profile is unconfirmed while historical director loan opening exists.
+    // 2. Reverse the VAT-bearing expense.
+    await treatments.reverseExpense(owner, company.id, {
+      transactionId: tx.id,
+      evidenceHash: tx.evidenceHash,
+      reason: "Entered with wrong VAT rate",
+    });
+
+    // 3. Deregister VAT and reapprove the same transaction without VAT.
+    await settings.saveCompanySettings(owner, company.id, {
+      vatSettings: { registered: false, effectiveFrom: null },
+    });
+    await expenses.recordExpense(owner, company.id, {
+      transactionId: tx.id,
+      evidenceHash: tx.evidenceHash,
+      category: cat.id,
+      categoryName: cat.name,
+    });
+
+    // 4. Immutable reversal snapshot still holds the original VAT breakdown, keeping VAT report historical.
+    const revRow = await database.query<{
+      vat_rate_id: string | null;
+      net_minor_units: string | null;
+      vat_minor_units: string | null;
+      reverse_charge_vat_minor_units: string | null;
+    }>(
+      `SELECT vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
+       FROM statement_expense_reversal
+       WHERE company_id = $1 AND transaction_id = $2`,
+      [company.id, tx.id],
+    );
+    expect(revRow.rows[0]).toEqual({
+      vat_rate_id: ukVatRates.standard20.id,
+      net_minor_units: "10000",
+      vat_minor_units: "2000",
+      reverse_charge_vat_minor_units: "0",
+    });
+
+    const caps = await capabilities.loadCapabilities(owner, company.id);
+    expect(caps?.vat.report).toEqual({ status: "historical", reason: "not-enabled" });
+  });
+
+  it("supports idempotent taxed createDraft retry after deregistration, rejects taxed saveDraft, and allows stripping VAT to save", async () => {
+    const company = await companies.createCompany(owner, "Draft Retry VAT Ltd", {
+      countryCode: "GB",
+      businessType: "limited-company",
+    });
+    await settings.saveCompanySettings(owner, company.id, {
+      vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
+    });
+
+    const draftId = randomUUID();
+    const terms = taxedInvoiceTerms("2026-04-15", "Retained VAT draft");
+    const created = await invoices.createDraft(owner, company.id, terms, draftId);
+
+    // Deregister VAT after the draft was created.
+    await settings.saveCompanySettings(owner, company.id, {
+      vatSettings: { registered: false, effectiveFrom: null },
+    });
+
+    // Identical retry of createDraft with the same draftId succeeds idempotently.
+    const retried = await invoices.createDraft(owner, company.id, terms, draftId);
+    expect(retried.id).toBe(created.id);
+    expect(retried.version).toBe(created.version);
+
+    // Saving the draft while it still has VAT lines is rejected.
+    await expect(
+      invoices.saveDraft(owner, company.id, created.id, created.version, {
+        ...created.invoice,
+        description: "Updated taxed draft",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Removing VAT from all lines allows saving and issuing the draft cleanly.
+    const untaxed = {
+      ...created.invoice,
+      sections: created.invoice.sections?.map((section) => ({
+        ...section,
+        lines: section.lines.map(({ tax: _removed, ...rest }) => rest),
+      })),
+    };
+    const saved = await invoices.saveDraft(owner, company.id, created.id, created.version, untaxed);
+    expect(saved.invoice.sections?.[0]?.lines[0]?.tax).toBeUndefined();
+    const issued = await invoices.issue(owner, company.id, saved.id, saved.version, saved.invoice);
+    expect(issued.number).toBeTruthy();
+  });
+
+  it("handles concurrent VAT deregistration alongside draft save and invoice issue without deadlock", async () => {
+    const company = await companies.createCompany(owner, "Concurrent VAT Ltd", {
+      countryCode: "GB",
+      businessType: "limited-company",
+    });
+    await settings.saveCompanySettings(owner, company.id, {
+      vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
+    });
+    const draftA = await invoices.createDraft(
+      owner,
+      company.id,
+      taxedInvoiceTerms("2026-04-15", "Concurrent save draft"),
+    );
+    const draftB = await invoices.createDraft(
+      owner,
+      company.id,
+      taxedInvoiceTerms("2026-04-16", "Concurrent issue draft"),
+    );
+
+    const results = await Promise.allSettled([
+      settings.saveCompanySettings(owner, company.id, {
+        vatSettings: { registered: false, effectiveFrom: null },
+      }),
+      invoices.saveDraft(owner, company.id, draftA.id, draftA.version, {
+        ...draftA.invoice,
+        description: "Edited concurrently",
+      }),
+      invoices.issue(owner, company.id, draftB.id, draftB.version, draftB.invoice),
+    ]);
+
+    expect(results[0]?.status).toBe("fulfilled");
+    for (const outcome of results.slice(1)) {
+      if (outcome.status === "rejected") {
+        // Must reject cleanly with validation (not PostgreSQL deadlock 40P01).
+        expect(outcome.reason).toMatchObject({ code: "validation" });
+      }
+    }
+  });
+
+  it("preserves historical director loan report access for fully repaid loans (zero balance) and blocks deleting opening balances on unconfirmed profiles", async () => {
+    const company = await companies.createCompany(owner, "Repaid Loan Ltd", {
+      countryCode: "GB",
+      businessType: "limited-company",
+    });
+    const csv = revolutCsv([
+      {
+        date: "2026-04-05",
+        id: "dl-advance-1",
+        type: "TOPUP",
+        description: "OWNER ADVANCE",
+        amount: "500.00",
+        balance: "500.00",
+      },
+      {
+        date: "2026-04-20",
+        id: "dl-repay-1",
+        type: "TRANSFER",
+        description: "OWNER REPAYMENT",
+        amount: "-500.00",
+        balance: "0.00",
+      },
+    ]);
+    const preview = await statements.preview(owner, company.id, csv);
+    await statements.confirm(owner, company.id, csv, preview.fileHash);
+    const txs = await statements.listTransactions(owner, company.id);
+    const advTx = txs.find((t) => t.transactionId === "dl-advance-1");
+    const repayTx = txs.find((t) => t.transactionId === "dl-repay-1");
+    if (!advTx || !repayTx) throw new Error("Expected advance and repayment transactions");
+
+    await loans.recordDirectorLoan(owner, company.id, {
+      transactionId: advTx.id,
+      evidenceHash: advTx.evidenceHash,
+    });
+    await loans.recordDirectorLoanRepayment(owner, company.id, {
+      transactionId: repayTx.id,
+      evidenceHash: repayTx.evidenceHash,
+      expectedBefore: { currency: "GBP", minorUnits: "50000" },
+    });
+
+    // Clear profile to simulate legacy unconfirmed company with a fully repaid (zero-balance) loan.
     await database.query(
       "UPDATE company SET country_code = NULL, business_type = NULL WHERE id = $1",
       [company.id],
     );
 
-    const caps = await capabilities.loadCapabilities(owner, company.id);
-    expect(caps?.directorLoans.create).toEqual({
+    const repaidCaps = await capabilities.loadCapabilities(owner, company.id);
+    expect(repaidCaps?.directorLoans.create).toEqual({
       status: "disabled",
       reason: "profile-unconfirmed",
     });
-    expect(caps?.directorLoans.report).toEqual({
+    expect(repaidCaps?.directorLoans.report).toEqual({
       status: "historical",
       reason: "profile-unconfirmed",
     });
+    const repaidReport = await loans.loadDirectorLoanReport(owner, company.id, "2026-06-30");
+    expect(repaidReport.totals[0]?.owed.minorUnits).toBe("0");
+    expect(repaidReport.entries).toHaveLength(2);
 
-    const report = await loans.loadDirectorLoanReport(owner, company.id, "2026-06-30");
-    expect(report.totals[0]?.owed.minorUnits).toBe("50000");
+    // Opening-balance-only company also keeps historical access AND blocks deleting the opening balance.
+    const legacy = await companies.createCompany(owner, "Legacy Opening Ltd", {
+      countryCode: "GB",
+      businessType: "limited-company",
+    });
+    const savedOpening = await openings.saveOpeningBalance(owner, legacy.id, {
+      accountKind: "director-loan",
+      currency: "GBP",
+      amount: "500.00",
+      asOfDate: "2026-01-01",
+    });
+    await database.query(
+      "UPDATE company SET country_code = NULL, business_type = NULL WHERE id = $1",
+      [legacy.id],
+    );
+
+    const openingCaps = await capabilities.loadCapabilities(owner, legacy.id);
+    expect(openingCaps?.directorLoans.report).toEqual({
+      status: "historical",
+      reason: "profile-unconfirmed",
+    });
+    await expect(
+      openings.deleteOpeningBalance(owner, legacy.id, savedOpening.id),
+    ).rejects.toMatchObject({ code: "validation" });
+    const openingReport = await loans.loadDirectorLoanReport(owner, legacy.id, "2026-06-30");
+    expect(openingReport.totals[0]?.owed.minorUnits).toBe("50000");
   });
 });

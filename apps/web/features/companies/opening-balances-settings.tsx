@@ -318,15 +318,17 @@ export function OpeningBalancesSettings({
                             {t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
                           </Badge>
                         )}
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          disabled={dlPending || itemLocked}
-                          onClick={() => void removeDirectorLoan(item.id)}
-                        >
-                          {t("company.removeOpeningBalance")}
-                        </Button>
+                        {supportsDirectorLoan && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={dlPending || itemLocked}
+                            onClick={() => void removeDirectorLoan(item.id)}
+                          >
+                            {t("company.removeOpeningBalance")}
+                          </Button>
+                        )}
                       </div>
                     </li>
                   );

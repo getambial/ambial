@@ -29,12 +29,23 @@ const ROLE_PERMISSIONS: Readonly<Record<CompanyRole, ReadonlySet<CompanyPermissi
   });
 
 /**
- * Normalises a persisted `company_member.role` value.
- * Unknown explicit roles fail closed to `"viewer"`; omitted values default to `"owner"` for legacy callers.
+ * Normalises a role value for UI or legacy callers that may omit `role`.
+ * Explicit `null` or unknown strings fail closed to `"viewer"`; `undefined` defaults to `"owner"`.
  */
 export function normalizeCompanyRole(raw: string | null | undefined): CompanyRole {
-  if (raw === undefined || raw === null) return "owner";
-  if ((companyRoles as readonly string[]).includes(raw)) return raw as CompanyRole;
+  if (raw === undefined) return "owner";
+  if (raw !== null && (companyRoles as readonly string[]).includes(raw)) return raw as CompanyRole;
+  return "viewer";
+}
+
+/**
+ * Authoritative parser for persisted `company_member.role` values on the server.
+ * Always fails closed to `"viewer"` when missing or unknown.
+ */
+export function parsePersistedCompanyRole(raw: string | null | undefined): CompanyRole {
+  if (typeof raw === "string" && (companyRoles as readonly string[]).includes(raw)) {
+    return raw as CompanyRole;
+  }
   return "viewer";
 }
 
@@ -297,18 +308,39 @@ export function getCompanyCapabilities({
   });
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidIsoCalendarDate(value: string): boolean {
+  if (typeof value !== "string" || !ISO_DATE_RE.test(value)) return false;
+  const year = Number(value.slice(0, 4));
+  const month = Number(value.slice(5, 7));
+  const day = Number(value.slice(8, 10));
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
 /**
  * Checks whether a company may record VAT on a specific calendar date (`YYYY-MM-DD`).
+ * Malformed or invalid calendar dates fail closed (`false`).
  */
 export function canRecordVatOn(
   company: CompanyCapabilitySubject,
   transactionDate: string,
   role: CompanyRole | string | null = "owner",
 ): boolean {
+  if (!isValidIsoCalendarDate(transactionDate)) return false;
   const caps = getCompanyCapabilities({ company, role });
   if (caps.vat.record.status !== "allowed") return false;
   const effectiveFrom = company.vatSettings?.effectiveFrom;
-  if (effectiveFrom && transactionDate < effectiveFrom) return false;
+  if (effectiveFrom) {
+    if (!isValidIsoCalendarDate(effectiveFrom)) return false;
+    if (transactionDate < effectiveFrom) return false;
+  }
   return true;
 }
 

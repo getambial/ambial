@@ -130,15 +130,7 @@ export function InvoicesScreen({
               companyName={companyName}
               customers={customers}
               seller={seller}
-              vatRates={
-                vatRates.length > 0 ||
-                (Boolean(record?.invoice.issuedAt) &&
-                  record?.invoice.sections?.some((section) =>
-                    section.lines.some((line) => Boolean(line.tax)),
-                  ))
-                  ? companyVatRates
-                  : []
-              }
+              vatRates={vatRates}
               actions={actions}
               onSaved={saved}
               onCustomerSaved={customerSaved}

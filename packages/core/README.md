@@ -136,6 +136,33 @@ Data-only `CountryPack`, `CountryEntityType`, `EntityCapabilities`, `TaxSystem` 
 - Each entity type declares universal accounting primitives (`directorLoan`, `dividends`, `ownerEquity`) alongside its `defaultChartOfAccounts()`.
 - Packs and entity types may declare namespaced country-specific module identifiers (`<cc>:<kebab-case-id>`, for example `"gb:vat-return"`, `"nl:btw-return"`, `"nl:urencriterium"`, `"de:datev-export"`). `createCountryPackRegistry` validates namespace ownership and uniqueness and exposes `getModules(countryCode, entityTypeId?)` and `hasModule(countryCode, moduleId, entityTypeId?)`.
 
+> **Breaking change:** `CountryPack` now requires `taxSystem` (`"vat" | "sales-tax" | "none"`) and each `CountryEntityType` now requires `capabilities`. Existing custom packs must add both fields:
+>
+> ```ts
+> // Before
+> const pack: CountryPack = {
+>   countryCode: "GB",
+>   // ...
+>   entityTypes: [{ id: "uk-ltd", label: "UK limited company", defaultChartOfAccounts }],
+> };
+>
+> // After
+> const pack: CountryPack = {
+>   countryCode: "GB",
+>   taxSystem: "vat",
+>   modules: ["gb:vat-return"],
+>   // ...
+>   entityTypes: [
+>     {
+>       id: "uk-ltd",
+>       label: "UK limited company",
+>       defaultChartOfAccounts,
+>       capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+>     },
+>   ],
+> };
+> ```
+
 ## `@ambial/core/invoices`
 
 `@ambial/core/invoices` owns line and section amounts, per-line rounding, optional per-line indirect tax (`InvoiceLineTax`, live `invoiceTaxSummary` using per-rate document tax rounding, and stored-total parsers `invoiceNetAmount` / `invoiceTaxAmount`), issue validation and payment matching. `invoiceTotals` reports net `issuedIncome` while keeping `outstanding` and `overdue` receivables at the gross payable total.
@@ -163,7 +190,7 @@ Performance subtracts expenses from income in the same currency. Unlike currenci
 
 Conversion uses exact arithmetic and rounds each entry to the nearest minor unit, with ties away from zero, before adding totals. At a rate of 0.5, two entries of EUR 0.01 each become GBP 0.01 each, totalling GBP 0.02. A signed correction of EUR -0.01 becomes GBP -0.01. Missing, future or older rates leave that entry's conversion `null` and increment `missingCount`. Only the affected income or expense subtotal becomes `null`; profit requires both subtotals. Empty input produces zero totals. Rates must be unique for each date, original currency and base currency, even when duplicate values agree. The core accepts supplied rates without fetching or choosing a provider.
 
-`valueCashBalances(balances, asOf, targetCurrency, rates)` values signed wallet closing balances at one cutoff date, using the same previous-rate selection, evidence retention and exact per-wallet rounding as profit and loss. Each input has an `id` and serialized `amount`. For example, GBP 100.00 plus EUR 200.00 at GBP 0.85 per EUR gives GBP 270.00. Negative balances reduce the total. A zero balance converts to zero without a rate; a missing rate for a nonzero balance makes the total `null`. The caller establishes the wallet closing balances and coverage; empty input returns zero and does not prove that bank evidence exists.
+`valueCashBalances(balances, asOf, targetCurrency, rates)` values signed wallet closing balances at one cutoff date, using the same previous-rate selection, evidence retention and exact per-wallet rounding as profit and loss. Each input has an `id` and serialised `amount`. For example, GBP 100.00 plus EUR 200.00 at GBP 0.85 per EUR gives GBP 270.00. Negative balances reduce the total. A zero balance converts to zero without a rate; a missing rate for a nonzero balance makes the total `null`. The caller establishes the wallet closing balances and coverage; empty input returns zero and does not prove that bank evidence exists.
 
 `@ambial/core/exchanges` pairs imported currency exchange legs after an adapter identifies them as exchanges. `pairExchangeLegs` requires exactly two legs with the same provider and source reference, the same completion date, opposite nonzero wallet movements in different currencies, and reciprocal signed original and payment amounts. It returns counterpart IDs in a map. For example, an EUR -100.00 payment and a GBP 83.00 payment pair when each original amount matches the other payment. A GBP 82.00 wallet credit retains its fee without changing the pairing or recording an expense. One-sided or incompatible evidence stays unpaired until complete, matching evidence is supplied. Callers must supply the complete set from one company, with unique row IDs, before filtering or pagination.
 

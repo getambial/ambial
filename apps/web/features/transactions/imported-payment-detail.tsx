@@ -442,6 +442,9 @@ export function ImportedPaymentDetail({
                   amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
                 })}
               </p>
+            ) : capabilities.directorLoans.create.status === "disabled" &&
+              capabilities.directorLoans.create.reason === "insufficient-permission" ? (
+              <p>{t("transactions.insufficientPermissionHelp")}</p>
             ) : (
               <>
                 <p>{t("transactions.personalFundsProfileRequired")}</p>

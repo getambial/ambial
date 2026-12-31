@@ -3,6 +3,7 @@ import "server-only";
 
 import type { Currency } from "@ambial/core/money";
 import type { Pool } from "pg";
+import { hasCompanyPermission } from "../../lib/company-capabilities";
 import type {
   ApprovedExpense,
   ChangeExpenseCategoriesInput,
@@ -77,7 +78,10 @@ export function expenseStore(database: Pool) {
       companyId: string,
       input: RecordExpenseInput,
     ): Promise<ApprovedExpense> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
+        }
         const expenseDescription = validateExpenseDetails(input);
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<{
@@ -135,6 +139,8 @@ export function expenseStore(database: Pool) {
           row,
           expenseDescription,
           categoryName,
+          undefined,
+          role,
         );
       });
     },
@@ -143,18 +149,24 @@ export function expenseStore(database: Pool) {
       companyId: string,
       input: RecordExpensesInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client) =>
-        recordExpenses(client, userId, companyId, input),
-      );
+      return scoped(userId, companyId, (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
+        }
+        return recordExpenses(client, userId, companyId, input, role);
+      });
     },
     async changeExpenseCategories(
       userId: string,
       companyId: string,
       input: ChangeExpenseCategoriesInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client) =>
-        changeExpenseCategories(client, userId, companyId, input),
-      );
+      return scoped(userId, companyId, (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
+        }
+        return changeExpenseCategories(client, userId, companyId, input);
+      });
     },
     async countPendingReview(userId: string, companyId: string): Promise<number> {
       return readOnly(userId, companyId, async (client) => {

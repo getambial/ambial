@@ -6,14 +6,25 @@ import {
   type CompanyCapabilities,
   getCompanyCapabilities,
   type HistoricalSignals,
+  parsePersistedCompanyRole,
 } from "../lib/company-capabilities";
+import type { AppCurrency } from "../lib/currencies";
+import type { FinancialYearEnd } from "../lib/financial-year";
+import type { Company } from "./company-store";
 import { companyReadOnly } from "./company-transaction";
 import { getDatabase } from "./database";
 
+class MembershipNotFoundError extends Error {
+  constructor() {
+    super("Company membership not found");
+    this.name = "MembershipNotFoundError";
+  }
+}
+
 /**
- * Reads lightweight, company-wide `EXISTS` historical signals inside an active DB transaction.
+ * Reads company-wide `EXISTS` historical signals inside an active DB transaction.
  * Signals are independent of reporting periods or current balances (e.g. a fully repaid loan
- * or reversed expense still represents booked historical activity).
+ * or reversed VAT expense still represents booked historical activity).
  */
 export async function readCompanyHistoricalSignals(
   client: PoolClient,
@@ -37,6 +48,7 @@ export async function readCompanyHistoricalSignals(
        EXISTS (SELECT 1 FROM personal_expense WHERE company_id = $1) AS personal_expenses,
        (
          EXISTS (SELECT 1 FROM statement_expense WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM statement_expense_reversal WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
          OR EXISTS (SELECT 1 FROM personal_expense WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
          OR EXISTS (
            SELECT 1 FROM invoice i
@@ -74,22 +86,31 @@ export async function readCompanyHistoricalSignals(
 }
 
 /**
- * Resolves authoritative company capabilities inside an existing DB transaction,
- * verifying membership and reading current company settings + historical signals.
+ * Resolves authoritative company metadata and capabilities inside one consistent DB snapshot.
  */
-export async function readCompanyCapabilitiesInTx(
+export async function readCompanyWithCapabilitiesInTx(
   client: PoolClient,
   userId: string,
   companyId: string,
-): Promise<CompanyCapabilities | null> {
+): Promise<{ company: Company; capabilities: CompanyCapabilities } | null> {
   const { rows } = await client.query<{
+    id: string;
+    name: string;
     country_code: string | null;
     business_type: string | null;
     vat_registered: boolean;
     vat_effective_from: string | null;
+    lock_date: string | null;
+    reporting_currency: AppCurrency;
+    financial_year_end: FinancialYearEnd;
     role: string;
   }>(
-    `SELECT c.country_code, c.business_type, c.vat_registered, c.vat_effective_from::text, m.role
+    `SELECT c.id, c.name, c.country_code, c.business_type,
+            c.vat_registered, c.vat_effective_from::text,
+            c.books_locked_through::text AS lock_date,
+            c.reporting_currency,
+            jsonb_build_object('month', c.financial_year_end_month, 'day', c.financial_year_end_day) AS financial_year_end,
+            m.role
      FROM company c
      JOIN company_member m ON m.company_id = c.id
      WHERE m.user_id = $1 AND c.id = $2`,
@@ -105,31 +126,63 @@ export async function readCompanyCapabilitiesInTx(
   const businessProfile: BusinessProfile | null = isBusinessProfile(candidateProfile)
     ? candidateProfile
     : null;
+  const role = parsePersistedCompanyRole(row.role);
+  const vatSettings = {
+    registered: row.vat_registered,
+    effectiveFrom: row.vat_effective_from,
+  };
+  const company: Company = {
+    id: row.id,
+    name: row.name,
+    businessProfile,
+    vatSettings,
+    lockDate: row.lock_date,
+    reportingCurrency: row.reporting_currency,
+    financialYearEnd: row.financial_year_end,
+    role,
+  };
   const history = await readCompanyHistoricalSignals(client, companyId);
+  const capabilities = getCompanyCapabilities({ company, role, history });
+  return { company, capabilities };
+}
 
-  return getCompanyCapabilities({
-    company: {
-      businessProfile,
-      vatSettings: {
-        registered: row.vat_registered,
-        effectiveFrom: row.vat_effective_from,
-      },
-    },
-    role: row.role,
-    history,
-  });
+/**
+ * Resolves authoritative company capabilities inside an existing DB transaction,
+ * verifying membership and reading current company settings + historical signals.
+ */
+export async function readCompanyCapabilitiesInTx(
+  client: PoolClient,
+  userId: string,
+  companyId: string,
+): Promise<CompanyCapabilities | null> {
+  const result = await readCompanyWithCapabilitiesInTx(client, userId, companyId);
+  return result?.capabilities ?? null;
 }
 
 export function companyCapabilitiesStore(pool: Pool) {
-  const readOnly = companyReadOnly(pool, () => new Error("Company unavailable"));
+  const readOnly = companyReadOnly(pool, () => new MembershipNotFoundError());
   return {
     async loadCapabilities(userId: string, companyId: string): Promise<CompanyCapabilities | null> {
       try {
         return await readOnly(userId, companyId, (client) =>
           readCompanyCapabilitiesInTx(client, userId, companyId),
         );
-      } catch {
-        return null;
+      } catch (error) {
+        if (error instanceof MembershipNotFoundError) return null;
+        throw error;
+      }
+    },
+    async loadCompanyWithCapabilities(
+      userId: string,
+      companyId: string,
+    ): Promise<{ company: Company; capabilities: CompanyCapabilities } | null> {
+      try {
+        return await readOnly(userId, companyId, (client) =>
+          readCompanyWithCapabilitiesInTx(client, userId, companyId),
+        );
+      } catch (error) {
+        if (error instanceof MembershipNotFoundError) return null;
+        throw error;
       }
     },
   };
@@ -140,4 +193,11 @@ export async function loadCompanyCapabilities(
   companyId: string,
 ): Promise<CompanyCapabilities | null> {
   return companyCapabilitiesStore(getDatabase()).loadCapabilities(userId, companyId);
+}
+
+export async function loadCompanyWithCapabilities(
+  userId: string,
+  companyId: string,
+): Promise<{ company: Company; capabilities: CompanyCapabilities } | null> {
+  return companyCapabilitiesStore(getDatabase()).loadCompanyWithCapabilities(userId, companyId);
 }

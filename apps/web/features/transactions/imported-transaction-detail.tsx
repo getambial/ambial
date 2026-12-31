@@ -17,13 +17,8 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
-import {
-  type BankRule,
-  type BankRuleMatch,
-  isVatApplicableForDate,
-  suggestRuleMatchValue,
-} from "@/lib/bank-rules";
-import { isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
+import { type BankRule, type BankRuleMatch, suggestRuleMatchValue } from "@/lib/bank-rules";
+import { canRecordVatOn, isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
@@ -171,16 +166,13 @@ function ImportedOtherTransactionDetail({
   const canTaxPayment = Boolean(
     !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
   );
-  const vatRates = isActionAllowed(capabilities.vat.record)
+  const vatRates = canRecordVatOn(company, row.completedDate, capabilities.role)
     ? getCountryVatRates(company.businessProfile?.countryCode)
-    : [];
-  const applicableReceiptVatRates = isVatApplicableForDate(company.vatSettings, row.completedDate)
-    ? vatRates
     : [];
   const linkedReceipts = receipts.filter((item) => item.transactionId === row.id);
   const receiptHints = row.expenseCategory
     ? {}
-    : suggestExpenseHintsFromReceipts(row, linkedReceipts, applicableReceiptVatRates);
+    : suggestExpenseHintsFromReceipts(row, linkedReceipts, vatRates);
   const [expenseDescription, setExpenseDescription] = useState(
     row.expenseCategory
       ? ""
@@ -380,6 +372,9 @@ function ImportedOtherTransactionDetail({
                   onChange={(event) => setTreatmentNote(event.currentTarget.value)}
                 />
               </div>
+            ) : capabilities.dividends.create.status === "disabled" &&
+              capabilities.dividends.create.reason === "insufficient-permission" ? (
+              <p className="text-body">{t("transactions.insufficientPermissionHelp")}</p>
             ) : (
               <div className="grid gap-3">
                 <p className="text-body">{t("transactions.dividendProfileRequired")}</p>

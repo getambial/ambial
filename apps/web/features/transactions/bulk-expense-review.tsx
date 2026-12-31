@@ -5,7 +5,7 @@ import { rich } from "@/i18n/rich";
 
 import { addMoney, type Currency, deserializeMoney, type Money } from "@ambial/core/money";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { approveExpensesAction } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, SummaryList } from "@/components/ui";
@@ -48,10 +48,16 @@ export function BulkExpenseReview({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const category = categories.find((item) => item.id === categoryId);
-  const canApplyVatToAll =
+  const hasIneligibleVatDates =
     isActionAllowed(capabilities.vat.record) &&
-    rows.every((row) => canRecordVatOn(company, row.completedDate, capabilities.role));
+    rows.some((row) => !canRecordVatOn(company, row.completedDate, capabilities.role));
+  const canApplyVatToAll = isActionAllowed(capabilities.vat.record) && !hasIneligibleVatDates;
   const vatRates = canApplyVatToAll ? getCountryVatRates(company.businessProfile?.countryCode) : [];
+  useEffect(() => {
+    if (hasIneligibleVatDates && vatRateId) {
+      setVatRateId("");
+    }
+  }, [hasIneligibleVatDates, vatRateId]);
   const selectedVatRate = vatRates.find((rate) => rate.id === vatRateId);
 
   const totals = selectionTotals(rows);
@@ -129,6 +135,9 @@ export function BulkExpenseReview({
             vatRateId={vatRateId}
             onVatRateChange={setVatRateId}
           />
+          {hasIneligibleVatDates && (
+            <Feedback tone="info" title={t("transactions.bulkMixedVatDatesNotice")} />
+          )}
           {!totals && <Feedback tone="danger" title={t("transactions.selectionStale")} />}
           <SummaryList
             items={(totals ?? []).map((total) => ({

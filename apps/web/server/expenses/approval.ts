@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { type Money, serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import { isBusinessProfile } from "../../lib/business-profile";
-import { canRecordVatOn } from "../../lib/company-capabilities";
+import { canRecordVatOn, type CompanyRole } from "../../lib/company-capabilities";
 import {
   type ApprovedExpense,
   MAX_EXPENSE_DESCRIPTION_LENGTH,
@@ -63,6 +63,7 @@ export async function resolveExpenseVat(
   gross: Money,
   vatRateId: string | undefined,
   expenseDate: string,
+  role: CompanyRole = "owner",
 ): Promise<ExpenseVatBreakdown | null> {
   if (vatRateId === undefined) return null;
   if (typeof vatRateId !== "string") {
@@ -99,6 +100,7 @@ export async function resolveExpenseVat(
         },
       },
       expenseDate,
+      role,
     )
   ) {
     throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
@@ -125,6 +127,7 @@ export async function insertExpense(
   expenseDescription: string | null,
   categoryName: string,
   ruleAttribution?: ExpenseRuleAttribution,
+  role: CompanyRole = "owner",
 ): Promise<ApprovedExpense> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
@@ -134,6 +137,7 @@ export async function insertExpense(
     amount,
     input.vatRateId,
     row.evidence.completedDate,
+    role,
   );
   const serialized = serializeMoney(amount);
   const bankRuleId = ruleAttribution?.ruleId ?? null;
