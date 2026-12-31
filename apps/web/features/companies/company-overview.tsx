@@ -128,7 +128,15 @@ export function CompanyOverview({
                     </p>
                     <p className="mt-auto pt-3 text-caption text-muted-foreground">
                       {wallet.latestBalance
-                        ? t("company.statementBalanceAt", { date: formatDate(wallet.latestDate) })
+                        ? t("company.statementBalanceAt", {
+                            date: formatDate(
+                              wallet.latestBalanceSource === "api" && wallet.latestBalanceObservedAt
+                                ? wallet.latestBalanceObservedAt.slice(0, 10)
+                                : (wallet.latestDate ??
+                                    wallet.latestBalanceObservedAt?.slice(0, 10) ??
+                                    asOf),
+                            ),
+                          })
                         : t("company.walletOrderUnconfirmed")}
                     </p>
                   </Link>
@@ -196,10 +204,12 @@ export function CompanyOverview({
                       </Link>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
                         <span className="text-muted-foreground">
-                          {t("company.dateRange", {
-                            from: formatDate(wallet.earliestDate),
-                            to: formatDate(wallet.latestDate),
-                          })}
+                          {wallet.earliestDate && wallet.latestDate
+                            ? t("company.dateRange", {
+                                from: formatDate(wallet.earliestDate),
+                                to: formatDate(wallet.latestDate),
+                              })
+                            : t("banking.noTransactionsYet")}
                         </span>
                         <Badge>{t("company.transactionCount", { count: wallet.rowCount })}</Badge>
                       </div>

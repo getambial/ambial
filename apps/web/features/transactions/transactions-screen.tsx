@@ -27,7 +27,11 @@ import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
-import type { ImportedStatementRow } from "@/lib/statement-import";
+import {
+  encodeWalletKey,
+  type ImportedStatementRow,
+  matchesWalletFilter,
+} from "@/lib/statement-import";
 import { ImportedTransactionDetail, statementTypeLabels } from "./imported-transaction-detail";
 import { PersonalExpensesTable } from "./personal-expenses-table";
 import { needsTransactionReview } from "./review-eligibility";
@@ -75,7 +79,15 @@ export function TransactionsScreen({
   const wallet = params.get("wallet") ?? "";
   const base = `/app/companies/${companyId}`;
   const wallets = [
-    ...new Set(periodTransactions.map((row) => JSON.stringify([row.account, row.amount.currency]))),
+    ...new Set(
+      periodTransactions.map((row) =>
+        encodeWalletKey({
+          provider: row.provider,
+          account: row.account,
+          currency: row.amount.currency,
+        }),
+      ),
+    ),
   ];
   const pendingCount = periodTransactions.filter(needsTransactionReview).length;
   const status = parseTransactionStatus(params.get("status"));
@@ -87,7 +99,11 @@ export function TransactionsScreen({
   const rows = viewRows.filter(
     (row) =>
       (!status || transactionStatus(row) === status) &&
-      (!wallet || wallet === JSON.stringify([row.account, row.amount.currency])) &&
+      matchesWalletFilter(wallet, {
+        provider: row.provider,
+        account: row.account,
+        currency: row.amount.currency,
+      }) &&
       [
         row.description,
         row.reference,
@@ -247,7 +263,12 @@ export function TransactionsScreen({
                 <option value="">{t("transactions.allAccounts")}</option>
                 {wallets.map((key) => {
                   const row = transactions.find(
-                    (item) => JSON.stringify([item.account, item.amount.currency]) === key,
+                    (item) =>
+                      encodeWalletKey({
+                        provider: item.provider,
+                        account: item.account,
+                        currency: item.amount.currency,
+                      }) === key,
                   );
                   return row ? (
                     <option key={key} value={key}>

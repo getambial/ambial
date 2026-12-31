@@ -4,17 +4,25 @@ import { MoneyAmount } from "@/components/money/money-amount";
 import { Landmark, Upload } from "lucide-react";
 import { ButtonLink, EmptyState, PageHeader, Panel, SummaryList } from "@/components/ui";
 import { CompanyPage } from "@/features/shell/company-page";
-import type { ImportedWallet } from "@/lib/statement-import";
+import type { BankConnectionView, BankConnectorDescriptor } from "@/lib/bank-sync";
 import { formatDate } from "@/lib/format";
+import type { ImportedWallet } from "@/lib/statement-import";
+import { ConnectedFeeds } from "./connected-feeds";
 import { WalletTable, walletKey } from "./wallet-table";
 
 export function BankAccountsScreen({
   companyId,
   wallets,
+  connections = [],
+  connectors = [],
+  schedulerDisabled = false,
   selectedWalletKey,
 }: {
   companyId: string;
   wallets: ImportedWallet[];
+  connections?: BankConnectionView[];
+  connectors?: BankConnectorDescriptor[];
+  schedulerDisabled?: boolean;
   selectedWalletKey?: string;
 }) {
   const base = `/app/companies/${companyId}`;
@@ -44,6 +52,14 @@ export function BankAccountsScreen({
           </>
         }
       />
+      {connectors.length > 0 ? (
+        <ConnectedFeeds
+          companyId={companyId}
+          connections={connections}
+          connectors={connectors}
+          schedulerDisabled={schedulerDisabled}
+        />
+      ) : null}
       {selected ? (
         <div className="grid gap-6">
           <div className="rounded-lg border border-border">
@@ -69,9 +85,16 @@ export function BankAccountsScreen({
                   { label: t("banking.currency"), value: selected.currency },
                   {
                     label: t("banking.earliestTransaction"),
-                    value: formatDate(selected.earliestDate),
+                    value: selected.earliestDate
+                      ? formatDate(selected.earliestDate)
+                      : t("banking.noTransactionsYet"),
                   },
-                  { label: t("banking.latestTransaction"), value: formatDate(selected.latestDate) },
+                  {
+                    label: t("banking.latestTransaction"),
+                    value: selected.latestDate
+                      ? formatDate(selected.latestDate)
+                      : t("banking.noTransactionsYet"),
+                  },
                   { label: t("banking.importedTransactions"), value: selected.rowCount },
                   {
                     label: t("banking.latestStatementBalance"),
@@ -85,7 +108,11 @@ export function BankAccountsScreen({
                 ]}
               />
               <p className="text-caption text-muted-foreground">
-                {t("banking.theStatementBalanceComesFromTheLatestImported")}
+                {selected.latestBalanceSource === "api" && selected.latestBalanceObservedAt
+                  ? t("banking.theBalanceComesFromLiveSnapshot", {
+                      date: `${formatDate(selected.latestBalanceObservedAt.slice(0, 10))} ${selected.latestBalanceObservedAt.slice(11, 16)} UTC`,
+                    })
+                  : t("banking.theStatementBalanceComesFromTheLatestImported")}
               </p>
             </div>
           </Panel>
@@ -95,7 +122,11 @@ export function BankAccountsScreen({
           <EmptyState
             icon={<Landmark />}
             title={t("banking.noBankAccountsYet")}
-            description={t("banking.importARevolutBusinessCsvToSeeIts")}
+            description={
+              connectors.length > 0
+                ? t("banking.connectFeedOrImportHint")
+                : t("banking.importARevolutBusinessCsvToSeeIts")
+            }
             action={
               <ButtonLink
                 href={`${base}/bank-accounts/import`}

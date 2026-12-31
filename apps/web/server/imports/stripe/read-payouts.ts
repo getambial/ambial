@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
 import { isAppCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
@@ -15,6 +16,38 @@ export type ParsedStripePayoutBatch = {
   transactionCount: number;
   items: StripePayoutActivityItem[];
 };
+
+/**
+ * Computes a deterministic, order-independent and JSONB-key-order-independent SHA-256 hash
+ * for a reconciled Stripe payout batch. Shared across CSV imports and API syncs.
+ */
+export function canonicalStripeBatchHash(batch: ParsedStripePayoutBatch): string {
+  const normalizedItems = [...batch.items]
+    .sort((a, b) => a.balanceTransactionId.localeCompare(b.balanceTransactionId))
+    .map((item) => ({
+      balanceTransactionId: item.balanceTransactionId,
+      reportingCategory: item.reportingCategory,
+      createdDate: item.createdDate,
+      description: item.description,
+      gross: { currency: item.gross.currency, minorUnits: item.gross.minorUnits },
+      fee: { currency: item.fee.currency, minorUnits: item.fee.minorUnits },
+      net: { currency: item.net.currency, minorUnits: item.net.minorUnits },
+    }));
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        payoutId: batch.payoutId,
+        payoutDate: batch.payoutDate,
+        currency: batch.currency,
+        gross: batch.grossSalesMinorUnits.toString(),
+        refunds: batch.refundsMinorUnits.toString(),
+        fees: batch.feesMinorUnits.toString(),
+        net: batch.netMinorUnits.toString(),
+        items: normalizedItems,
+      }),
+    )
+    .digest("hex");
+}
 
 const requiredColumns = [
   "automatic_payout_id",
@@ -41,6 +74,46 @@ function parseCalendarDate(raw: string): string | null {
   const parsed = new Date(`${iso}T00:00:00Z`);
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== iso) return null;
   return iso;
+}
+
+export type StripeClassifiedActivity = {
+  grossSalesMinorUnits: bigint;
+  refundsMinorUnits: bigint;
+  feesMinorUnits: bigint;
+};
+
+const CHARGE_CATEGORIES = new Set(["charge", "payment"]);
+const REFUND_CATEGORIES = new Set(["refund", "payment_refund"]);
+const STANDALONE_FEE_CATEGORIES = new Set(["fee", "stripe_fee", "tax_fee", "network_cost"]);
+
+/**
+ * Maps a single Stripe balance transaction (already verified as `gross - fee === net`) into
+ * sales, refunds and processing fees. Returns null for unsupported categories (such as
+ * reserves, adjustments, transfers or disputes) or unexpected signs so callers can require
+ * explicit manual reconciliation rather than silently misclassifying movements.
+ */
+export function classifyStripeBalanceActivity(
+  rawCategory: string,
+  grossMinor: bigint,
+  feeMinor: bigint,
+  netMinor: bigint,
+): StripeClassifiedActivity | null {
+  const category = rawCategory.trim().toLowerCase();
+  if (CHARGE_CATEGORIES.has(category)) {
+    if (grossMinor < 0n) return null;
+    return { grossSalesMinorUnits: grossMinor, refundsMinorUnits: 0n, feesMinorUnits: feeMinor };
+  }
+  if (REFUND_CATEGORIES.has(category)) {
+    if (grossMinor > 0n) return null;
+    return { grossSalesMinorUnits: 0n, refundsMinorUnits: -grossMinor, feesMinorUnits: feeMinor };
+  }
+  if (STANDALONE_FEE_CATEGORIES.has(category)) {
+    if (grossMinor > 0n) return null;
+    // Standalone Stripe fees may be represented as (gross=0, fee=200, net=-200) or (gross=-300, fee=0, net=-300).
+    // In both cases -netMinor === feeMinor - grossMinor, preserving grossSales - refunds - fees === net.
+    return { grossSalesMinorUnits: 0n, refundsMinorUnits: 0n, feesMinorUnits: -netMinor };
+  }
+  return null;
 }
 
 /**
@@ -192,14 +265,20 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
     if (batch.seenTxnIds.has(txnId)) {
       throw new Error(t("server.stripeDuplicateTransaction", { rowNumber, txnId }));
     }
+    const classified = classifyStripeBalanceActivity(
+      category,
+      gross.minorUnits,
+      fee.minorUnits,
+      net.minorUnits,
+    );
+    if (!classified) {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "reporting_category" }));
+    }
     batch.seenTxnIds.add(txnId);
 
-    if (gross.minorUnits >= 0n) {
-      batch.grossSalesMinorUnits += gross.minorUnits;
-    } else {
-      batch.refundsMinorUnits += -gross.minorUnits;
-    }
-    batch.feesMinorUnits += fee.minorUnits;
+    batch.grossSalesMinorUnits += classified.grossSalesMinorUnits;
+    batch.refundsMinorUnits += classified.refundsMinorUnits;
+    batch.feesMinorUnits += classified.feesMinorUnits;
     batch.netMinorUnits += net.minorUnits;
 
     batch.items.push({
@@ -237,7 +316,9 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
       feesMinorUnits: batch.feesMinorUnits,
       netMinorUnits: batch.netMinorUnits,
       transactionCount: batch.items.length,
-      items: batch.items,
+      items: [...batch.items].sort((a, b) =>
+        a.balanceTransactionId.localeCompare(b.balanceTransactionId),
+      ),
     });
   }
 

@@ -21,6 +21,7 @@ import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profil
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
 import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
@@ -463,9 +464,7 @@ function ImportedOtherTransactionDetail({
             </section>
           )}
           <p className="text-caption text-muted-foreground">
-            {row.provider === "csv"
-              ? t("transactions.importedFromYourCsvStatement")
-              : t("transactions.importedFromYourRevolutBusinessStatement")}
+            {statementSourceAttribution(row.provider)}
           </p>
         </div>
       </DetailPanel>

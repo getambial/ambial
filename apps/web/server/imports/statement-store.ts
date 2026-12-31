@@ -228,7 +228,7 @@ export async function queryTransactions(
      LEFT JOIN active_invoice_payment_match m ON m.company_id = t.company_id AND m.transaction_id = t.id
      LEFT JOIN invoice i ON i.company_id = m.company_id AND i.id = m.invoice_id
      WHERE t.company_id = $1${dateFilter}
-     ORDER BY t.completed_date DESC, t.imported_at DESC, t.row_number, t.id`,
+     ORDER BY t.completed_date DESC, t.row_number, t.imported_at DESC, t.id`,
     params,
   );
   const exchanges = rows.rows.flatMap((row) => {
@@ -537,21 +537,97 @@ export function statementStore(database: Pool) {
           account: string;
           currency: Currency;
           row_count: number;
-          earliest_date: string;
-          latest_date: string;
+          earliest_date: string | null;
+          latest_date: string | null;
           latest_balance: SerializedMoney | null;
+          latest_balance_source: "statement" | "api" | null;
+          latest_balance_observed_at: Date | null;
         }>(
           `WITH wallet_rows AS (
              SELECT *, max(completed_date) OVER (PARTITION BY provider, account, currency) AS latest_date
              FROM statement_transaction WHERE company_id = $1
+           ),
+           grouped AS (
+             SELECT provider, account, currency, count(*)::integer AS row_count,
+               min(completed_date)::text AS earliest_date,
+               max(completed_date)::text AS latest_date,
+               max(imported_at) AS latest_imported_at,
+               CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
+                 AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
+                 THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
+                 ELSE NULL END AS latest_balance
+             FROM wallet_rows GROUP BY provider, account, currency
+           ),
+           synced_obs AS (
+             SELECT DISTINCT ON (provider, account_name, currency)
+               provider,
+               account_name AS account,
+               currency,
+               jsonb_build_object('currency', currency, 'minorUnits', balance_minor_units::text) AS latest_balance,
+               observed_date::text AS observed_date,
+               observed_at
+             FROM bank_account_balance_observation
+             WHERE company_id = $1
+               AND provider IN ('starling', 'enable-banking')
+             ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC
+           ),
+           active_synced_accounts AS (
+             SELECT DISTINCT c.connector_id AS provider, a.account_name AS account, a.currency
+             FROM bank_connection_account a
+             JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+             WHERE a.company_id = $1
+               AND c.connector_id IN ('starling', 'enable-banking')
+               AND c.status <> 'disconnected'
+               AND a.removed_at IS NULL
+           ),
+           synced_balances AS (
+             SELECT coalesce(o.provider, a.provider) AS provider,
+                    coalesce(o.account, a.account) AS account,
+                    coalesce(o.currency, a.currency) AS currency,
+                    o.latest_balance,
+                    o.observed_date,
+                    o.observed_at
+             FROM synced_obs o
+             FULL OUTER JOIN active_synced_accounts a
+               ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
            )
-           SELECT provider, account, currency, count(*)::integer AS row_count,
-             min(completed_date)::text AS earliest_date, max(completed_date)::text AS latest_date,
-             CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
-               AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
-               THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
-               ELSE NULL END AS latest_balance
-           FROM wallet_rows GROUP BY provider, account, currency ORDER BY account, currency, provider`,
+           SELECT coalesce(g.provider, s.provider) AS provider,
+                  coalesce(g.account, s.account) AS account,
+                  coalesce(g.currency, s.currency) AS currency,
+                  coalesce(g.row_count, 0) AS row_count,
+                  g.earliest_date,
+                  g.latest_date,
+                  CASE
+                    WHEN g.latest_balance IS NOT NULL THEN g.latest_balance
+                    WHEN g.row_count IS NULL THEN s.latest_balance
+                    WHEN s.latest_balance IS NOT NULL
+                      AND s.observed_date >= g.latest_date
+                      AND s.observed_at >= g.latest_imported_at
+                    THEN s.latest_balance
+                    ELSE NULL
+                  END AS latest_balance,
+                  CASE
+                    WHEN g.latest_balance IS NOT NULL THEN 'statement'
+                    WHEN g.row_count IS NULL AND s.latest_balance IS NOT NULL THEN 'api'
+                    WHEN s.latest_balance IS NOT NULL
+                      AND s.observed_date >= g.latest_date
+                      AND s.observed_at >= g.latest_imported_at
+                    THEN 'api'
+                    ELSE NULL
+                  END AS latest_balance_source,
+                  CASE
+                    WHEN g.latest_balance IS NOT NULL THEN NULL
+                    WHEN g.row_count IS NULL THEN s.observed_at
+                    WHEN s.latest_balance IS NOT NULL
+                      AND s.observed_date >= g.latest_date
+                      AND s.observed_at >= g.latest_imported_at
+                    THEN s.observed_at
+                    ELSE NULL
+                  END AS latest_balance_observed_at
+           FROM grouped g
+           FULL OUTER JOIN synced_balances s
+             ON s.provider = g.provider AND s.account = g.account AND s.currency = g.currency
+           ORDER BY coalesce(g.account, s.account), coalesce(g.currency, s.currency), coalesce(g.provider, s.provider)`,
           [companyId],
         );
         return rows.rows.map((row) => ({
@@ -562,6 +638,12 @@ export function statementStore(database: Pool) {
           earliestDate: row.earliest_date,
           latestDate: row.latest_date,
           latestBalance: row.latest_balance,
+          ...(row.latest_balance_source === "api"
+            ? { latestBalanceSource: row.latest_balance_source }
+            : {}),
+          ...(row.latest_balance_observed_at
+            ? { latestBalanceObservedAt: row.latest_balance_observed_at.toISOString() }
+            : {}),
         }));
       });
     },

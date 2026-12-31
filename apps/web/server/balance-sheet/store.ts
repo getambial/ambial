@@ -17,13 +17,17 @@ import { InvoiceStoreError } from "../invoice-store";
 import { loadEcbRates } from "../reporting/fx";
 import { cashValuation } from "./cash-valuation";
 import { bankEvent, checkStatementHistory, openingWalletId } from "./evidence";
-import { balanceSheetRecords, type BankRow } from "./queries";
+import { balanceSheetRecords, type BankRow, type SyncedWalletBalanceRow } from "./queries";
 
 export async function queryBalanceSheetSnapshot(
   client: PoolClient,
   companyId: string,
   asOf: string,
-): Promise<{ result: BalanceSheetResult; bank: BankRow[] }> {
+): Promise<{
+  result: BalanceSheetResult;
+  bank: BankRow[];
+  syncedBalances: SyncedWalletBalanceRow[];
+}> {
   const records = await balanceSheetRecords(client, companyId, asOf);
   const issues = new Set<BalanceSheetIssue>();
   const currencies = new Set<Currency>(records.bank.map((row) => row.evidence.amount.currency));
@@ -118,7 +122,7 @@ export async function queryBalanceSheetSnapshot(
       });
     }
   }
-  checkStatementHistory(records.bank, issues, records.openingBalances);
+  checkStatementHistory(records.bank, issues, records.openingBalances, records.syncedBalances);
   for (const row of records.bank) {
     const event = bankEvent(row, invoiceAmounts, issues, invoiceCustomers);
     if (event) events.push(event);
@@ -131,7 +135,7 @@ export async function queryBalanceSheetSnapshot(
     issues: [...issues],
     lines: !issues.size && currency && events.length ? balanceSheet(events, currency) : [],
   };
-  return { result, bank: records.bank };
+  return { result, bank: records.bank, syncedBalances: records.syncedBalances };
 }
 
 export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
@@ -142,7 +146,12 @@ export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
       asOf: string,
     ): Promise<BalanceSheetResult> {
       const client = await database.connect();
-      let snapshot: { result: BalanceSheetResult; bank: BankRow[]; reportingCurrency: Currency };
+      let snapshot: {
+        result: BalanceSheetResult;
+        bank: BankRow[];
+        syncedBalances: SyncedWalletBalanceRow[];
+        reportingCurrency: Currency;
+      };
       try {
         // REPEATABLE READ guarantees a single consistent snapshot across bank, invoice, personal, and opening tables.
         await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -180,6 +189,7 @@ export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
                 asOf,
                 (from, to) => readRates(database, from, to, reportingCurrency),
                 reportingCurrency,
+                snapshot.syncedBalances,
               ),
             }
           : {}),

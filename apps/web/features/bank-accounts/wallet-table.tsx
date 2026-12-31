@@ -11,10 +11,11 @@ import {
   TableRowLink,
 } from "@/components/ui/table";
 import { formatDate } from "@/lib/format";
-import type { ImportedWallet } from "@/lib/statement-import";
+import { statementProviderLabel } from "@/lib/provider-label";
+import { encodeWalletKey, type ImportedWallet } from "@/lib/statement-import";
 
 export function walletKey(wallet: Pick<ImportedWallet, "account" | "currency" | "provider">) {
-  return JSON.stringify([wallet.provider ?? "revolut", wallet.account, wallet.currency]);
+  return encodeWalletKey(wallet);
 }
 
 export function walletHref(companyId: string, wallet: ImportedWallet) {
@@ -63,10 +64,7 @@ export function WalletTable({
                 <p className="font-medium">{wallet.account}</p>
               )}
               <p className="text-caption text-muted-foreground">
-                {wallet.provider === "csv"
-                  ? t("reports.cashCsvProvider")
-                  : t("reports.cashRevolutProvider")}{" "}
-                · {wallet.currency}
+                {statementProviderLabel(wallet.provider)} · {wallet.currency}
               </p>
             </TableCell>
             <TableCell align="end">
@@ -77,7 +75,7 @@ export function WalletTable({
               )}
             </TableCell>
             <TableCell className="text-muted-foreground max-sm:hidden">
-              {formatDate(wallet.latestDate)}
+              {wallet.latestDate ? formatDate(wallet.latestDate) : t("banking.noTransactionsYet")}
             </TableCell>
             <TableCell align="end" className="max-md:hidden">
               {wallet.rowCount}

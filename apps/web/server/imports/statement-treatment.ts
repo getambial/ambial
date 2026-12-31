@@ -1,4 +1,5 @@
 import { deserializeMoney } from "@ambial/core/money";
+import { isStandardBankProvider } from "../../lib/statement-import";
 import type { BankTreatmentKind } from "../../lib/treatments";
 import { isFeeFreeWalletDebit, type MovementEvidence } from "./revolut/movement";
 
@@ -22,10 +23,11 @@ export function eligibleBankTreatments(
   provider: string,
   row: MovementEvidence,
 ): BankTreatmentKind[] {
-  if ((provider !== "revolut" && provider !== "csv") || row.type === "EXCHANGE") return [];
+  const standard = isStandardBankProvider(provider);
+  if ((provider !== "revolut" && !standard) || row.type === "EXCHANGE") return [];
   const movement = deserializeMoney(row.amount).minorUnits;
   if (movement === 0n) return [];
-  if (provider === "csv") {
+  if (standard) {
     if (movement > 0n && row.type === "CREDIT" && isFeeFreeWalletCredit(row)) {
       return ["other-income", "expense-refund", "owner-capital"];
     }
