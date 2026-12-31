@@ -13,12 +13,8 @@ COPY packages/core/package.json packages/core/package.json
 COPY packages/countries/package.json packages/countries/package.json
 RUN pnpm install --frozen-lockfile
 
-FROM base AS builder
+FROM deps AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
-COPY --from=deps /app/packages/core/node_modules ./packages/core/node_modules
-COPY --from=deps /app/packages/countries/node_modules ./packages/countries/node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV AMBIAL_STANDALONE=true
@@ -40,7 +36,13 @@ COPY --from=builder --chown=ambial:nodejs /app/apps/web/migrations ./apps/web/mi
 COPY --from=builder --chown=ambial:nodejs /app/apps/web/scripts/migrate.mjs ./apps/web/scripts/migrate.mjs
 COPY --from=builder --chown=ambial:nodejs /app/apps/web/scripts/docker-entrypoint.mjs ./apps/web/scripts/docker-entrypoint.mjs
 
+# Expose Next.js-traced `pg` from pnpm's virtual store so the standalone ESM
+# entrypoint and migration runner can resolve `import { Pool } from "pg"`.
+RUN test -d /app/node_modules/.pnpm/node_modules/pg \
+  && ln -s .pnpm/node_modules/pg /app/node_modules/pg
+
 USER ambial
+RUN node -e "import('/app/apps/web/scripts/migrate.mjs').then(({ migrate }) => { if (typeof migrate !== 'function') process.exit(1); })"
 EXPOSE 3000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
