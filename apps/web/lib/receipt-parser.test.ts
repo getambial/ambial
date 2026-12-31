@@ -294,6 +294,104 @@ describe("parseReceiptMetadata", () => {
       reference: "TL-884192",
     });
   });
+
+  it("handles real-world PDF text quirks: AWS footnotes, Odoo multi-line US dates and dual-amount tax lines, Dutch BTW excl/incl, and ZUGFeRD bare-currency summaries", () => {
+    const awsPdf = [
+      "* May include estimated US sales tax, VAT, GST and CT",
+      "** This is not a VAT invoice",
+      "All AWS Services are sold by Amazon Web Services, Inc.",
+      "Invoice Number: 42183017",
+      "Invoice Date: August 3 , 2014",
+      "Total for this invoice $4.11",
+    ].join("\n");
+    expect(parseReceiptMetadata(awsPdf, "aws.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Amazon Web Services, Inc.",
+      date: "2014-08-03",
+      total: { currency: "USD", minorUnits: "411" },
+      reference: "42183017",
+    });
+
+    const odooPdf = [
+      "Invoice INV/2023/03/0008",
+      "Description Quantity Unit Price Disc.% Taxes Amount",
+      "[17589684] Beeswax XL",
+      "Invoice Date:",
+      "03/20/2023",
+      "Due Date:",
+      "04/04/2023",
+      "Subtotal $ 262.90",
+      "Tax 15% on $ 112.90 $ 16.94",
+      "Total $ 279.84",
+    ].join("\n");
+    const odoo = parseReceiptMetadata(odooPdf, "odoo.pdf");
+    expect(odoo).toMatchObject({
+      source: "pdf-text",
+      date: "2023-03-20",
+      total: { currency: "USD", minorUnits: "27984" },
+      vat: { currency: "USD", minorUnits: "1694" },
+      reference: "INV/2023/03/0008",
+    });
+
+    const dutchPdf = [
+      "FACTUUR.",
+      "Dat betaal ik zelf wel.",
+      "Coolblue B.V.",
+      "993548900Factuurnummer:",
+      "19 april 2014Factuurdatum:",
+      "€ 717,97''iDEAL'' op 21 april 2015",
+      "Subtotaal € 717,97Exclusief BTW € 593,36",
+      "BTW 21% € 124,61",
+      "Totaal € 717,97",
+    ].join("\n");
+    expect(parseReceiptMetadata(dutchPdf, "coolblue.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Coolblue B.V.",
+      date: "2014-04-19",
+      total: { currency: "EUR", minorUnits: "71797" },
+      vat: { currency: "EUR", minorUnits: "12461" },
+      reference: "993548900",
+    });
+
+    const zugferdPdf = [
+      "Beispiel-Rechnungen für ZUGFeRD 2.2, (c) FeRD 2022",
+      "Seite von1 2",
+      "Handelsrechnung (380) 05.03.2018Nr. 471102 vom",
+      "Währung: EUR",
+      "Verkäufer",
+      "Nummer: 549910",
+      "Name: Lieferant GmbH",
+      "Umsatzsteuer S( ) 275,00 7 19,25",
+      "Umsatzsteuer S( ) 198,00 19 37,62",
+      "Rechnungssumme ohne USt. 473,00",
+      "Steuerbetrag 56,87",
+      "Zahlbetrag 529,87",
+    ].join("\n");
+    expect(parseReceiptMetadata(zugferdPdf, "zugferd.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Lieferant GmbH",
+      date: "2018-03-05",
+      total: { currency: "EUR", minorUnits: "52987" },
+      vat: { currency: "EUR", minorUnits: "5687" },
+      reference: "471102",
+    });
+
+    const multiRateAndSuffixEdge = [
+      "Customer ID: 99210",
+      "Sold by: Northstar Cloud Ltd",
+      "2026 Invoice number:",
+      "7% MwSt. 19,25 EUR",
+      "19% MwSt. 37,62 EUR",
+      "Steuerbetrag 56,87 EUR",
+      "Total 529,87 EUR 2026",
+    ].join("\n");
+    expect(parseReceiptMetadata(multiRateAndSuffixEdge, "invoice.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Northstar Cloud Ltd",
+      total: { currency: "EUR", minorUnits: "52987" },
+      vat: { currency: "EUR", minorUnits: "5687" },
+    });
+  });
 });
 
 describe("normalizeManualReceiptMetadata", () => {

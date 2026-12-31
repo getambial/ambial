@@ -12,29 +12,73 @@ import type { ReceiptExtractedMetadata } from "./receipts";
 const MONTHS: Readonly<Record<string, string>> = Object.freeze({
   jan: "01",
   january: "01",
+  januar: "01",
+  januari: "01",
+  janvier: "01",
   feb: "02",
   february: "02",
+  februar: "02",
+  februari: "02",
+  février: "02",
+  fevrier: "02",
   mar: "03",
   march: "03",
+  märz: "03",
+  maerz: "03",
+  maart: "03",
+  mars: "03",
   apr: "04",
   april: "04",
+  avril: "04",
   may: "05",
+  mai: "05",
+  mei: "05",
   jun: "06",
   june: "06",
+  juni: "06",
+  juin: "06",
   jul: "07",
   july: "07",
+  juli: "07",
+  juillet: "07",
   aug: "08",
   august: "08",
+  augustus: "08",
+  août: "08",
+  aout: "08",
   sep: "09",
   sept: "09",
   september: "09",
+  septembre: "09",
   oct: "10",
   october: "10",
+  okt: "10",
+  oktober: "10",
+  octobre: "10",
   nov: "11",
   november: "11",
+  novembre: "11",
   dec: "12",
   december: "12",
+  dez: "12",
+  dezember: "12",
+  décembre: "12",
+  decembre: "12",
 });
+
+const MONTH_NAMES_PATTERN = Object.keys(MONTHS)
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+
+const DAY_MONTH_YEAR_RE = new RegExp(
+  `\\b(\\d{1,2})(?:st|nd|rd|th|\\.)?\\s+(${MONTH_NAMES_PATTERN})(?:\\s*,\\s*|\\s+)(20\\d{2})(?!\\d)`,
+  "gi",
+);
+
+const MONTH_DAY_YEAR_RE = new RegExp(
+  `\\b(${MONTH_NAMES_PATTERN})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,\\s*|\\s+)(20\\d{2})(?!\\d)`,
+  "gi",
+);
 
 const ISO_CODES_PATTERN = [...currencies].sort((a, b) => b.length - a.length).join("|");
 
@@ -69,17 +113,19 @@ function validIsoDate(year: number, month: number, day: number): string | null {
 function extractDatesFromLine(line: string): string[] {
   const results: string[] = [];
 
-  for (const m of line.matchAll(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/g)) {
+  for (const m of line.matchAll(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/g)) {
     const iso = validIsoDate(Number(m[1]), Number(m[2]), Number(m[3]));
     if (iso) results.push(iso);
   }
-  for (const m of line.matchAll(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b/g)) {
-    const iso = validIsoDate(Number(m[3]), Number(m[2]), Number(m[1]));
+  for (const m of line.matchAll(/\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)/g)) {
+    const first = Number(m[1]);
+    const second = Number(m[2]);
+    const year = Number(m[3]);
+    // Prefer DD/MM/YYYY (UK/EU); fall back to unambiguous US MM/DD/YYYY when second > 12.
+    const iso = validIsoDate(year, second, first) ?? validIsoDate(year, first, second);
     if (iso) results.push(iso);
   }
-  for (const m of line.matchAll(
-    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[,]?\s+(20\d{2})\b/gi,
-  )) {
+  for (const m of line.matchAll(DAY_MONTH_YEAR_RE)) {
     const monthKey = m[2]?.toLowerCase() ?? "";
     const month = MONTHS[monthKey];
     if (month) {
@@ -87,9 +133,7 @@ function extractDatesFromLine(line: string): string[] {
       if (iso) results.push(iso);
     }
   }
-  for (const m of line.matchAll(
-    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(20\d{2})\b/gi,
-  )) {
+  for (const m of line.matchAll(MONTH_DAY_YEAR_RE)) {
     const monthKey = m[1]?.toLowerCase() ?? "";
     const month = MONTHS[monthKey];
     if (month) {
@@ -185,7 +229,7 @@ function parseExactCurrencyAmount(
 }
 
 function extractMoneyFromLine(line: string, fallbackCurrency?: Currency): ParsedLineAmount[] {
-  const matches: ParsedLineAmount[] = [];
+  const positioned: Array<{ start: number; end: number; item: ParsedLineAmount }> = [];
 
   for (const m of line.matchAll(PREFIX_CURRENCY_RE)) {
     const rawNumber = m[4] ?? "";
@@ -193,29 +237,48 @@ function extractMoneyFromLine(line: string, fallbackCurrency?: Currency): Parsed
     if (!currency) continue;
     const negative = Boolean(m[1] || m[3]);
     const parsed = parseExactCurrencyAmount(rawNumber, currency, negative);
-    if (parsed) matches.push(parsed);
+    if (parsed) {
+      const start = m.index ?? 0;
+      positioned.push({ start, end: start + m[0].length, item: parsed });
+    }
   }
 
   for (const m of line.matchAll(SUFFIX_CURRENCY_RE)) {
     const rawNumber = m[2] ?? "";
     const currency = symbolToCurrency(m[3] ?? "", rawNumber);
     if (!currency) continue;
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    // Skip suffix matches whose number or currency token overlaps an already-parsed prefix match
+    // (e.g. `Tax 15% on $ 112.90 $ 16.94` must not also parse `112.90 $`).
+    if (positioned.some((span) => start < span.end && end > span.start)) continue;
     const negative = Boolean(m[1]);
     const parsed = parseExactCurrencyAmount(rawNumber, currency, negative);
-    if (parsed) matches.push(parsed);
+    if (parsed) positioned.push({ start, end, item: parsed });
+  }
+
+  if (positioned.length > 0) {
+    positioned.sort((a, b) => a.start - b.start);
+    return positioned.map((entry) => entry.item);
   }
 
   // Bare decimal on a clearly labelled line when document currency is known.
-  if (matches.length === 0 && fallbackCurrency) {
+  const bare: ParsedLineAmount[] = [];
+  if (fallbackCurrency) {
     for (const m of line.matchAll(BARE_DECIMAL_RE)) {
       const negative = Boolean(m[1]);
       const parsed = parseExactCurrencyAmount(m[2] ?? "", fallbackCurrency, negative);
-      if (parsed) matches.push(parsed);
+      if (parsed) bare.push(parsed);
     }
   }
 
-  return matches;
+  return bare;
 }
+
+const CURRENCY_DECLARATION_RE = new RegExp(
+  `\\b(?:currency|w[aä]hrung|valuta|devise)\\b\\s*[:=]?\\s*(${ISO_CODES_PATTERN})\\b`,
+  "i",
+);
 
 function detectDocumentCurrency(lines: readonly string[]): Currency | undefined {
   const counts = new Map<Currency, number>();
@@ -225,7 +288,16 @@ function detectDocumentCurrency(lines: readonly string[]): Currency | undefined 
     }
   }
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  return ranked[0]?.[0];
+  if (ranked[0]) return ranked[0][0];
+
+  for (const line of lines) {
+    const decl = CURRENCY_DECLARATION_RE.exec(line);
+    const code = decl?.[1]?.toUpperCase();
+    if (code && isCurrency(code)) return code;
+    if (/\bus\s+dollars\b/i.test(line)) return "USD";
+    if (/\bpounds\s+sterling\b/i.test(line)) return "GBP";
+  }
+  return undefined;
 }
 
 const REFUND_HEADER_RE =
@@ -239,24 +311,44 @@ function detectRefundDocument(lines: readonly string[], fileName: string): boole
   return false;
 }
 
+const DUE_DATE_LABEL_RE =
+  /(?:\b(?:due\s*date|date\s*due|payment\s*due|pay\s*by|valid\s*until|date\s+d['’][eé]ch[eé]ance|date\s+limite\s+de\s+paiement)\b|zahlungsziel|f[aä]lligkeitsdatum|vervaldatum)/i;
+
+const ISSUE_DATE_LABEL_RE =
+  /(?:\b(?:invoice\s*date|date\s*of\s*issue|issue\s*date|date\s*paid|paid\s*on|payment\s*date|receipt\s*date|credit\s*note\s*date|refund\s*date|date\s*of\s*purchase|purchase\s*date|tax\s*point|date\s+de\s+facture|facture\s+n[°o.]?\s*[a-z0-9/_-]+\s+du|date\s*:)\b|rechnungsdatum|factuurdatum)/i;
+
 function extractDate(lines: readonly string[], fileName: string): string | undefined {
   let dueDateFallback: string | undefined;
   let bodyFallback: string | undefined;
+  const dueValueLineIndexes = new Set<number>();
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
     const dates = extractDatesFromLine(line);
-    if (!dates.length) continue;
-    const lower = line.toLowerCase();
-    const isDue =
-      /\b(due\s*date|date\s*due|payment\s*due|pay\s*by|valid\s*until|zahlungsziel|f[aä]lligkeitsdatum|vervaldatum|date\s+d['’][eé]ch[eé]ance)\b/.test(
-        lower,
-      );
-    const isIssue =
-      /\b(invoice\s*date|date\s*of\s*issue|issue\s*date|date\s*paid|paid\s*on|payment\s*date|receipt\s*date|credit\s*note\s*date|refund\s*date|date\s*of\s*purchase|purchase\s*date|tax\s*point|rechnungsdatum|factuurdatum|date\s+de\s+facture|date\s*:)\b/.test(
-        lower,
-      );
+    const isDue = DUE_DATE_LABEL_RE.test(line);
+    const isIssue = ISSUE_DATE_LABEL_RE.test(line);
+
+    if (!dates.length) {
+      // Handle PDFs that emit label and value on consecutive lines (e.g. `Invoice Date:\n03/20/2023`).
+      if (isIssue && !isDue && line.length <= 40) {
+        for (let lookahead = i + 1; lookahead <= Math.min(i + 2, lines.length - 1); lookahead++) {
+          const nextLine = lines[lookahead] ?? "";
+          if (DUE_DATE_LABEL_RE.test(nextLine)) break;
+          const nextDates = extractDatesFromLine(nextLine);
+          if (nextDates[0]) return nextDates[0];
+        }
+      } else if (isDue && line.length <= 40 && i + 1 < lines.length) {
+        const nextDates = extractDatesFromLine(lines[i + 1] ?? "");
+        if (nextDates[0]) {
+          dueValueLineIndexes.add(i + 1);
+          if (!dueDateFallback) dueDateFallback = nextDates[0];
+        }
+      }
+      continue;
+    }
+
     if (isIssue && !isDue) return dates[0];
-    if (isDue) {
+    if (isDue || dueValueLineIndexes.has(i)) {
       if (!dueDateFallback) dueDateFallback = dates[0];
       continue;
     }
@@ -276,7 +368,9 @@ function extractTotalAndVat(
   let strongTotal: ParsedLineAmount | undefined;
   let genericTotal: ParsedLineAmount | undefined;
   let maxExplicit: ParsedLineAmount | undefined;
-  let vat: SerializedMoney | undefined;
+  let totalVat: SerializedMoney | undefined;
+  let rateVat: SerializedMoney | undefined;
+  let fallbackVat: SerializedMoney | undefined;
 
   for (const line of lines) {
     const explicit = extractMoneyFromLine(line);
@@ -296,24 +390,42 @@ function extractTotalAndVat(
     const lastAmount = amounts.at(-1);
     if (!lastAmount) continue;
 
-    const isVatLine =
-      /\b(vat|tax|mwst|ust|btw|tva)\b/.test(lower) &&
-      !/\b(vat\s*(no|num|number|reg|registration|id)|tax\s*(id|invoice)|ex(?:cl\.?)?\s*vat|inc(?:l\.?)?\s*vat|excluding\s*vat|including\s*vat)\b/.test(
+    const isVatExcluded =
+      /\b(vat\s*(no|num|number|reg|registration|id)|tax\s*(id|invoice)|ex(?:cl\.?)?\s*(?:vat|btw|tva|mwst|ust|tax)|inc(?:l\.?)?\s*(?:vat|btw|tva|mwst|ust|tax)|excluding\s*(?:vat|tax)|including\s*(?:vat|tax)|exclusief\s*btw|inclusief\s*btw|ohne\s*(?:mwst|ust|steuer)|hors\s*(?:tva|taxes?)|total\s*ht|sub[\s-]?total|subtotaal|nettobetrag|rechnungssumme\s*ohne)\b/.test(
         lower,
       );
-    if (isVatLine && !vat) {
-      vat = lastAmount.money;
+    const isTotalVatLine =
+      !isVatExcluded &&
+      /\b(total\s*(?:vat|tax)|steuerbetrag|gesamtsteuer|totaal\s*btw|total\s*tva)\b/.test(lower);
+    const isRateVatLine =
+      !isVatExcluded &&
+      !isTotalVatLine &&
+      /(?:\b(?:vat|tax|mwst|ust|btw|tva|mehrwertsteuer)\b|(?:^|\d)(?:tva|btw|mwst|vat)\b)/.test(
+        lower,
+      );
+    const isBreakdownVatLine = !isVatExcluded && /\bumsatzsteuer\b/.test(lower);
+
+    if (isTotalVatLine) {
+      totalVat = lastAmount.money;
+      continue;
+    }
+    if (isRateVatLine) {
+      if (!rateVat) rateVat = lastAmount.money;
+      continue;
+    }
+    if (isBreakdownVatLine) {
+      if (!fallbackVat) fallbackVat = lastAmount.money;
       continue;
     }
 
     const isExcludedTotal =
-      /\b(sub[\s-]?total|net\s*total|net\s*amount|ex(?:cl\.?)?\s*vat|excluding\s*vat|total\s*vat|total\s*tax|discount)\b/.test(
+      /\b(sub[\s-]?total|subtotaal|net\s*total|net\s*amount|total\s*ht|positionssumme|rechnungssumme\s*ohne|gesamtbetrag\s+der\s+(?:zusch|absch)|ex(?:cl\.?)?\s*(?:vat|btw)|excluding\s*vat|exclusief\s*btw|total\s*vat|total\s*tax|discount)\b/.test(
         lower,
       );
     if (isExcludedTotal) continue;
 
     if (
-      /\b(amount\s*paid|total\s*paid|amount\s*due|total\s*due|grand\s*total|balance\s*due|invoice\s*total|credit\s*total|refund\s*(?:total|amount)|total\s*refunded|total\s*inc(?:l\.?)?\s*vat|gesamtbetrag|rechnungsbetrag)\b/.test(
+      /\b(amount\s*paid|total\s*paid|amount\s*due|total\s*due|total\s*amount\s*due|total\s*for\s*this\s*invoice|grand\s*total|balance\s*due|invoice\s*total|factuur\s*totaal|credit\s*total|refund\s*(?:total|amount)|total\s*refunded|total\s*inc(?:l\.?)?\s*vat|total\s*ttc|total\s*facture|somme\s*[àa]\s*payer|montant\s*(?:total\s*)?[àa]\s*payer|gesamtbetrag|rechnungsbetrag|zahlbetrag|bruttosumme|endbetrag|eindbedrag|te\s*betalen)\b/.test(
         lower,
       )
     ) {
@@ -331,6 +443,7 @@ function extractTotalAndVat(
 
   const total = chosen?.money;
   const negativeTotal = Boolean(chosen?.negative);
+  let vat = totalVat ?? rateVat ?? fallbackVat;
 
   // Only keep VAT if it is strictly smaller than total in the same currency.
   if (vat && total) {
@@ -346,43 +459,159 @@ function extractTotalAndVat(
   };
 }
 
+function isPlausibleReference(candidate: string | undefined): candidate is string {
+  return Boolean(
+    candidate &&
+      candidate.length >= 3 &&
+      candidate.length <= 32 &&
+      /\d/.test(candidate) &&
+      !/^20\d{2}$/.test(candidate) &&
+      !/^(date|paid|total|due|from|number)$/i.test(candidate),
+  );
+}
+
 function extractReference(lines: readonly string[]): string | undefined {
   for (const line of lines) {
     const match =
-      /\b(?:(?:invoice|credit\s*note|receipt|order|document)\s*(?:number|no\.?|#|ref(?:erence)?)|rechnungsnummer|rechnungs-?nr\.?|factuurnummer|num[eé]ro\s+de\s+facture)[\s:#-]*([A-Z0-9][A-Z0-9/_-]{2,31})\b/i.exec(
+      /\b(?:(?:invoice|credit\s*note|receipt|order|document)\s*(?:number|no\.?|#|ref(?:erence)?)|facture\s*n[°o.]?|rechnungsnummer|rechnungs-?nr\.?|factuurnummer|num[eé]ro\s+de\s+facture)[\s:#-]*([A-Z0-9][A-Z0-9/_-]{2,31})\b/i.exec(
         line,
       );
     const candidate = match?.[1]?.trim();
-    if (
-      candidate &&
-      /\d/.test(candidate) &&
-      !/^(date|paid|total|due|from|number)$/i.test(candidate)
-    ) {
-      return candidate;
-    }
+    if (isPlausibleReference(candidate)) return candidate;
+
+    // PDFs that place the value immediately before the label (e.g. `993548900Factuurnummer:`).
+    const reversed =
+      /\b([A-Z0-9][A-Z0-9/_-]{3,31})\s*(?:factuurnummer|rechnungsnummer|rechnungs-?nr\.?|invoice\s*(?:number|no\.?))\s*[:#]?/i.exec(
+        line,
+      );
+    const reversedCandidate = reversed?.[1]?.trim();
+    if (isPlausibleReference(reversedCandidate)) return reversedCandidate;
+
+    // Header form `Invoice INV/2023/03/0008` or ZUGFeRD `Handelsrechnung ... Nr. 471102`.
+    const inlineHeader =
+      /^(?:invoice|credit\s*note|facture|rechnung)\s+([A-Z0-9]{2,}[/_-][A-Z0-9/_-]{2,28})$/i.exec(
+        line,
+      ) ??
+      (/\b(?:rechnung|handelsrechnung|rechnungskorrektur|gutschrift)\b/i.test(line)
+        ? /(?:^|[\s\d])Nr\.?\s*([A-Z0-9][A-Z0-9/_-]{3,31})\b/i.exec(line)
+        : null);
+    const inlineCandidate = inlineHeader?.[1]?.trim();
+    if (isPlausibleReference(inlineCandidate)) return inlineCandidate;
   }
   return undefined;
 }
 
 const GENERIC_HEADER_LINE =
-  /^(tax\s+invoice|vat\s+invoice|credit\s+note|credit\s+memo|invoice|receipt|tax\s+receipt|vat\s+receipt|payment\s+receipt|sales\s+receipt|order\s+confirmation|booking\s+confirmation(?:\s*(?:&|and)\s*vat\s+receipt)?|bill|statement|rechnung|gutschrift|facture|avoir|factuur|creditnota|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|bill\s+to|billed\s+to|sold\s+to|from|to|date|due\s+date|invoice\s+number|invoice\s+date|summary|description|qty|quantity|amount|total|subtotal|vat|payment|paid|copy)$/i;
+  /^(tax\s+invoice|vat\s+invoice|credit\s+note|credit\s+memo|invoice|receipt|tax\s+receipt|vat\s+receipt|payment\s+receipt|sales\s+receipt|order\s+confirmation|booking\s+confirmation(?:\s*(?:&|and)\s*vat\s+receipt)?|hotel\s+details|bill|statement|rechnung|gutschrift|facture|avoir|factuur|kopie\s+factuur|creditnota|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|seite\s+.*|bill\s+to|billed\s+to|sold\s+to|from|to|date|due\s+date|invoice\s+number|invoice\s+date|summary|description|qty|quantity|amount|total|subtotal|vat|payment|paid|copy)$/i;
 
 const METADATA_LABEL_PREFIX =
   /^(?:(?:invoice|credit\s*note|receipt|order|document|booking|payment|tax|vat|company|reg(?:istration)?|customer|client|account|page|date|due\s*date|issue\s*date)\b(?:\s+(?:number|no\.?|#|ref(?:erence)?|date|of\s+issue|of\s+purchase|due|id|paid|reg(?:istration)?|[A-Z]{2}\s?\d{3,})|\s*[:#])|(?:rechnungsnummer|rechnungs-?nr\.?|rechnungsdatum|zahlungsziel|factuurnummer|factuurdatum|num[eé]ro\s+de\s+facture|date\s+de\s+facture|iban|sort\s*code)\b|(?:tel|phone|fax)\b\s*(?:[:#+.]|\d)|(?:bic|swift)\b\s*(?:[:#/]|code\b))/i;
 
-function extractSupplierFromText(lines: readonly string[]): string | undefined {
-  for (const raw of lines.slice(0, 12)) {
-    const line = raw.replace(/\s+/g, " ").trim();
-    if (line.length < 2 || line.length > 80) continue;
-    if (GENERIC_HEADER_LINE.test(line)) continue;
-    if (METADATA_LABEL_PREFIX.test(line)) continue;
-    if (/^(https?:\/\/|www\.|[^@\s]+@[^@\s]+\.[^@\s]+)/i.test(line)) continue;
-    if (/^[\d\s/.,£€$¥+-]+$/.test(line)) continue;
-    if (extractDatesFromLine(line).length > 0 && line.length < 40) continue;
-    if (!/[a-zA-Z]{2,}/.test(line)) continue;
-    return line;
+const LEGAL_ENTITY_SUFFIX_RE =
+  /\b(?:ltd|limited|inc|llc|llp|plc|corp|corporation|gmbh|ag|kg|ohg|ug|b\.v|bv|n\.v|nv|s\.a\.s|sas|sarl|s\.a\.r\.l|s\.a|pty|pvt|ab|aps|oy|s\.l|s\.r\.l)\.?$/i;
+
+const TABLE_HEADER_WORDS_RE =
+  /\b(description|quantity|qty|unit\s*price|taxes|amount|artikel|aantal|prijs|omschrijving|bedrag|hoeveelheid|d[eé]signation|montant|menge|beschreibung|einzelpreis|gesamtpreis)\b/gi;
+
+const BUYER_SECTION_START_RE =
+  /^(?:bill\s*to|billed\s*to|billing\s*address|shipping\s*address|sold\s*to|(?:customer|client)(?!\s*(?:id|no\.?|number|ref(?:erence)?|code|account)\b)|k[aä]ufer|empf[aä]nger|factuuradres|afleveradres)\b/i;
+
+function isPlausibleSupplierLine(raw: string): string | null {
+  const line = raw
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\s*[:|]\s*$/, "");
+  if (line.length < 2 || line.length > 80) return null;
+  const strippedPunct = line.replace(/[.!:]+$/, "").trim();
+  if (GENERIC_HEADER_LINE.test(strippedPunct)) return null;
+  if (METADATA_LABEL_PREFIX.test(line)) return null;
+  if (/^(?:[*†‡•\-–—([\]]|https?:\/\/|www\.|[^@\s]+@[^@\s]+\.[^@\s]+)/i.test(line)) return null;
+  if (/^(?:invoice|facture|rechnung|credit\s*note)\s+[A-Z0-9/_-]*\d/i.test(line)) return null;
+  if (/\b(?:page|seite)\s+(?:\d|von\b)/i.test(line)) return null;
+  if (/^\d{4,6}\s+\p{L}/u.test(line)) return null;
+  if (
+    /^\d{1,4}\s+(?:rue|avenue|ave\.?|boulevard|blvd\.?|street|st\.?|road|rd\.?|lane|ln\.?)\b/i.test(
+      line,
+    )
+  ) {
+    return null;
+  }
+  if (/^[\d\s/.,£€$¥+-]+$/.test(line)) return null;
+  if (extractDatesFromLine(line).length > 0 && line.length < 40) return null;
+  if (!/[a-zA-Z]{2,}/.test(line)) return null;
+  // Skip multi-column table header lines (`Description Quantity Unit Price ...`).
+  if ((line.match(TABLE_HEADER_WORDS_RE)?.length ?? 0) >= 3) return null;
+  // Skip full-sentence slogans/footnotes ending in `.` unless it is a company legal suffix.
+  if (line.endsWith(".") && !LEGAL_ENTITY_SUFFIX_RE.test(line)) return null;
+  return line;
+}
+
+function extractExplicitSeller(lines: readonly string[]): string | undefined {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+
+    const soldBy = /\b(?:sold\s+by|issued\s+by|titulaire\s+du\s+compte)\s*:?\s+(.{2,70})$/i.exec(
+      line,
+    );
+    if (soldBy?.[1]) {
+      const rawName = soldBy[1].trim();
+      const cleaned = LEGAL_ENTITY_SUFFIX_RE.test(rawName)
+        ? rawName
+        : rawName.replace(/\.$/, "").trim();
+      if (isPlausibleSupplierLine(cleaned) || LEGAL_ENTITY_SUFFIX_RE.test(cleaned)) {
+        return cleaned;
+      }
+    }
+
+    if (/^(?:service\s+provider|supplier|vendor|seller|verk[aä]ufer)\s*:?$/i.test(line)) {
+      for (let j = i + 1; j <= Math.min(i + 5, lines.length - 1); j++) {
+        const next = lines[j] ?? "";
+        if (BUYER_SECTION_START_RE.test(next)) break;
+        const nameMatch = /^name\s*:\s*(.{2,70})$/i.exec(next);
+        if (nameMatch?.[1]) {
+          const cleaned = isPlausibleSupplierLine(nameMatch[1]);
+          if (cleaned) return cleaned;
+        }
+        const candidate = isPlausibleSupplierLine(next);
+        if (candidate && !/^(?:nummer|number|globale\s+nummer|gln|id)\s*:/i.test(candidate)) {
+          return candidate;
+        }
+      }
+    }
   }
   return undefined;
+}
+
+function extractSupplierFromText(lines: readonly string[]): string | undefined {
+  const explicitSeller = extractExplicitSeller(lines);
+  if (explicitSeller) return explicitSeller;
+
+  // Prefer a line carrying a legal entity suffix (Ltd, Inc., GmbH, B.V., AG, SAS, etc.)
+  // outside explicit buyer/shipping blocks, before falling back to the first clean header line.
+  let inBuyerBlock = false;
+  let buyerLinesRemaining = 0;
+  let firstFallback: string | undefined;
+
+  for (let i = 0; i < Math.min(lines.length, 25); i++) {
+    const raw = lines[i] ?? "";
+    if (BUYER_SECTION_START_RE.test(raw)) {
+      inBuyerBlock = true;
+      buyerLinesRemaining = 5;
+      continue;
+    }
+    if (inBuyerBlock) {
+      buyerLinesRemaining -= 1;
+      if (buyerLinesRemaining <= 0) inBuyerBlock = false;
+      continue;
+    }
+
+    const candidate = isPlausibleSupplierLine(raw);
+    if (!candidate) continue;
+    if (LEGAL_ENTITY_SUFFIX_RE.test(candidate)) return candidate;
+    if (!firstFallback && i < 12) firstFallback = candidate;
+  }
+
+  return firstFallback;
 }
 
 const FILENAME_NOISE = new Set([
@@ -451,7 +680,7 @@ export function parseReceiptMetadata(
   const lines = (rawText ?? "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .map((line) => line.trim())
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
     .filter(Boolean);
 
   const hasText = lines.length > 0;
