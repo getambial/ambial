@@ -262,12 +262,15 @@ export const stripeConnector: TokenPayoutBatchConnector = {
   ): Promise<TokenValidationResult> {
     const apiKey = credentials.token.trim();
     const mode = assertAllowedStripeKey(apiKey);
+    let balanceObservedAt: string | null = null;
     const [balance, account] = await Promise.all([
-      stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher),
+      stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher).then((res) => {
+        balanceObservedAt = now().toISOString();
+        return res;
+      }),
       // Optional permission: capture Stripe account ID when permitted; without it, key rotation requires a fresh connection.
       stripeGet<StripeAccountResponse>("/account", apiKey, fetcher).catch(() => null),
     ]);
-    const balanceObservedAt = now().toISOString();
     const accountId =
       typeof account?.id === "string" && account.id.trim().startsWith("acct_")
         ? account.id.trim()
@@ -285,7 +288,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     window: SyncDateWindow,
     fetcher: typeof fetch = fetch,
     defaultCurrency: AppCurrency = "GBP",
-    options?: { existingPayoutIds?: ReadonlySet<string>; now?: () => Date },
+    options?: { skipExistingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult> {
     const apiKey = credentials.token.trim();
     assertAllowedStripeKey(apiKey);
@@ -293,7 +296,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     const lte = isoDateToUnixEnd(window.toDate);
     const budget: RequestBudget = { remaining: MAX_REQUESTS_PER_SYNC };
     const now = options?.now ?? (() => new Date());
-    const existingPayoutIds = options?.existingPayoutIds;
+    const skipExistingPayoutIds = options?.skipExistingPayoutIds;
 
     let payouts: StripePayoutObject[];
     try {
@@ -332,6 +335,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     const skippedWarnings: string[] = [];
     const discoveredPayoutCurrencies = new Set<AppCurrency>();
     let unresolvedFromDate: string | null = null;
+    let budgetExhausted = false;
     const markUnresolved = (date: string | null) => {
       const candidate = date ?? window.fromDate;
       if (!unresolvedFromDate || candidate < unresolvedFromDate) {
@@ -347,11 +351,6 @@ export const stripeConnector: TokenPayoutBatchConnector = {
       if (aDate !== bDate) return aDate - bDate;
       return String(a.id ?? "").localeCompare(String(b.id ?? ""));
     });
-
-    // During large multi-pass backfills (more payouts than remaining request budget), skip re-fetching
-    // balance_transactions for payouts already stored in PostgreSQL so continuation never stalls on dormant currencies.
-    const skipExistingForBackfill =
-      Boolean(existingPayoutIds?.size) && sortedPayouts.length > budget.remaining;
 
     for (const payout of sortedPayouts) {
       if (typeof payout.status !== "string" || !payout.status.trim()) {
@@ -417,7 +416,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         markUnresolved(payoutDate);
         continue;
       }
-      if (skipExistingForBackfill && existingPayoutIds?.has(payoutId)) {
+      if (skipExistingPayoutIds?.has(payoutId)) {
         continue;
       }
 
@@ -431,6 +430,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         );
       } catch (error) {
         if (error instanceof BudgetExhaustedError) {
+          budgetExhausted = true;
           skippedWarnings.push(
             `Reached per-run Stripe request limit at payout ${payoutId} (${payoutDate}); remaining payouts will resume on the next sync.`,
           );
@@ -592,6 +592,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
       ...(accounts ? { accounts } : {}),
       ...(skippedWarnings.length ? { skippedWarnings } : {}),
       ...(unresolvedFromDate ? { unresolvedFromDate } : {}),
+      ...(budgetExhausted ? { budgetExhausted: true } : {}),
     };
   },
 };

@@ -415,6 +415,7 @@ describe("Stripe API connector", () => {
       budgetFetcher,
     );
     expect(pass1.batches.length).toBe(38);
+    expect(pass1.budgetExhausted).toBe(true);
     expect(pass1.unresolvedFromDate).toBeTruthy();
 
     const pass2 = await stripeConnector.syncPayoutBatches(
@@ -422,11 +423,31 @@ describe("Stripe API connector", () => {
       { fromDate: "2026-04-01", toDate: "2026-05-30" },
       budgetFetcher,
       "GBP",
-      { existingPayoutIds: new Set(pass1.batches.map((b) => b.payoutId)) },
+      { skipExistingPayoutIds: new Set(pass1.batches.map((b) => b.payoutId)) },
     );
     expect(pass2.batches.length).toBe(12);
+    expect(pass2.budgetExhausted).toBeUndefined();
     expect(pass2.unresolvedFromDate).toBeUndefined();
     expect(pass1.batches.length + pass2.batches.length).toBe(50);
+
+    // Delayed /account response must not inflate /balance observation timestamp during discovery
+    let clockMs = Date.parse("2026-04-10T12:00:00.000Z");
+    const delayedAcct = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_delayed_acct" },
+      vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/balance")) {
+          return jsonResponse({ available: [{ currency: "gbp", amount: 1000 }] });
+        }
+        // Simulate /account finishing after /balance has already completed
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        clockMs += 9_000;
+        return jsonResponse({ id: "acct_live_delayed" });
+      }),
+      "GBP",
+      () => new Date(clockMs),
+    );
+    expect(delayedAcct.accounts[0]?.latestBalanceAt).toBe("2026-04-10T12:00:00.000Z");
 
     // Invalid item-level gross - fee !== net must fail closed
     const badRowFetcher = vi.fn<typeof fetch>(async (input) => {

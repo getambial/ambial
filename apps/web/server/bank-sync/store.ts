@@ -733,6 +733,33 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               ],
             );
 
+            if (nextUnresolved === null) {
+              // If a fresh connection cleanly covered an earlier disconnected/removed account's unresolved
+              // boundary for the same canonical wallet, clear that historical boundary now that history recovered.
+              await client.query(
+                `UPDATE bank_connection_account a
+                 SET unresolved_from_date = NULL
+                 FROM bank_connection c
+                 WHERE a.company_id = $1
+                   AND c.company_id = a.company_id
+                   AND c.id = a.connection_id
+                   AND c.connector_id = $2
+                   AND a.account_name = $3
+                   AND a.currency = $4
+                   AND a.id <> $5
+                   AND a.unresolved_from_date IS NOT NULL
+                   AND a.unresolved_from_date >= $6::date`,
+                [
+                  companyId,
+                  connection.connector_id,
+                  item.account.account_name,
+                  item.account.currency,
+                  item.account.id,
+                  item.window.fromDate,
+                ],
+              );
+            }
+
             if (item.latestBalanceMinorUnits !== null && balanceAt) {
               await recordBalanceObservation(client, {
                 companyId,
@@ -835,19 +862,22 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         toDate: today,
       };
 
-      // Load already-imported payout IDs in the window so multi-pass backfills can resume past
-      // earlier payouts without re-exhausting the per-run request budget when dormant currencies keep the window wide.
-      const existingPayoutIds = enabledAccounts.length
-        ? await readOnly(actorUserId, companyId, async (client) => {
-            const res = await client.query<{ payout_id: string }>(
-              `SELECT payout_id
-               FROM stripe_payout_batch
-               WHERE company_id = $1 AND payout_date BETWEEN $2::date AND $3::date`,
-              [companyId, window.fromDate, window.toDate],
-            );
-            return new Set(res.rows.map((r) => r.payout_id));
-          })
-        : new Set<string>();
+      // Only skip already-imported payouts when resuming from a prior budget-exhausted pass so
+      // normal incremental syncs still hash-verify every payout in the overlap window while
+      // multi-page backfills always make guaranteed forward progress even with dormant currencies.
+      const resumingFromBudget = connection.metadata?.stripeBudgetResume === true;
+      const skipExistingPayoutIds =
+        enabledAccounts.length && resumingFromBudget
+          ? await readOnly(actorUserId, companyId, async (client) => {
+              const res = await client.query<{ payout_id: string }>(
+                `SELECT payout_id
+                 FROM stripe_payout_batch
+                 WHERE company_id = $1 AND payout_date BETWEEN $2::date AND $3::date`,
+                [companyId, window.fromDate, window.toDate],
+              );
+              return new Set(res.rows.map((r) => r.payout_id));
+            })
+          : undefined;
 
       const result = enabledAccounts.length
         ? await connector.syncPayoutBatches(
@@ -855,13 +885,14 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             window,
             fetcher,
             reportingCurrency,
-            { existingPayoutIds, now },
+            { ...(skipExistingPayoutIds ? { skipExistingPayoutIds } : {}), now },
           )
         : {
             batches: [],
             accounts: undefined,
             skippedWarnings: undefined,
             unresolvedFromDate: undefined,
+            budgetExhausted: false,
           };
 
       return await scoped(actorUserId, companyId, async (client) => {
@@ -992,6 +1023,10 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         const status: BankSyncRunStatus = messageParts.length > 0 ? "partial" : "succeeded";
         const errorMessage = messageParts.length > 0 ? messageParts.join(" ").slice(0, 500) : null;
 
+        const nextMetadata: Record<string, unknown> = {
+          ...(connection.metadata ?? {}),
+          stripeBudgetResume: Boolean(result.budgetExhausted),
+        };
         const clobberedByReauth =
           liveConn.status === "needs-reauth" && liveConn.updated_at > startedAt;
         if (!clobberedByReauth) {
@@ -999,6 +1034,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             `UPDATE bank_connection
              SET status = 'active',
                  sync_generation = sync_generation + 1,
+                 metadata = $6::jsonb,
                  last_synced_at = greatest(coalesce(last_synced_at, $3), $3),
                  next_sync_at = $4,
                  consecutive_failures = 0,
@@ -1007,16 +1043,24 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                  lease_expires_at = NULL,
                  updated_at = $3
              WHERE company_id = $1 AND id = $2`,
-            [companyId, connectionId, finishedAt, nextSyncAt, errorMessage],
+            [
+              companyId,
+              connectionId,
+              finishedAt,
+              nextSyncAt,
+              errorMessage,
+              JSON.stringify(nextMetadata),
+            ],
           );
         } else {
           await client.query(
             `UPDATE bank_connection
              SET sync_generation = sync_generation + 1,
+                 metadata = $4::jsonb,
                  lease_token = CASE WHEN lease_token = $3 THEN NULL ELSE lease_token END,
                  lease_expires_at = CASE WHEN lease_token = $3 THEN NULL ELSE lease_expires_at END
              WHERE company_id = $1 AND id = $2`,
-            [companyId, connectionId, leaseToken ?? null],
+            [companyId, connectionId, leaseToken ?? null, JSON.stringify(nextMetadata)],
           );
         }
 

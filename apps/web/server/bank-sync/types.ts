@@ -64,6 +64,8 @@ export type SyncedPayoutBatchesResult = {
   skippedWarnings?: string[];
   /** Earliest payout date that had an incomplete/retryable automatic payout. */
   unresolvedFromDate?: string | null;
+  /** True when the per-run HTTP budget was reached so the next sync skips already-imported payouts to resume cleanly. */
+  budgetExhausted?: boolean;
 };
 
 export type AccountSyncTarget = {
@@ -135,7 +137,7 @@ export type TokenPayoutBatchConnector = BaseBankConnector & {
     window: SyncDateWindow,
     fetcher?: typeof fetch,
     defaultCurrency?: AppCurrency,
-    options?: { existingPayoutIds?: ReadonlySet<string>; now?: () => Date },
+    options?: { skipExistingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult>;
 };
 

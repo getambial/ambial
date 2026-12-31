@@ -1059,13 +1059,29 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
     const bsAfterDisconnect = await balanceSheets.loadBalanceSheet(user, isolated.id, "2026-04-15");
     expect(bsAfterDisconnect.issues).toEqual(["statement-gap"]);
 
-    // 2) Stripe 50-payout backfill with dormant EUR account completes in 2 passes + legacy unsorted hash interop
+    // Unlocking March and connecting a fresh feed that genuinely recovers the missing rows clears the old gap!
+    await locks.updateLockDate(user, isolated.id, {
+      lockDate: null,
+      reason: "Reopening March to recover skipped rows on fresh connection",
+    });
+    await isoSync.connectTokenFeed(user, isolated.id, {
+      connectorId: "starling",
+      token: "pat-iso-fresh",
+      initialSyncDays: 30,
+    });
+    const remainingUnresolved = await database.query<{ unresolved_from_date: string | null }>(
+      "SELECT unresolved_from_date::text FROM bank_connection_account WHERE company_id = $1 AND unresolved_from_date IS NOT NULL",
+      [isolated.id],
+    );
+    expect(remainingUnresolved.rows).toEqual([]);
+
+    // 2) Stripe 20 multi-page payouts (2 pages each = 40 detail calls) with dormant EUR account completes in 2 passes + legacy unsorted hash interop
     const stripeCo = await companies.createCompany(user, "Stripe Backfill Ltd", gbLtd);
-    const manyPayouts = Array.from({ length: 50 }, (_, idx) => ({
+    const manyPayouts = Array.from({ length: 20 }, (_, idx) => ({
       id: `po_bf_${String(idx).padStart(2, "0")}`,
       amount: 1000,
       currency: "gbp",
-      arrival_date: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000) + idx * 86400,
+      arrival_date: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000),
       status: "paid",
       automatic: true,
       reconciliation_status: "completed",
@@ -1082,18 +1098,27 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
         });
       }
       if (url.includes("/payouts?")) return jsonResponse({ data: manyPayouts, has_more: false });
-      const poId = new URL(url).searchParams.get("payout") ?? "po_unknown";
+      const parsedUrl = new URL(url);
+      const poId = parsedUrl.searchParams.get("payout") ?? "po_unknown";
+      // Two paginated pages per payout (20 payouts * 2 pages = 40 detail requests > 38 remaining budget)
+      if (!parsedUrl.searchParams.get("starting_after")) {
+        return jsonResponse({
+          data: [
+            {
+              id: `txn_${poId}_b`,
+              amount: 600,
+              fee: 0,
+              net: 600,
+              currency: "gbp",
+              created: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000),
+              reporting_category: "charge",
+            },
+          ],
+          has_more: true,
+        });
+      }
       return jsonResponse({
         data: [
-          {
-            id: `txn_${poId}_b`,
-            amount: 600,
-            fee: 0,
-            net: 600,
-            currency: "gbp",
-            created: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000),
-            reporting_category: "charge",
-          },
           {
             id: `txn_${poId}_a`,
             amount: 400,
@@ -1118,13 +1143,13 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       stripeCo.id,
       { connectorId: "stripe", token: "rk_live_bf_1", initialSyncDays: 60 },
     );
-    expect(bfPass1.importedCount).toBe(38);
+    expect(bfPass1.importedCount).toBe(19);
     expect(bfPass1.status).toBe("partial");
 
     const bfPass2 = await bfSync.syncConnection(user, stripeCo.id, bfConn.id);
-    expect(bfPass2.importedCount).toBe(12);
+    expect(bfPass2.importedCount).toBe(1);
     expect(bfPass2.status).toBe("succeeded");
-    expect((await stripePayouts.listPayoutBatches(user, stripeCo.id)).length).toBe(50);
+    expect((await stripePayouts.listPayoutBatches(user, stripeCo.id)).length).toBe(20);
 
     // Simulate a legacy pre-PR#16 row whose batch_hash was computed with reverse item order:
     // re-importing via CSV preview MUST treat it as a duplicate without raising conflict!
