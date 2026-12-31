@@ -327,10 +327,13 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
     ]);
   });
 
-  it("enforces 0031 database CHECK constraints and skips ECB fetches for unsupported P&L currencies", async () => {
+  it("enforces database CHECK constraints on reporting currency format, FYE, and ECB rates, and skips ECB fetches for unsupported P&L currencies", async () => {
     const company = await companies.createCompany(user, "Constraint Check Ltd", gbLtd);
     await expect(
-      database.query("UPDATE company SET reporting_currency = 'CHF' WHERE id = $1", [company.id]),
+      database.query("UPDATE company SET reporting_currency = 'gbp' WHERE id = $1", [company.id]),
+    ).rejects.toThrow(/check/i);
+    await expect(
+      database.query("UPDATE company SET reporting_currency = 'EURO' WHERE id = $1", [company.id]),
     ).rejects.toThrow(/check/i);
     await expect(
       database.query(

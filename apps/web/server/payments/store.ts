@@ -3,7 +3,7 @@ import { t } from "@/i18n/server";
 import "server-only";
 
 import { canMatchInvoicePayment, type Invoice, invoiceCurrency } from "@ambial/core/invoices";
-import { deserializeMoney, moneyDecimal, parseMoney, serializeMoney } from "@ambial/core/money";
+import { deserializeMoney, parseMoney, serializeMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
 import type { MatchPaymentInput, PaymentCandidate } from "../../lib/payments";
 import type { SerializedStatementRow } from "../../lib/statement-import";
@@ -30,7 +30,7 @@ type InvoiceRow = {
 };
 type MatchRow = { invoice_id: string; invoice_version: number; evidence_hash: string };
 const matchingTerms = `jsonb_build_object(
-  'amount', i.terms->'amount', 'currency', coalesce(i.terms->'currency', '"GBP"'::jsonb),
+  'amount', i.terms->'amount', 'currency', i.currency,
   'issuedAt', i.terms->'issuedAt', 'payment', i.terms->'payment',
   'issueDate', i.terms->'issueDate', 'customer', i.terms->'customer'
 )`;
@@ -88,15 +88,15 @@ export function paymentStore(database: Pool) {
            WHERE i.company_id = $1 AND i.number IS NOT NULL AND m.invoice_id IS NULL
              AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
              AND NOT EXISTS (SELECT 1 FROM invoice_credit_note cn WHERE cn.company_id = i.company_id AND cn.invoice_id = i.id)
-             AND coalesce(i.terms->>'currency', 'GBP') = $2
-             AND (i.terms->>'amount')::numeric = $3::numeric
+             AND i.currency = $2
+             AND i.gross_minor_units = $3::numeric
              AND i.terms->>'issueDate' <= $4
              AND i.terms->>'issuedAt' IS NOT NULL AND i.terms->>'payment' IS NULL
            ORDER BY i.created_at, i.id`,
           [
             companyId,
             row.evidence.amount.currency,
-            moneyDecimal(deserializeMoney(row.evidence.amount)),
+            row.evidence.amount.minorUnits,
             row.evidence.completedDate,
           ],
         );

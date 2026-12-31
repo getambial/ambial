@@ -1,6 +1,12 @@
 "use client";
 
-import { type Currency, deserializeMoney, moneyDecimal } from "@ambial/core/money";
+import {
+  createMoney,
+  type Currency,
+  currencyDecimals,
+  deserializeMoney,
+  moneyDecimal,
+} from "@ambial/core/money";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   createBankRuleAction,
@@ -29,7 +35,7 @@ import {
   previewBankRuleDraft,
 } from "@/lib/bank-rules";
 import { isActionAllowed } from "@/lib/company-capabilities";
-import { appCurrencies } from "@/lib/currencies";
+import { nativeCurrencies } from "@/lib/currencies";
 import { type ExpenseCategoryChoice, MAX_EXPENSE_DESCRIPTION_LENGTH } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -141,7 +147,7 @@ export function BankRuleDialog({
     [transactions],
   );
   const currencyOptions = useMemo(() => {
-    const codes = new Set<string>(appCurrencies);
+    const codes = new Set<string>(nativeCurrencies);
     for (const tx of transactions) {
       if (tx.amount.currency) codes.add(tx.amount.currency);
     }
@@ -458,7 +464,9 @@ export function BankRuleDialog({
                 id={`${id}-min`}
                 label={t("transactions.bankRuleMinAmountLabel")}
                 inputMode="decimal"
-                placeholder="0.00"
+                placeholder={
+                  parsedCurrency ? moneyDecimal(createMoney(0n, parsedCurrency)) : "0.00"
+                }
                 disabled={!parsedCurrency}
                 value={minAmount}
                 onChange={(event) => setMinAmount(event.currentTarget.value)}
@@ -467,7 +475,16 @@ export function BankRuleDialog({
                 id={`${id}-max`}
                 label={t("transactions.bankRuleMaxAmountLabel")}
                 inputMode="decimal"
-                placeholder="500.00"
+                placeholder={
+                  parsedCurrency
+                    ? moneyDecimal(
+                        createMoney(
+                          500n * 10n ** BigInt(currencyDecimals(parsedCurrency)),
+                          parsedCurrency,
+                        ),
+                      )
+                    : "500.00"
+                }
                 disabled={!parsedCurrency}
                 value={maxAmount}
                 onChange={(event) => setMaxAmount(event.currentTarget.value)}

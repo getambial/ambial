@@ -152,7 +152,7 @@ export default {
   validationLineTaxInvalid: "Choose a valid VAT rate for every invoice line.",
   validationCustomerNameRequired: "Enter a customer name.",
   validationDescriptionRequired: "Enter a description.",
-  validationCurrencyUnsupported: "Choose GBP, EUR or USD.",
+  validationCurrencyUnsupported: "Choose a supported currency.",
   validationCustomerNameMismatch: "The customer name must match the selected customer.",
   validationIssueDateInvalid: "Enter a valid issue date.",
   validationDueDateInvalid: "Enter a valid due date.",

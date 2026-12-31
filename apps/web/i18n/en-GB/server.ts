@@ -116,9 +116,9 @@ export default {
   reversalReasonRequired:
     "Enter a reason between 1 and 500 characters to reverse this classification.",
   expenseNotFoundToReverse: "This approved expense is no longer active. Reload to review it.",
-  openingCurrencyInvalid: "Choose GBP, EUR or USD.",
+  openingCurrencyInvalid: "Choose a supported currency.",
   openingDateInvalid: "Enter a valid opening balance date.",
-  openingAmountInvalid: "Enter an exact decimal amount with up to two decimal places.",
+  openingAmountInvalid: "Enter an exact decimal amount for the selected currency.",
   openingWalletRequired: "Choose a wallet to set its opening balance.",
   openingDirectorProfileRequired:
     "Confirm a UK limited company profile before recording a director’s loan opening balance.",

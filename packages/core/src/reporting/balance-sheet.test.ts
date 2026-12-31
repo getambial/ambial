@@ -250,7 +250,7 @@ describe("balanceSheet", () => {
           },
         },
         {
-          kind: "stripe-payout-net",
+          kind: "processor-payout-net",
           amount: { currency: "GBP", minorUnits: "90000" },
           walletId: "main-gbp",
           source: {

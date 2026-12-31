@@ -1,10 +1,4 @@
-import {
-  addMoney,
-  createMoney,
-  deserializeMoney,
-  parseMoney,
-  serializeMoney,
-} from "@ambial/core/money";
+import { addMoney, createMoney, deserializeMoney, serializeMoney } from "@ambial/core/money";
 import { reportPerformance } from "@ambial/core/reporting";
 import type { ReportOverview, ReportPeriod } from "../../lib/reports";
 import type { ExpenseMonth, SalesMonth } from "./queries";
@@ -19,7 +13,7 @@ export function overview(
 ): ReportOverview {
   const income = sales.map((row) => ({
     month: row.month,
-    amount: serializeMoney(parseMoney(row.amount, row.currency)),
+    amount: { currency: row.currency, minorUnits: row.minor_units },
   }));
   const spending = expenses.map((row) => ({
     ...row,

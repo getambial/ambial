@@ -105,6 +105,8 @@ export function validateBillingParty(party: BillingParty): BillingParty {
   return Object.freeze({ ...address, ...profile });
 }
 
+const customerIdentityFields = ["companyNumber", "vatNumber"] as const;
+
 export function validateBillingCustomer(customer: BillingCustomer): BillingCustomer {
   if (!isBillingCustomer(customer) || !customer.id.trim()) {
     throw new InvoiceValidationError(
@@ -112,7 +114,15 @@ export function validateBillingCustomer(customer: BillingCustomer): BillingCusto
       "Choose a customer or save a new customer.",
     );
   }
-  return Object.freeze({ ...validatedAddress(customer), id: customer.id.trim() });
+  const identity: Partial<Pick<BillingCustomer, "companyNumber" | "vatNumber">> = {};
+  for (const field of customerIdentityFields) {
+    const value = customer[field];
+    if (value !== undefined && typeof value !== "string") {
+      throw new InvoiceValidationError("company-details-text", "Enter company details as text.");
+    }
+    if (value?.trim()) identity[field] = value.trim();
+  }
+  return Object.freeze({ ...validatedAddress(customer), ...identity, id: customer.id.trim() });
 }
 
 export function sameBillingParty(

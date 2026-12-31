@@ -1,6 +1,6 @@
 import "server-only";
 
-import { parseMoney, serializeMoney, type Currency } from "@ambial/core/money";
+import type { Currency } from "@ambial/core/money";
 import { reportPerformance } from "@ambial/core/reporting";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
@@ -29,8 +29,8 @@ export async function queryProfitAndLossSnapshot(
   period: ReportPeriod,
 ): Promise<Omit<ProfitAndLossReport, "valuation">> {
   const invoices = await client.query<InvoiceSource>(
-    `SELECT i.id, i.number, i.terms->>'issueDate' AS date, coalesce(i.terms->>'currency', 'GBP') AS currency,
-       coalesce(i.terms->>'netAmount', i.terms->>'amount') AS amount
+    `SELECT i.id, i.number, i.terms->>'issueDate' AS date, i.currency,
+       i.net_minor_units::text AS net_minor_units
      FROM invoice i WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
        AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
      ORDER BY 3 DESC, i.id`,
@@ -85,7 +85,7 @@ export async function queryProfitAndLossSnapshot(
       id: row.id,
       number: row.number,
       date: row.date,
-      amount: serializeMoney(parseMoney(row.amount, row.currency)),
+      amount: { currency: row.currency, minorUnits: row.net_minor_units },
     })),
     ...creditNotes.rows.map((row) => ({
       id: row.invoice_id,

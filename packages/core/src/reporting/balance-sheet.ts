@@ -28,7 +28,7 @@ export type BalanceEvent = {
     | "opening-overdraft"
     | "opening-director-payable"
     | "opening-director-receivable"
-    | "stripe-payout-net";
+    | "processor-payout-net";
   amount: SerializedMoney;
   /**
    * Optional indirect tax component (e.g. VAT/GST) included in `amount` for `invoice`,
@@ -205,7 +205,7 @@ export function balanceSheet(events: readonly BalanceEvent[], currency: Currency
         add(groupBalance(directors, event.payerId), -1n);
         add(earnings);
         break;
-      case "stripe-payout-net":
+      case "processor-payout-net":
         add(groupBalance(wallets, event.walletId));
         add(earnings);
         break;

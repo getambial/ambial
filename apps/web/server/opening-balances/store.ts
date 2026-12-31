@@ -1,8 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { type Currency, parseMoney } from "@ambial/core/money";
-import { isAppCurrency } from "@/lib/currencies";
+import { type Currency, isCurrency, parseMoney } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import { hasCompanyPermission } from "../../lib/company-capabilities";
@@ -209,7 +208,7 @@ export function openingBalanceStore(database: Pool) {
         if (!hasCompanyPermission(role, "settings.manage")) {
           throw new OpeningBalanceError("validation", t("server.insufficientPermission"));
         }
-        if (!input || !isAppCurrency(input.currency)) {
+        if (!input || !isCurrency(input.currency)) {
           throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
         }
         if (!validDate(input.asOfDate)) {
