@@ -21,7 +21,7 @@ import {
   type OAuthPsuType,
   type StartOAuthFeedInput,
 } from "../../lib/bank-sync";
-import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
+import { type VerifiedConnectorCurrency, isVerifiedConnectorCurrency } from "../../lib/currencies";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
 import { BankSyncCryptoError, decryptCredentials, encryptCredentials } from "./crypto";
 import { ingestBankTransactions, ingestStripePayoutBatches } from "./ingest";
@@ -109,7 +109,7 @@ type AccountRow = {
   external_account_id: string;
   external_sub_id: string | null;
   account_name: string;
-  currency: AppCurrency;
+  currency: VerifiedConnectorCurrency;
   sync_enabled: boolean;
   history_start_date: string | null;
   cursor_date: string | null;
@@ -238,7 +238,7 @@ async function recordBalanceObservation(
     accountId: string;
     provider: BankConnectorId;
     accountName: string;
-    currency: AppCurrency;
+    currency: VerifiedConnectorCurrency;
     balanceMinorUnits: bigint;
     observedDate?: string | null;
     observedAtIso: string;
@@ -364,7 +364,7 @@ async function upsertDiscoveredAccounts(
     connection_id: string;
     external_account_id: string;
     account_name: string;
-    currency: AppCurrency;
+    currency: VerifiedConnectorCurrency;
   }>(
     `SELECT a.connection_id, a.external_account_id, a.account_name, a.currency
      FROM bank_connection_account a
@@ -378,7 +378,7 @@ async function upsertDiscoveredAccounts(
   // and guard against unexpected currency mutation on an existing (connection_id, external_account_id).
   const canonicalByExternal = new Map<string, string>();
   const claimedNames = new Map<string, string>(); // (name, currency) -> external_account_id
-  const existingCurrencyOnConnection = new Map<string, AppCurrency>();
+  const existingCurrencyOnConnection = new Map<string, VerifiedConnectorCurrency>();
   for (const row of existingAccRes.rows) {
     if (row.connection_id === connectionId) {
       existingCurrencyOnConnection.set(row.external_account_id, row.currency);
@@ -393,7 +393,7 @@ async function upsertDiscoveredAccounts(
     }
   }
 
-  const seenInBatch = new Map<string, AppCurrency>();
+  const seenInBatch = new Map<string, VerifiedConnectorCurrency>();
   for (const acc of accounts) {
     const batchCurrency = seenInBatch.get(acc.externalAccountId);
     if (batchCurrency && batchCurrency !== acc.currency) {
@@ -547,7 +547,9 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         [companyId],
       );
       const rawCurrency = companyRes.rows[0]?.reporting_currency;
-      const reportingCurrency: AppCurrency = isAppCurrency(rawCurrency) ? rawCurrency : "GBP";
+      const reportingCurrency: VerifiedConnectorCurrency = isVerifiedConnectorCurrency(rawCurrency)
+        ? rawCurrency
+        : "GBP";
 
       const connRes = await client.query<ConnectionRow>(
         `SELECT id, company_id, connector_id, display_name, auth_kind, status,
@@ -1034,7 +1036,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
         const liveAccounts = await client.query<{
           id: string;
-          currency: AppCurrency;
+          currency: VerifiedConnectorCurrency;
           sync_enabled: boolean;
           removed_at: Date | null;
           cursor_date: string | null;
@@ -1053,7 +1055,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             .map((row) => row.currency),
         );
         const filteredBatches = result.batches.filter((batch) =>
-          enabledCurrencies.has(batch.currency as AppCurrency),
+          enabledCurrencies.has(batch.currency as VerifiedConnectorCurrency),
         );
 
         const counts = await ingestStripePayoutBatches(client, {
@@ -1348,7 +1350,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           [companyId],
         );
         const raw = res.rows[0]?.reporting_currency;
-        return isAppCurrency(raw) ? raw : ("GBP" as AppCurrency);
+        return isVerifiedConnectorCurrency(raw) ? raw : ("GBP" as VerifiedConnectorCurrency);
       });
 
       const connector = getBankConnector(input.connectorId, options.registry);
@@ -1460,7 +1462,9 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           [companyId],
         );
         const rawCur = companyRes.rows[0]?.reporting_currency;
-        const reportingCurrency: AppCurrency = isAppCurrency(rawCur) ? rawCur : "GBP";
+        const reportingCurrency: VerifiedConnectorCurrency = isVerifiedConnectorCurrency(rawCur)
+          ? rawCur
+          : "GBP";
 
         const connRes = await client.query<{
           id: string;

@@ -340,19 +340,37 @@ const valuation = valueProfitAndLoss(
       date: "2026-04-25",
       amount: { currency: "EUR", minorUnits: "1000" },
     },
+    {
+      id: "usd-sale",
+      kind: "invoice",
+      date: "2026-04-25",
+      amount: { currency: "USD", minorUnits: "100000000" },
+    },
   ],
   "GBP",
   [
     {
       date: "2026-04-24",
-      currency: "EUR",
-      baseCurrency: "GBP",
-      baseUnitsPerUnit: "0.8525",
-      sourceUrl: "https://example.test/eur",
+      from: "EUR",
+      to: "GBP",
+      rate: "0.83413",
+      source: "https://example.test/ecb",
+    },
+    {
+      date: "2026-04-24",
+      from: "EUR",
+      to: "USD",
+      rate: "1.0801",
+      source: "https://example.test/ecb",
     },
   ],
+  { pivotCurrencies: ["EUR"] },
 );
-if (valuation.expenses?.minorUnits !== "853")
+if (
+  valuation.expenses?.minorUnits !== "834" ||
+  valuation.income?.minorUnits !== "77227109" ||
+  valuation.entries[1]?.rate?.method !== "triangulated"
+)
   throw new Error("Reporting currency conversion failed.");
 
 const cash = valueCashBalances(
@@ -365,12 +383,13 @@ const cash = valueCashBalances(
   [
     {
       date: "2026-04-24",
-      currency: "EUR",
-      baseCurrency: "GBP",
-      baseUnitsPerUnit: "0.85",
-      sourceUrl: "https://example.test/eur",
+      from: "EUR",
+      to: "GBP",
+      rate: "0.85",
+      source: "https://example.test/eur",
     },
   ],
+  { pivotCurrencies: ["EUR"] },
 );
 if (cash.total?.minorUnits !== "5400") throw new Error("Expected GBP 54.00 across wallets.");
 

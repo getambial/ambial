@@ -14,6 +14,8 @@ export {
   MAX_RATE_AGE_DAYS,
   type ProfitAndLossEntry,
   type ReportingRate,
+  type ValuationOptions,
+  type ValuationRateInput,
   type ValuedProfitAndLoss,
   type ValuedProfitAndLossEntry,
   valueProfitAndLoss,

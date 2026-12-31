@@ -7,7 +7,7 @@ import type {
   OAuthInstitutionView,
   OAuthPsuType,
 } from "../../lib/bank-sync";
-import type { AppCurrency } from "../../lib/currencies";
+import type { VerifiedConnectorCurrency } from "../../lib/currencies";
 import type { StatementProvider } from "../../lib/statement-import";
 import type { ParsedStripePayoutBatch } from "../imports/stripe/read-payouts";
 
@@ -56,7 +56,7 @@ export type DiscoveredAccount = {
   externalAccountId: string;
   externalSubId?: string | null;
   accountName: string;
-  currency: AppCurrency;
+  currency: VerifiedConnectorCurrency;
   latestBalanceMinorUnits?: bigint | null;
   /** Effective accounting date (YYYY-MM-DD) of the balance snapshot when distinct from retrieval time. */
   latestBalanceDate?: string | null;
@@ -114,7 +114,7 @@ export type AccountSyncTarget = {
   externalAccountId: string;
   externalSubId: string | null;
   accountName: string;
-  currency: AppCurrency;
+  currency: VerifiedConnectorCurrency;
 };
 
 export type TokenValidationResult = {
@@ -169,7 +169,7 @@ export type TokenBankTransactionConnector = BaseBankConnector & {
   validateAndDiscover(
     credentials: { token: string },
     fetcher?: typeof fetch,
-    defaultCurrency?: AppCurrency,
+    defaultCurrency?: VerifiedConnectorCurrency,
     now?: () => Date,
   ): Promise<TokenValidationResult>;
   syncAccount(
@@ -187,14 +187,14 @@ export type TokenPayoutBatchConnector = BaseBankConnector & {
   validateAndDiscover(
     credentials: { token: string },
     fetcher?: typeof fetch,
-    defaultCurrency?: AppCurrency,
+    defaultCurrency?: VerifiedConnectorCurrency,
     now?: () => Date,
   ): Promise<TokenValidationResult>;
   syncPayoutBatches(
     credentials: { token: string },
     window: SyncDateWindow,
     fetcher?: typeof fetch,
-    defaultCurrency?: AppCurrency,
+    defaultCurrency?: VerifiedConnectorCurrency,
     options?: { skipExistingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult>;
 };

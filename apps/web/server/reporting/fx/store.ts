@@ -1,20 +1,19 @@
 import "server-only";
 
 import type { FxRateInput } from "@ambial/core/fx";
-import type { ReportingRate } from "@ambial/core/reporting";
+import { type Currency, isCurrency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
-import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
 import {
-  divideDecimals,
   ECB_FETCH_TIMEOUT_MS,
   ECB_HISTORY_URL,
-  type EcbDailyRow,
-  ecbRatesForTargetCurrency,
-  fetchEcbDailyRows,
+  ECB_SOURCE,
+  fetchEcbObservations,
+  isPositiveDecimal,
   isRateDate,
 } from "./ecb";
 
 const REFRESH_INTERVAL = "6 hours";
+const INSERT_BATCH_SIZE = 10_000;
 
 // Waiters block on a transaction-scoped lock bounded by lock_timeout; SQLSTATE 55P03 (lock_not_available)
 // is swallowed so callers fall back to stale cached rates if the singleflight refresher times out.
@@ -25,7 +24,7 @@ async function waitForRefresh(client: PoolClient) {
       `${ECB_FETCH_TIMEOUT_MS}ms`,
     ]);
     await client.query(
-      "SELECT pg_advisory_xact_lock('ecb_reference_rate_refresh'::regclass::oid::bigint)",
+      "SELECT pg_advisory_xact_lock('fx_reference_rate_refresh'::regclass::oid::bigint)",
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -34,70 +33,65 @@ async function waitForRefresh(client: PoolClient) {
   }
 }
 
-function dailyRowsFromRates(rates: ReportingRate[]): EcbDailyRow[] {
-  const byDate = new Map<
-    string,
-    {
-      date: string;
-      gbpPerEur?: string;
-      gbpPerUsd: string | null;
-      usdPerEur: string | null;
-      sourceUrl: string;
+function validateObservations(observations: readonly FxRateInput[]): FxRateInput[] {
+  const valid: FxRateInput[] = [];
+  for (const obs of observations) {
+    if (
+      !isRateDate(obs.date) ||
+      !isCurrency(obs.from) ||
+      !isCurrency(obs.to) ||
+      obs.from === obs.to ||
+      !isPositiveDecimal(obs.rate)
+    ) {
+      throw new TypeError("FX reference observation is invalid.");
     }
-  >();
-  for (const rate of rates) {
-    const entry = byDate.get(rate.date) ?? {
-      date: rate.date,
-      gbpPerUsd: null,
-      usdPerEur: null,
-      sourceUrl: rate.sourceUrl,
-    };
-    if (rate.currency === "EUR" && rate.baseCurrency === "GBP") {
-      entry.gbpPerEur = rate.baseUnitsPerUnit;
-    } else if (rate.currency === "USD" && rate.baseCurrency === "GBP") {
-      entry.gbpPerUsd = rate.baseUnitsPerUnit;
-    } else if (rate.currency === "EUR" && rate.baseCurrency === "USD") {
-      entry.usdPerEur = rate.baseUnitsPerUnit;
-    }
-    byDate.set(rate.date, entry);
-  }
-  const rows: EcbDailyRow[] = [];
-  for (const entry of byDate.values()) {
-    if (!entry.gbpPerEur) continue;
-    const usdPerEur =
-      entry.usdPerEur ??
-      (entry.gbpPerUsd ? divideDecimals(entry.gbpPerEur, entry.gbpPerUsd, 6) : null);
-    const gbpPerUsd =
-      entry.gbpPerUsd ?? (usdPerEur ? divideDecimals(entry.gbpPerEur, usdPerEur, 6) : null);
-    rows.push({
-      date: entry.date,
-      gbpPerEur: entry.gbpPerEur,
-      gbpPerUsd,
-      usdPerEur,
-      sourceUrl: entry.sourceUrl,
+    const source = obs.source?.trim() || ECB_HISTORY_URL;
+    valid.push({
+      date: obs.date,
+      from: obs.from,
+      to: obs.to,
+      rate: obs.rate,
+      source,
     });
   }
-  return rows;
+  return valid;
 }
 
-async function saveDailyRows(client: PoolClient, rows: EcbDailyRow[]) {
-  if (!rows.length) return;
+async function saveObservations(client: PoolClient, observations: readonly FxRateInput[]) {
+  const valid = validateObservations(observations);
+  if (!valid.length) return;
   try {
     await client.query("BEGIN");
-    // Preserve already-recorded historical rates immutably; only fill newly added columns when NULL.
+    // Preserve already-recorded historical observations immutably.
+    for (let offset = 0; offset < valid.length; offset += INSERT_BATCH_SIZE) {
+      const slice = valid.slice(offset, offset + INSERT_BATCH_SIZE);
+      const dates: string[] = [];
+      const baseCurrencies: Currency[] = [];
+      const quoteCurrencies: Currency[] = [];
+      const rates: string[] = [];
+      const sourceUrls: string[] = [];
+      for (const item of slice) {
+        dates.push(item.date);
+        baseCurrencies.push(item.from);
+        quoteCurrencies.push(item.to);
+        rates.push(item.rate);
+        sourceUrls.push(item.source ?? ECB_HISTORY_URL);
+      }
+      await client.query(
+        `INSERT INTO fx_reference_rate(source, rate_date, base_currency, quote_currency, rate, source_url)
+         SELECT $1, u.rate_date, u.base_currency, u.quote_currency, u.rate, u.source_url
+         FROM unnest($2::date[], $3::text[], $4::text[], $5::numeric[], $6::text[])
+           AS u(rate_date, base_currency, quote_currency, rate, source_url)
+         ON CONFLICT (source, rate_date, base_currency, quote_currency) DO NOTHING`,
+        [ECB_SOURCE, dates, baseCurrencies, quoteCurrencies, rates, sourceUrls],
+      );
+    }
     await client.query(
-      `INSERT INTO ecb_reference_rate(rate_date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url)
-       SELECT date::date, "gbpPerEur", "gbpPerUsd", "usdPerEur", "sourceUrl"
-       FROM jsonb_to_recordset($1::jsonb)
-         AS rate(date text, "gbpPerEur" text, "gbpPerUsd" text, "usdPerEur" text, "sourceUrl" text)
-       ON CONFLICT (rate_date) DO UPDATE
-         SET gbp_per_usd = coalesce(ecb_reference_rate.gbp_per_usd, EXCLUDED.gbp_per_usd),
-             usd_per_eur = coalesce(ecb_reference_rate.usd_per_eur, EXCLUDED.usd_per_eur)`,
-      [JSON.stringify(rows)],
-    );
-    await client.query(
-      "UPDATE ecb_reference_rate_refresh SET last_success_at = CURRENT_TIMESTAMP, latest_date = (SELECT max(rate_date) FROM ecb_reference_rate) WHERE source_url = $1",
-      [ECB_HISTORY_URL],
+      `UPDATE fx_reference_rate_refresh
+       SET last_success_at = CURRENT_TIMESTAMP,
+           latest_date = (SELECT max(rate_date) FROM fx_reference_rate WHERE source = $1)
+       WHERE source = $1`,
+      [ECB_SOURCE],
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -106,81 +100,90 @@ async function saveDailyRows(client: PoolClient, rows: EcbDailyRow[]) {
   }
 }
 
-export function ecbRateStore(database: Pool, fetchRates?: () => Promise<ReportingRate[]>) {
-  const loadRemoteRows = fetchRates
-    ? async () => dailyRowsFromRates(await fetchRates())
-    : () => fetchEcbDailyRows();
+type StoredFxRow = {
+  date: string;
+  base_currency: Currency;
+  quote_currency: Currency;
+  rate: string;
+  source_url: string;
+};
+
+function mapStoredRows(rows: readonly StoredFxRow[]): FxRateInput[] {
+  return rows.map((row) => ({
+    date: row.date,
+    from: row.base_currency,
+    to: row.quote_currency,
+    rate: row.rate,
+    source: row.source_url,
+  }));
+}
+
+export function ecbRateStore(database: Pool, fetchRates?: () => Promise<FxRateInput[]>) {
+  const loadRemote = fetchRates ?? (() => fetchEcbObservations());
 
   return {
-    async loadEcbRates(
-      from: string,
-      to: string,
-      targetCurrency: AppCurrency = "GBP",
-    ): Promise<ReportingRate[]> {
-      if (!isRateDate(from) || !isRateDate(to) || from > to)
+    /**
+     * Loads raw ECB `EUR -> <ISO>` reference observations for `[from, to]`,
+     * refreshing the shared archive at most once per 6 hours when `to` is newer
+     * than the cached latest date.
+     */
+    async loadEcbRates(from: string, to: string): Promise<FxRateInput[]> {
+      if (!isRateDate(from) || !isRateDate(to) || from > to) {
         throw new TypeError("ECB rate range must use valid ordered calendar dates.");
-      if (!isAppCurrency(targetCurrency))
-        throw new TypeError(`Unsupported target reporting currency: ${String(targetCurrency)}`);
+      }
       const client = await database.connect();
       let locked = false;
       try {
         const lock = await client.query<{ locked: boolean }>(
-          "SELECT pg_try_advisory_lock('ecb_reference_rate_refresh'::regclass::oid::bigint) AS locked",
+          "SELECT pg_try_advisory_lock('fx_reference_rate_refresh'::regclass::oid::bigint) AS locked",
         );
         locked = lock.rows[0]?.locked ?? false;
         if (locked) {
           await client.query(
-            "INSERT INTO ecb_reference_rate_refresh(source_url) VALUES($1) ON CONFLICT DO NOTHING",
-            [ECB_HISTORY_URL],
+            "INSERT INTO fx_reference_rate_refresh(source, source_url) VALUES($1, $2) ON CONFLICT DO NOTHING",
+            [ECB_SOURCE, ECB_HISTORY_URL],
           );
           const refresh = await client.query(
-            `UPDATE ecb_reference_rate_refresh SET last_attempt_at = CURRENT_TIMESTAMP WHERE source_url = $1
+            `UPDATE fx_reference_rate_refresh
+             SET last_attempt_at = CURRENT_TIMESTAMP
+             WHERE source = $1
                AND (latest_date IS NULL OR latest_date < $2::date)
                AND (last_attempt_at IS NULL OR last_attempt_at <= CURRENT_TIMESTAMP - $3::interval)
-             RETURNING source_url`,
-            [ECB_HISTORY_URL, to, REFRESH_INTERVAL],
+             RETURNING source`,
+            [ECB_SOURCE, to, REFRESH_INTERVAL],
           );
           if (refresh.rowCount) {
-            let rows: EcbDailyRow[] | undefined;
+            let observations: FxRateInput[] | undefined;
             try {
-              rows = await loadRemoteRows();
+              observations = await loadRemote();
             } catch {
               // A publication outage must not remove previously imported reference evidence.
             }
-            if (rows?.length) await saveDailyRows(client, rows);
+            if (observations?.length) await saveObservations(client, observations);
           }
         } else {
           const cached = await client.query<{ sufficient: boolean }>(
-            "SELECT latest_date >= $2::date AS sufficient FROM ecb_reference_rate_refresh WHERE source_url = $1",
-            [ECB_HISTORY_URL, to],
+            "SELECT latest_date >= $2::date AS sufficient FROM fx_reference_rate_refresh WHERE source = $1",
+            [ECB_SOURCE, to],
           );
           if (!cached.rows[0]?.sufficient) await waitForRefresh(client);
         }
-        const result = await client.query<{
-          date: string;
-          gbp_per_eur: string;
-          gbp_per_usd: string | null;
-          usd_per_eur: string | null;
-          source_url: string;
-        }>(
-          "SELECT rate_date::text AS date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url FROM ecb_reference_rate WHERE rate_date BETWEEN $1::date AND $2::date ORDER BY rate_date",
-          [from, to],
+        const result = await client.query<StoredFxRow>(
+          `SELECT rate_date::text AS date, base_currency, quote_currency, rate::text AS rate, source_url
+           FROM fx_reference_rate
+           WHERE source = $1 AND rate_date BETWEEN $2::date AND $3::date
+           ORDER BY rate_date, base_currency, quote_currency`,
+          [ECB_SOURCE, from, to],
         );
-        const dailyRows: EcbDailyRow[] = result.rows.map((row) => ({
-          date: row.date,
-          gbpPerEur: row.gbp_per_eur,
-          gbpPerUsd: row.gbp_per_usd,
-          usdPerEur: row.usd_per_eur,
-          sourceUrl: row.source_url,
-        }));
-        return ecbRatesForTargetCurrency(dailyRows, targetCurrency);
+        return mapStoredRows(result.rows);
       } finally {
         let destroy = false;
         try {
-          if (locked)
+          if (locked) {
             await client.query(
-              "SELECT pg_advisory_unlock('ecb_reference_rate_refresh'::regclass::oid::bigint)",
+              "SELECT pg_advisory_unlock('fx_reference_rate_refresh'::regclass::oid::bigint)",
             );
+          }
         } catch {
           destroy = true;
         } finally {
@@ -188,34 +191,21 @@ export function ecbRateStore(database: Pool, fetchRates?: () => Promise<Reportin
         }
       }
     },
+
     /**
-     * Reads already-cached ECB reference rates without triggering remote fetches or locks.
+     * Reads already-cached ECB reference observations without triggering remote fetches or locks.
      * Used by offline-safe receipt cross-currency matching.
      */
     async loadCachedFxObservations(from: string, to: string): Promise<FxRateInput[]> {
       if (!isRateDate(from) || !isRateDate(to) || from > to) return [];
-      const result = await database.query<{
-        date: string;
-        gbp_per_eur: string;
-        gbp_per_usd: string | null;
-        usd_per_eur: string | null;
-      }>(
-        "SELECT rate_date::text AS date, gbp_per_eur, gbp_per_usd, usd_per_eur FROM ecb_reference_rate WHERE rate_date BETWEEN $1::date AND $2::date ORDER BY rate_date",
-        [from, to],
+      const result = await database.query<StoredFxRow>(
+        `SELECT rate_date::text AS date, base_currency, quote_currency, rate::text AS rate, source_url
+         FROM fx_reference_rate
+         WHERE source = $1 AND rate_date BETWEEN $2::date AND $3::date
+         ORDER BY rate_date, base_currency, quote_currency`,
+        [ECB_SOURCE, from, to],
       );
-      const observations: FxRateInput[] = [];
-      for (const row of result.rows) {
-        if (row.gbp_per_eur) {
-          observations.push({ date: row.date, from: "EUR", to: "GBP", rate: row.gbp_per_eur });
-        }
-        if (row.gbp_per_usd) {
-          observations.push({ date: row.date, from: "USD", to: "GBP", rate: row.gbp_per_usd });
-        }
-        if (row.usd_per_eur) {
-          observations.push({ date: row.date, from: "EUR", to: "USD", rate: row.usd_per_eur });
-        }
-      }
-      return observations;
+      return mapStoredRows(result.rows);
     },
   };
 }

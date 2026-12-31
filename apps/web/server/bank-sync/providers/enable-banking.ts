@@ -4,7 +4,10 @@ import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { currencyDecimals, type Money, parseMoney } from "@ambial/core/money";
 import { isOAuthCountryCode, isOAuthPsuType, type OAuthPsuType } from "../../../lib/bank-sync";
-import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
+import {
+  type VerifiedConnectorCurrency,
+  isVerifiedConnectorCurrency,
+} from "../../../lib/currencies";
 import {
   type AccountSyncTarget,
   type BalanceSnapshot,
@@ -418,11 +421,11 @@ function addDaysIso(isoDate: string, deltaDays: number): string {
  */
 function parseEnableBankingAmount(
   amountObj: EnableBankingAmount | null | undefined,
-): Money<AppCurrency> | null {
+): Money<VerifiedConnectorCurrency> | null {
   if (
     !amountObj ||
     typeof amountObj.currency !== "string" ||
-    !isAppCurrency(amountObj.currency) ||
+    !isVerifiedConnectorCurrency(amountObj.currency) ||
     typeof amountObj.amount !== "string"
   ) {
     return null;
@@ -593,7 +596,7 @@ function stableExternalAccountId(
 function buildAccountDisplayName(
   account: EnableBankingSessionAccount,
   aspspName: string,
-  currency: AppCurrency,
+  currency: VerifiedConnectorCurrency,
 ): string {
   const details = typeof account.details === "string" ? account.details.trim() : "";
   const product = typeof account.product === "string" ? account.product.trim() : "";
@@ -630,7 +633,7 @@ function isBookedBalanceType(value: string): value is BookedBalanceType {
  */
 function selectBookedBalances(
   balances: readonly EnableBankingBalance[],
-  currency: AppCurrency,
+  currency: VerifiedConnectorCurrency,
   observedAt: Date,
 ): { latest: BalanceSnapshot | null; observations: BalanceSnapshot[]; malformedCount: number } {
   const observedIso = observedAt.toISOString();
@@ -1050,7 +1053,7 @@ export function createEnableBankingConnector(
           const uid = typeof rawAccount.uid === "string" ? rawAccount.uid.trim() : "";
           const rawCurrency =
             typeof rawAccount.currency === "string" ? rawAccount.currency.trim().toUpperCase() : "";
-          if (!uid || !isAppCurrency(rawCurrency)) continue;
+          if (!uid || !isVerifiedConnectorCurrency(rawCurrency)) continue;
 
           const externalAccountId = stableExternalAccountId(rawAccount, aspspCountry, aspspName);
           if (!externalAccountId) continue;

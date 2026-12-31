@@ -1,7 +1,10 @@
 import "server-only";
 
 import type { Money } from "@ambial/core/money";
-import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
+import {
+  type VerifiedConnectorCurrency,
+  isVerifiedConnectorCurrency,
+} from "../../../lib/currencies";
 import {
   type AccountSyncTarget,
   BankSyncError,
@@ -109,10 +112,14 @@ async function starlingGet<T>(path: string, token: string, fetcher: typeof fetch
 }
 
 function parseMinorUnits(amount: StarlingAmount | undefined): {
-  currency: AppCurrency;
+  currency: VerifiedConnectorCurrency;
   minorUnits: bigint;
 } | null {
-  if (!amount || typeof amount.currency !== "string" || !isAppCurrency(amount.currency)) {
+  if (
+    !amount ||
+    typeof amount.currency !== "string" ||
+    !isVerifiedConnectorCurrency(amount.currency)
+  ) {
     return null;
   }
   if (typeof amount.minorUnits !== "number" || !Number.isSafeInteger(amount.minorUnits)) {
@@ -168,7 +175,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
   async validateAndDiscover(
     credentials: { token: string },
     fetcher: typeof fetch = fetch,
-    _defaultCurrency?: AppCurrency,
+    _defaultCurrency?: VerifiedConnectorCurrency,
     now: () => Date = () => new Date(),
   ): Promise<TokenValidationResult> {
     const token = credentials.token.trim();
@@ -194,7 +201,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
         typeof item.defaultCategory !== "string" ||
         !item.defaultCategory.trim() ||
         typeof item.currency !== "string" ||
-        !isAppCurrency(item.currency)
+        !isVerifiedConnectorCurrency(item.currency)
       ) {
         continue;
       }

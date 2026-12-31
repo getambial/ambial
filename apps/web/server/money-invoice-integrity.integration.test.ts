@@ -140,8 +140,8 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
 
   const companies = companyStore(database);
   const invoices = invoiceStore(database);
-  const reporting = reportingStore(database);
-  const balanceSheets = balanceSheetStore(database);
+  const reporting = reportingStore(database, async () => []);
+  const balanceSheets = balanceSheetStore(database, async () => []);
   const payments = paymentStore(database);
   const statements = statementStore(database);
   const openings = openingBalanceStore(database);

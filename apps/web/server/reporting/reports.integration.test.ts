@@ -177,17 +177,17 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     const readRates = vi.fn(async () => [
       {
         date: "2026-10-30",
-        currency: "EUR" as const,
-        baseCurrency: "GBP" as const,
-        baseUnitsPerUnit: "0.8500",
-        sourceUrl: "https://example.test/eur",
+        from: "EUR" as const,
+        to: "GBP" as const,
+        rate: "0.8500",
+        source: "https://example.test/eur",
       },
       {
         date: "2026-11-02",
-        currency: "EUR" as const,
-        baseCurrency: "GBP" as const,
-        baseUnitsPerUnit: "0.8600",
-        sourceUrl: "https://example.test/eur",
+        from: "EUR" as const,
+        to: "GBP" as const,
+        rate: "0.8600",
+        source: "https://example.test/eur",
       },
     ]);
     const store = reportingStore(database, readRates);
@@ -196,7 +196,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     });
     expect(readRates).not.toHaveBeenCalled();
     const { valuation } = await store.loadProfitAndLoss(user, companyId, period);
-    expect(readRates).toHaveBeenCalledWith(database, "2026-10-25", "2026-11-02", "GBP");
+    expect(readRates).toHaveBeenCalledWith(database, "2026-10-25", "2026-11-02");
     expect(valuation).toMatchObject({
       income: money("9600"),
       expenses: money("850"),

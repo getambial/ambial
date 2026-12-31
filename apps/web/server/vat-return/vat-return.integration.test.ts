@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { FxRateInput } from "@ambial/core/fx";
 import type { InvoiceTerms } from "@ambial/core/invoices";
-import type { ReportingRate } from "@ambial/core/reporting";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ukVatRates } from "@ambial/countries/gb";
@@ -67,13 +67,27 @@ describe.skipIf(!databaseUrl)("UK VAT settings, invoices, expenses, and HMRC VAT
   const expenses = expenseStore(database);
   const payments = paymentStore(database);
   const personal = personalExpenseStore(database);
-  const ecbStub = async (): Promise<ReportingRate[]> => [
+  const ecbStub = async (): Promise<FxRateInput[]> => [
     {
       date: "2026-04-14",
-      currency: "EUR",
-      baseCurrency: "GBP",
-      baseUnitsPerUnit: "0.85",
-      sourceUrl: "https://example.test/ecb",
+      from: "EUR",
+      to: "GBP",
+      rate: "0.85",
+      source: "https://example.test/ecb",
+    },
+    {
+      date: "2026-04-14",
+      from: "EUR",
+      to: "USD",
+      rate: "1.25",
+      source: "https://example.test/ecb",
+    },
+    {
+      date: "2026-04-14",
+      from: "EUR",
+      to: "JPY",
+      rate: "170",
+      source: "https://example.test/ecb",
     },
   ];
   const reporting = reportingStore(database, ecbStub);
@@ -431,5 +445,259 @@ describe.skipIf(!databaseUrl)("UK VAT settings, invoices, expenses, and HMRC VAT
     expect(missingFxReport.missingFxItems).toHaveLength(1);
     expect(missingFxReport.missingFxItems[0]?.currency).toBe("EUR");
     expect(missingFxReport.boxes.box6TotalValueSalesExVat).toBe("1100");
+  });
+
+  it("keeps UK VAT return pinned to GBP regardless of company reporting currency, triangulates USD and JPY via EUR, and flags non-ECB KWD", async () => {
+    const chfCompany = await companies.createCompany(user, "Swiss Reporting UK Ltd", gbProfile, {
+      reportingCurrency: "CHF",
+    });
+    await settings.saveCompanySettings(user, chfCompany.id, {
+      vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+    });
+
+    const stdRate = ukVatRates.standard20;
+    const oosRate = ukVatRates.outsideScope;
+
+    // 1) USD invoice: USD 125.00 net + 20% VAT (USD 25.00) on 2026-04-15
+    //    Via EUR pivot (1 EUR = 1.25 USD, 1 EUR = 0.85 GBP): USD 125 = EUR 100 = GBP 85.00 net, GBP 17.00 VAT
+    const usdDraft = await invoices.createDraft(user, chfCompany.id, {
+      customer: ukBuyer.name,
+      buyer: ukBuyer,
+      seller: ukSeller,
+      description: "US dollar retainer",
+      amount: "150.00",
+      currency: "USD",
+      issueDate: "2026-04-15",
+      dueDate: "2026-05-15",
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [
+            {
+              id: "l1",
+              description: "Retainer",
+              quantity: "1",
+              unit: "month",
+              rate: "125.00",
+              tax: toInvoiceLineTax(stdRate),
+            },
+          ],
+        },
+      ],
+    });
+    const issuedUsd = await invoices.issue(
+      user,
+      chfCompany.id,
+      usdDraft.id,
+      usdDraft.version,
+      usdDraft.invoice,
+    );
+
+    // 1b) Credit note against a second USD invoice + USD personal expense to verify FX triangulation
+    //     on credit notes and expenses as well as sales invoices.
+    const usdToCreditDraft = await invoices.createDraft(user, chfCompany.id, {
+      customer: ukBuyer.name,
+      buyer: ukBuyer,
+      seller: ukSeller,
+      description: "US dollar overbill",
+      amount: "150.00",
+      currency: "USD",
+      issueDate: "2026-04-15",
+      dueDate: "2026-05-15",
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [
+            {
+              id: "l1",
+              description: "Overbill",
+              quantity: "1",
+              unit: "month",
+              rate: "125.00",
+              tax: toInvoiceLineTax(stdRate),
+            },
+          ],
+        },
+      ],
+    });
+    const issuedUsdToCredit = await invoices.issue(
+      user,
+      chfCompany.id,
+      usdToCreditDraft.id,
+      usdToCreditDraft.version,
+      usdToCreditDraft.invoice,
+    );
+    await invoices.issueCreditNote(
+      user,
+      chfCompany.id,
+      issuedUsdToCredit.id,
+      issuedUsdToCredit.version,
+      {
+        issueDate: "2026-04-15",
+        reason: "Duplicate billing correction",
+      },
+    );
+    expect(issuedUsd.id).toBeTruthy();
+
+    // USD personal expense: USD 150.00 gross (USD 125.00 net + USD 25.00 VAT = GBP 85.00 net + GBP 17.00 VAT)
+    const cats = (await settings.loadCategories(user, chfCompany.id)).items.filter(
+      (c) => !c.archived,
+    );
+    const cat = cats[0];
+    if (!cat) throw new Error("Expected category");
+    await personal.recordPersonalExpense(user, chfCompany.id, {
+      approvalId: randomUUID(),
+      supplier: "US Equipment Co",
+      purpose: "Monitor",
+      date: "2026-04-15",
+      amount: { currency: "USD", minorUnits: "15000" },
+      category: cat.id,
+      categoryName: cat.name,
+      receiptId: null,
+      vatRateId: stdRate.id,
+    });
+
+    // 2) JPY B2B exported invoice: JPY 17,000 net (outside scope to FR client) on 2026-04-15
+    //    Via EUR pivot (1 EUR = 170 JPY, 1 EUR = 0.85 GBP): JPY 17,000 = EUR 100 = GBP 85.00 net (Box 6)
+    const jpyDraft = await invoices.createDraft(user, chfCompany.id, {
+      customer: frBuyer.name,
+      buyer: frBuyer,
+      seller: ukSeller,
+      description: "Tokyo consulting",
+      amount: "17000",
+      currency: "JPY",
+      issueDate: "2026-04-15",
+      dueDate: "2026-05-15",
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [
+            {
+              id: "l1",
+              description: "Consulting",
+              quantity: "1",
+              unit: "project",
+              rate: "17000",
+              tax: toInvoiceLineTax(oosRate),
+            },
+          ],
+        },
+      ],
+    });
+    await invoices.issue(user, chfCompany.id, jpyDraft.id, jpyDraft.version, jpyDraft.invoice);
+
+    // 3) KWD invoice (not published by ECB): must appear cleanly in missingFxItems
+    const kwdDraft = await invoices.createDraft(user, chfCompany.id, {
+      customer: ukBuyer.name,
+      buyer: ukBuyer,
+      seller: ukSeller,
+      description: "Kuwait retainer",
+      amount: "120.000",
+      currency: "KWD",
+      issueDate: "2026-04-15",
+      dueDate: "2026-05-15",
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [
+            {
+              id: "l1",
+              description: "Retainer",
+              quantity: "1",
+              unit: "month",
+              rate: "100.000",
+              tax: toInvoiceLineTax(stdRate),
+            },
+          ],
+        },
+      ],
+    });
+    const issuedKwd = await invoices.issue(
+      user,
+      chfCompany.id,
+      kwdDraft.id,
+      kwdDraft.version,
+      kwdDraft.invoice,
+    );
+
+    const vatReturn = await vatReturns.loadUkVatReturn(user, chfCompany.id, {
+      from: "2026-04-01",
+      to: "2026-06-30",
+    });
+
+    // Boxes stay in GBP:
+    //   Box 1 = £17.00 (USD invoice) + £17.00 (second USD invoice) - £17.00 (USD credit note) = £17.00
+    //   Box 4 = £17.00 (USD personal expense) -> Box 5 = £0.00
+    //   Box 6 = £85 + £85 - £85 + £85 (JPY B2B export) = £170; Box 7 = £85
+    expect(vatReturn.boxes.box1VatDueSales).toEqual({ currency: "GBP", minorUnits: "1700" });
+    expect(vatReturn.boxes.box4VatReclaimedCurrPeriod).toEqual({
+      currency: "GBP",
+      minorUnits: "1700",
+    });
+    expect(vatReturn.boxes.box5NetVatDue).toEqual({ currency: "GBP", minorUnits: "0" });
+    expect(vatReturn.boxes.box6TotalValueSalesExVat).toBe("170");
+    expect(vatReturn.boxes.box7TotalValuePurchasesExVat).toBe("85");
+    expect(vatReturn.entries).toHaveLength(5);
+    expect(vatReturn.missingFxItems).toEqual([
+      {
+        sourceKind: "invoice",
+        id: issuedKwd.id,
+        label: issuedKwd.number,
+        date: "2026-04-15",
+        currency: "KWD",
+      },
+    ]);
+
+    // KWD-only VAT period must not trigger futile ECB fetches while still reporting KWD in missingFxItems
+    const kwdOnlyCompany = await companies.createCompany(user, "KWD Only Ltd", gbProfile);
+    await settings.saveCompanySettings(user, kwdOnlyCompany.id, {
+      vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+    });
+    const kwdOnlyDraft = await invoices.createDraft(user, kwdOnlyCompany.id, {
+      customer: ukBuyer.name,
+      buyer: ukBuyer,
+      seller: ukSeller,
+      description: "Kuwait advisory",
+      amount: "120.000",
+      currency: "KWD",
+      issueDate: "2026-04-15",
+      dueDate: "2026-05-15",
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [
+            {
+              id: "l1",
+              description: "Advisory",
+              quantity: "1",
+              unit: "month",
+              rate: "100.000",
+              tax: toInvoiceLineTax(stdRate),
+            },
+          ],
+        },
+      ],
+    });
+    await invoices.issue(
+      user,
+      kwdOnlyCompany.id,
+      kwdOnlyDraft.id,
+      kwdOnlyDraft.version,
+      kwdOnlyDraft.invoice,
+    );
+    const spyRates = vi.fn(async () => []);
+    const kwdOnlyReport = await vatReturnStore(database, spyRates).loadUkVatReturn(
+      user,
+      kwdOnlyCompany.id,
+      { from: "2026-04-01", to: "2026-06-30" },
+    );
+    expect(spyRates).not.toHaveBeenCalled();
+    expect(kwdOnlyReport.missingFxItems).toHaveLength(1);
+    expect(kwdOnlyReport.missingFxItems[0]?.currency).toBe("KWD");
   });
 });

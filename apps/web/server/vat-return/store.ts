@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createFxRateTable, tryConvertMoney } from "@ambial/core/fx";
+import { type FxRateInput, createFxRateTable, tryConvertMoney } from "@ambial/core/fx";
 import { type Invoice, invoiceCurrency, invoiceTaxSummary } from "@ambial/core/invoices";
 import {
   type Currency,
@@ -16,6 +16,7 @@ import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { isFeatureAccessible } from "../../lib/company-capabilities";
 import { resolveAddressCountryCode } from "../../lib/country-packs";
+import { isEcbBackedCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { ReportPeriod } from "../../lib/reports";
 import type {
@@ -57,7 +58,14 @@ type ExpenseVatRow = {
   reverse_charge_vat_minor_units: string | null;
 };
 
-export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
+export function vatReturnStore(
+  database: Pool,
+  readRates: (
+    database: Pool,
+    from: string,
+    to: string,
+  ) => Promise<readonly FxRateInput[]> = loadEcbRates,
+) {
   return {
     async loadUkVatReturn(
       userId: string,
@@ -159,21 +167,24 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
         client.release();
       }
 
-      // Collect non-GBP dates outside the DB transaction so ECB rate fetches never hold a snapshot.
+      // Collect non-GBP ECB-backed dates outside the DB transaction so ECB rate fetches never hold a snapshot
+      // and non-ECB currencies (such as KWD) do not trigger futile refreshes.
       const fxDates: string[] = [];
       for (const row of snapshot.invoices) {
-        if (invoiceCurrency(row.terms) !== "GBP" && invoiceTaxSummary(row.terms)) {
+        const currency = invoiceCurrency(row.terms);
+        if (currency !== "GBP" && isEcbBackedCurrency(currency) && invoiceTaxSummary(row.terms)) {
           fxDates.push(row.terms.issueDate);
         }
       }
       for (const row of snapshot.creditNotes) {
-        if (invoiceCurrency(row.terms) !== "GBP" && invoiceTaxSummary(row.terms)) {
+        const currency = invoiceCurrency(row.terms);
+        if (currency !== "GBP" && isEcbBackedCurrency(currency) && invoiceTaxSummary(row.terms)) {
           fxDates.push(row.issue_date);
         }
       }
 
       for (const row of snapshot.expenses) {
-        if (row.currency !== "GBP" && row.vat_rate_id) {
+        if (row.currency !== "GBP" && isEcbBackedCurrency(row.currency) && row.vat_rate_id) {
           fxDates.push(row.expense_date);
         }
       }
@@ -190,15 +201,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
           from.getUTCFullYear() < 1 ? "0001-01-01" : from.toISOString().slice(0, 10),
           lastDate,
         );
-        fxTable = createFxRateTable(
-          rates.map((rate) => ({
-            date: rate.date,
-            from: rate.currency,
-            to: rate.baseCurrency,
-            rate: rate.baseUnitsPerUnit,
-            source: rate.sourceUrl,
-          })),
-        );
+        fxTable = createFxRateTable(rates);
       }
 
       function convertToGbp(
@@ -213,6 +216,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
         }
         const converted = tryConvertMoney(fxTable, amount, "GBP", date, {
           maxAgeDays: MAX_RATE_AGE_DAYS,
+          pivotCurrencies: ["EUR"],
         });
         if (!converted) return null;
         return {

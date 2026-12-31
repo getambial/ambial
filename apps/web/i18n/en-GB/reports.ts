@@ -135,6 +135,7 @@ export default {
     "Total value of acquisitions of goods in Northern Ireland from EU Member States excluding VAT (whole pounds)",
   vatReturnExactNet: "Exact net total: {amount}",
   vatReturnExportCsv: "Download VAT return CSV",
+  vatReturnExportIncompleteCsv: "Download incomplete draft CSV",
   vatReturnPrint: "Print",
   vatReturnUnratedTitle:
     "{count, plural, one {# entry in this period has no VAT rate} other {# entries in this period have no VAT rate}}",
@@ -143,6 +144,7 @@ export default {
     "{count, plural, one {# foreign-currency entry is missing a GBP exchange rate} other {# foreign-currency entries are missing a GBP exchange rate}}",
   vatReturnMissingFxHelp:
     "These entries are excluded from Boxes 1 to 9 until an ECB GBP exchange rate is available.",
+  vatReturnMoreItems: "And {count} more (all excluded items are included in the CSV export).",
   vatReturnAuditHeading: "Entries included in this return",
   vatReturnAuditEmpty: "No VAT-rated invoices or expenses recorded in this period.",
   vatReturnType: "Type",

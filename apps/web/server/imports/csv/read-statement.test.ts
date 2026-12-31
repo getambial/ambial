@@ -159,4 +159,101 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/both money out and money in/i);
   });
+
+  it("does not silently reinterpret unsupported or mismatched CSV currencies as GBP", () => {
+    const jpyCsv = ["Date,Description,Currency,Amount", "2026-04-01,Tokyo Hotel,JPY,-1000"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(jpyCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(jpyCsv, {
+        accountName: "JPY Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Currency/);
+
+    const jpyHeaderCsv = ["Date,Description,Amount (JPY)", "2026-04-01,Tokyo Hotel,-1000"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(jpyHeaderCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(jpyHeaderCsv, {
+        accountName: "JPY Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (JPY)",
+      }),
+    ).toThrow(/GBP, EUR or USD/);
+
+    // Non-kernel & special ISO 4217 currencies (e.g. PKR, RUB, CLF, XAU) must never default to or import as GBP
+    for (const code of ["PKR", "RUB", "CLF", "XAU"]) {
+      const nonKernelCsv = [
+        `Date,Description,Amount (${code})`,
+        "2026-04-01,Overseas Expense,-1000.00",
+      ].join("\n");
+      expect(inspectBankCsv(nonKernelCsv).suggested.currency).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(nonKernelCsv, {
+          accountName: `${code} Wallet`,
+          currency: "GBP",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: `Amount (${code})`,
+        }),
+      ).toThrow(/GBP, EUR or USD/);
+    }
+
+    // Standalone ISO tokens (both uppercase and lowercase, inside or outside parentheses) are detected and enforced
+    for (const [header, expectedSuggested] of [
+      ["Amount in USD (net)", "USD"],
+      ["Amount in usd (net)", "USD"],
+      ["Amount eur", "EUR"],
+      ["Amount in jpy", undefined],
+      ["Amount (USD net)", "USD"],
+      ["Amount ( USD )", "USD"],
+      ["Amount (in JPY)", undefined],
+    ] as const) {
+      const csv = [`Date,Description,${header}`, "2026-04-01,Foreign Vendor,-100.00"].join("\n");
+      expect(inspectBankCsv(csv).suggested.currency).toBe(expectedSuggested);
+      expect(() =>
+        readGenericBankCsv(csv, {
+          accountName: "Foreign Wallet",
+          currency: "GBP",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: header,
+        }),
+      ).toThrow(/GBP, EUR or USD/);
+    }
+
+    // Duplicate Currency columns containing conflicting currencies (GBP and JPY) must be rejected
+    const dupCurrencyCsv = [
+      "Date,Description,Currency,Currency,Amount",
+      "2026-04-01,Mixed Row,GBP,JPY,-100.00",
+    ].join("\n");
+    expect(inspectBankCsv(dupCurrencyCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(dupCurrencyCsv, {
+        accountName: "Mixed Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Currency/);
+  });
 });

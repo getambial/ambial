@@ -25,6 +25,7 @@ import {
 import { useCompany } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { csvEscape } from "@/lib/csv-safe";
 import { formatDate } from "@/lib/format";
 import type { UkVatReturnView, VatReturnAuditEntry, VatReturnUnratedItem } from "@/lib/vat";
 import { ReportReviewWarning } from "./report-review-warning";
@@ -39,41 +40,93 @@ function formatWholePounds(pounds: string): string {
 export function vatReturnCsv(report: UkVatReturnView): string {
   const money = (value: UkVatReturnView["boxes"]["box1VatDueSales"]) =>
     moneyDecimal(deserializeMoney(value));
-  const rows: string[][] = [
+  const incompleteReasons: string[] = [];
+  if (report.missingFxItems.length > 0) {
+    incompleteReasons.push(
+      `${report.missingFxItems.length} missing GBP exchange ${report.missingFxItems.length === 1 ? "rate" : "rates"}`,
+    );
+  }
+  if (report.unratedItems.length > 0) {
+    incompleteReasons.push(
+      `${report.unratedItems.length} unrated ${report.unratedItems.length === 1 ? "item" : "items"}`,
+    );
+  }
+  if (report.pendingReviewCount > 0) {
+    incompleteReasons.push(
+      `${report.pendingReviewCount} unreviewed ${report.pendingReviewCount === 1 ? "transaction" : "transactions"}`,
+    );
+  }
+  const status =
+    incompleteReasons.length > 0
+      ? `INCOMPLETE (${incompleteReasons.join("; ")}) - do not file until resolved`
+      : "Complete";
+  const rows: (string | { raw: string })[][] = [
     ["HMRC UK VAT Return", ""],
     ["Period from", formatDate(report.period.from)],
     ["Period to", formatDate(report.period.to)],
+    ["Status", status],
     ["Box", "Description", "Amount (GBP)"],
-    ["Box 1", t("reports.vatReturnBox1"), money(report.boxes.box1VatDueSales)],
-    ["Box 2", t("reports.vatReturnBox2"), money(report.boxes.box2VatDueAcquisitions)],
-    ["Box 3", t("reports.vatReturnBox3"), money(report.boxes.box3TotalVatDue)],
-    ["Box 4", t("reports.vatReturnBox4"), money(report.boxes.box4VatReclaimedCurrPeriod)],
-    ["Box 5", t("reports.vatReturnBox5"), money(report.boxes.box5NetVatDue)],
-    ["Box 6", t("reports.vatReturnBox6"), report.boxes.box6TotalValueSalesExVat],
-    ["Box 7", t("reports.vatReturnBox7"), report.boxes.box7TotalValuePurchasesExVat],
-    ["Box 8", t("reports.vatReturnBox8"), report.boxes.box8TotalValueGoodsSuppliedExVat],
-    ["Box 9", t("reports.vatReturnBox9"), report.boxes.box9TotalAcquisitionsExVat],
+    ["Box 1", t("reports.vatReturnBox1"), { raw: money(report.boxes.box1VatDueSales) }],
+    ["Box 2", t("reports.vatReturnBox2"), { raw: money(report.boxes.box2VatDueAcquisitions) }],
+    ["Box 3", t("reports.vatReturnBox3"), { raw: money(report.boxes.box3TotalVatDue) }],
+    ["Box 4", t("reports.vatReturnBox4"), { raw: money(report.boxes.box4VatReclaimedCurrPeriod) }],
+    ["Box 5", t("reports.vatReturnBox5"), { raw: money(report.boxes.box5NetVatDue) }],
+    ["Box 6", t("reports.vatReturnBox6"), { raw: report.boxes.box6TotalValueSalesExVat }],
+    ["Box 7", t("reports.vatReturnBox7"), { raw: report.boxes.box7TotalValuePurchasesExVat }],
+    ["Box 8", t("reports.vatReturnBox8"), { raw: report.boxes.box8TotalValueGoodsSuppliedExVat }],
+    ["Box 9", t("reports.vatReturnBox9"), { raw: report.boxes.box9TotalAcquisitionsExVat }],
   ];
-  return `${rows
-    .map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(","))
-    .join("\r\n")}\r\n`;
+  if (report.unratedItems.length > 0) {
+    rows.push(
+      [""],
+      ["Excluded items (no VAT rate)"],
+      ["Source", "Reference", "Date", "Currency", "Amount"],
+      ...report.unratedItems.map((item) => [
+        item.sourceKind,
+        item.label,
+        formatDate(item.date),
+        item.amount.currency,
+        { raw: money(item.amount) },
+      ]),
+    );
+  }
+  if (report.missingFxItems.length > 0) {
+    rows.push(
+      [""],
+      ["Excluded items (missing GBP exchange rate)"],
+      ["Source", "Reference", "Date", "Currency"],
+      ...report.missingFxItems.map((item) => [
+        item.sourceKind,
+        item.label,
+        formatDate(item.date),
+        item.currency,
+      ]),
+    );
+  }
+  const formatCell = (cell: string | { raw: string }) =>
+    typeof cell === "string" ? csvEscape(cell) : `"${cell.raw.replaceAll('"', '""')}"`;
+  return `${rows.map((row) => row.map(formatCell).join(",")).join("\r\n")}\r\n`;
 }
 
 export function VatReturnActions({ report }: { report: UkVatReturnView }) {
+  const hasMissingFx = report.missingFxItems.length > 0;
+  const isIncomplete =
+    hasMissingFx || report.unratedItems.length > 0 || report.pendingReviewCount > 0;
   function downloadCsv() {
     const csv = vatReturnCsv(report);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `vat-return-${report.period.from}-to-${report.period.to}.csv`;
+    const suffix = hasMissingFx ? "-incomplete" : isIncomplete ? "-draft" : "";
+    link.download = `vat-return-${report.period.from}-to-${report.period.to}${suffix}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
   return (
     <div className="flex flex-wrap items-center gap-2 print:hidden">
       <Button size="sm" variant="secondary" leadingIcon={<Download />} onClick={downloadCsv}>
-        {t("reports.vatReturnExportCsv")}
+        {hasMissingFx ? t("reports.vatReturnExportIncompleteCsv") : t("reports.vatReturnExportCsv")}
       </Button>
       <Button size="sm" variant="ghost" leadingIcon={<Printer />} onClick={() => window.print()}>
         {t("reports.vatReturnPrint")}
@@ -194,6 +247,11 @@ export function VatReturn({ report }: { report: UkVatReturnView }) {
                 </span>
               </li>
             ))}
+            {report.unratedItems.length > 10 ? (
+              <li className="text-muted-foreground">
+                {t("reports.vatReturnMoreItems", { count: report.unratedItems.length - 10 })}
+              </li>
+            ) : null}
           </ul>
         </Feedback>
       )}
@@ -203,7 +261,27 @@ export function VatReturn({ report }: { report: UkVatReturnView }) {
           tone="warning"
           title={t("reports.vatReturnMissingFxTitle", { count: report.missingFxItems.length })}
         >
-          <p>{t("reports.vatReturnMissingFxHelp")}</p>
+          <p className="mb-2">{t("reports.vatReturnMissingFxHelp")}</p>
+          <ul className="m-0 grid list-none gap-1 p-0 text-caption">
+            {report.missingFxItems.slice(0, 10).map((item) => (
+              <li key={`${item.sourceKind}-${item.id}`} className="flex items-center gap-2">
+                <Link
+                  href={sourceHref(path, item.sourceKind, item.id)}
+                  className="font-medium underline"
+                >
+                  {item.label}
+                </Link>
+                <span className="text-muted-foreground">
+                  {formatDate(item.date)} · {item.currency}
+                </span>
+              </li>
+            ))}
+            {report.missingFxItems.length > 10 ? (
+              <li className="text-muted-foreground">
+                {t("reports.vatReturnMoreItems", { count: report.missingFxItems.length - 10 })}
+              </li>
+            ) : null}
+          </ul>
         </Feedback>
       )}
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { createMoney, type Currency, type Money, parseMoney } from "@ambial/core/money";
-import { isAppCurrency } from "@/lib/currencies";
+import { createMoney, type Currency, isCurrency, type Money, parseMoney } from "@ambial/core/money";
+import { isVerifiedConnectorCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type {
@@ -68,17 +68,159 @@ function matchHeader(headers: string[], patterns: RegExp[]): string | undefined 
   return undefined;
 }
 
-function detectCurrency(headers: string[], sampleRows: string[][]): Currency {
-  const joined = headers.join(" ").toUpperCase();
-  if (joined.includes("(EUR)") || joined.includes(" EUR")) return "EUR";
-  if (joined.includes("(USD)") || joined.includes(" USD")) return "USD";
-  const currencyIdx = headers.findIndex((h) => /^currency$/i.test(h.trim()));
-  if (currencyIdx >= 0) {
-    for (const row of sampleRows) {
-      const value = row[currencyIdx]?.trim().toUpperCase();
-      if (value && isAppCurrency(value)) return value;
+// Non-currency 3-letter qualifiers commonly found in parentheses in bank CSV headers.
+const NON_CURRENCY_PARENTHESIZED = new Set([
+  "UTC",
+  "GMT",
+  "BST",
+  "CET",
+  "EST",
+  "EDT",
+  "PST",
+  "PDT",
+  "NET",
+  "VAT",
+  "TAX",
+  "INC",
+  "EXC",
+  "POS",
+  "NEG",
+  "REF",
+  "NUM",
+  "QTY",
+  "AVG",
+  "MIN",
+  "MAX",
+  "FEE",
+  "SUM",
+  "AMT",
+  "BAL",
+  "DAY",
+  "MON",
+  "TUE",
+  "WED",
+  "THU",
+  "FRI",
+  "SAT",
+  "SUN",
+]);
+
+// Common lowercase English words that collide with ISO 4217 codes (still matched when UPPERCASE or parenthesised).
+const LOWERCASE_ENGLISH_COLLISIONS = new Set([
+  "ALL",
+  "BOB",
+  "CUP",
+  "GEL",
+  "MAD",
+  "MOP",
+  "PEN",
+  "TOP",
+  "TRY",
+]);
+
+// Supplemental ISO 4217 fund/metal/special/recent codes omitted by some Intl runtime tables.
+const EXTRA_ISO_4217_CODES = [
+  "BOV",
+  "CHE",
+  "CHW",
+  "CLF",
+  "COU",
+  "MXV",
+  "SLE",
+  "USN",
+  "UYI",
+  "UYW",
+  "VED",
+  "XAG",
+  "XAU",
+  "XBA",
+  "XBB",
+  "XBC",
+  "XBD",
+  "XDR",
+  "XPD",
+  "XPT",
+  "XSU",
+  "XTS",
+  "XUA",
+  "XXX",
+  "ZWG",
+];
+
+const ISO_CURRENCY_CODES: ReadonlySet<string> = (() => {
+  const codes = new Set<string>(EXTRA_ISO_4217_CODES);
+  if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+    try {
+      for (const code of Intl.supportedValuesOf("currency")) {
+        codes.add(code.toUpperCase());
+      }
+    } catch {
+      // Fallback to supplemental + kernel codes
     }
   }
+  return codes;
+})();
+
+function isIsoCurrencyCode(code: string): boolean {
+  return isCurrency(code) || ISO_CURRENCY_CODES.has(code);
+}
+
+function headerCurrencyCodes(header: string): string[] {
+  const found: string[] = [];
+  // 1. Explicit parenthesised 3-letter codes, e.g. "Amount (CLF)", "Amount (XAU)", "Amount ( USD )".
+  for (const match of header.matchAll(/\(\s*([A-Za-z]{3})\s*\)/g)) {
+    const code = (match[1] ?? "").toUpperCase();
+    if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
+      found.push(code);
+    }
+  }
+  // 2. Standalone 3-letter ISO currency tokens anywhere in the header (including inside multi-word
+  //    parenthesised qualifiers such as "Amount (USD net)" or "Amount (in JPY)").
+  for (const match of header.matchAll(/\b([A-Za-z]{3})\b/g)) {
+    const raw = match[1] ?? "";
+    const upper = raw.toUpperCase();
+    if (!isIsoCurrencyCode(upper)) continue;
+    if (LOWERCASE_ENGLISH_COLLISIONS.has(upper) && raw !== upper) continue;
+    if (!found.includes(upper)) found.push(upper);
+  }
+  return found;
+}
+
+function currencyColumnIndices(headers: string[]): number[] {
+  const indices: number[] = [];
+  for (let i = 0; i < headers.length; i += 1) {
+    if (/^currency$/i.test((headers[i] ?? "").trim())) indices.push(i);
+  }
+  return indices;
+}
+
+function detectCurrency(headers: string[], sampleRows: string[][]): Currency | undefined {
+  const currencyCols = currencyColumnIndices(headers);
+  if (currencyCols.length > 0) {
+    const found = new Set<string>();
+    for (const row of sampleRows) {
+      for (const idx of currencyCols) {
+        const value = row[idx]?.trim().toUpperCase();
+        if (value) found.add(value);
+      }
+    }
+    if (found.size === 1) {
+      const only = [...found][0];
+      return only && isVerifiedConnectorCurrency(only) ? only : undefined;
+    }
+    if (found.size > 1) return undefined;
+  }
+  const headerCurrencies = new Set<string>();
+  for (const header of headers) {
+    for (const code of headerCurrencyCodes(header)) {
+      headerCurrencies.add(code);
+    }
+  }
+  if (headerCurrencies.size === 1) {
+    const only = [...headerCurrencies][0];
+    return only && isVerifiedConnectorCurrency(only) ? only : undefined;
+  }
+  if (headerCurrencies.size > 1) return undefined;
   return "GBP";
 }
 
@@ -144,8 +286,9 @@ export function inspectBankCsv(input: string): CsvHeaderInspection {
   ]);
 
   const useSplit = Boolean(debitColumn && creditColumn && !amountColumn);
+  const detectedCurrency = detectCurrency(headers, sampleRows);
   const suggested: Partial<CsvColumnMapping> = {
-    currency: detectCurrency(headers, sampleRows),
+    ...(detectedCurrency ? { currency: detectedCurrency } : {}),
     dateFormat: "auto",
     ...(dateColumn ? { dateColumn } : {}),
     ...(descriptionColumn ? { descriptionColumn } : {}),
@@ -277,7 +420,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   if (!accountName || accountName.length > 80) {
     throw new Error(t("server.genericCsvAccountRequired"));
   }
-  if (!isAppCurrency(mapping.currency)) {
+  if (!isVerifiedConnectorCurrency(mapping.currency)) {
     throw new Error(t("server.genericCsvCurrencyRequired"));
   }
 
@@ -302,6 +445,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   const descIdx = colIndex(mapping.descriptionColumn);
   const refIdx = mapping.referenceColumn ? colIndex(mapping.referenceColumn) : -1;
   const balanceIdx = mapping.balanceColumn ? colIndex(mapping.balanceColumn) : -1;
+  const currencyCols = currencyColumnIndices(headers);
 
   let amountIdx = -1;
   let debitIdx = -1;
@@ -311,6 +455,20 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   } else {
     debitIdx = colIndex(mapping.debitColumn);
     creditIdx = colIndex(mapping.creditColumn);
+  }
+
+  // Reject explicit currency mismatches between mapped amount/balance headers and selected currency.
+  for (const colName of [
+    mapping.amountColumn,
+    mapping.debitColumn,
+    mapping.creditColumn,
+    mapping.balanceColumn,
+  ]) {
+    if (!colName) continue;
+    const headerCodes = headerCurrencyCodes(colName);
+    if (headerCodes.some((code) => code !== mapping.currency)) {
+      throw new Error(t("server.genericCsvCurrencyRequired"));
+    }
   }
 
   const resolvedSlash = resolveSlashFormat(
@@ -326,6 +484,17 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     const raw = dataRows[i];
     if (!raw) continue;
     const csvLine = i + 2;
+    for (const idx of currencyCols) {
+      const rowCurrency = (raw[idx] ?? "").trim().toUpperCase();
+      if (rowCurrency && rowCurrency !== mapping.currency) {
+        throw new Error(
+          t("server.genericCsvFieldInvalid", {
+            rowNumber: csvLine,
+            field: headers[idx] ?? "Currency",
+          }),
+        );
+      }
+    }
     const completedDate = parseDateValue(raw[dateIdx] ?? "", mapping.dateFormat, resolvedSlash);
     if (!completedDate) {
       throw new Error(
