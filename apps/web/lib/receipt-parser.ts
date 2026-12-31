@@ -1,8 +1,11 @@
 import {
   type Currency,
+  currencies,
+  currencyDecimals,
+  isCurrency,
   parseMoney,
-  serializeMoney,
   type SerializedMoney,
+  serializeMoney,
 } from "@ambial/core/money";
 import type { ReceiptExtractedMetadata } from "./receipts";
 
@@ -32,6 +35,20 @@ const MONTHS: Readonly<Record<string, string>> = Object.freeze({
   dec: "12",
   december: "12",
 });
+
+const ISO_CODES_PATTERN = [...currencies].sort((a, b) => b.length - a.length).join("|");
+
+const PREFIX_CURRENCY_RE = new RegExp(
+  `(?:^|[^\\p{L}\\p{N}])(-)?[ \\t]*(US\\$|CA\\$|A\\$|NZ\\$|HK\\$|S\\$|£|€|\\$|¥|\\b(?:${ISO_CODES_PATTERN})\\b)[ \\t]*(-)?[ \\t]*(\\d+(?:[,.\\u00a0 ]\\d+)*)(?![\\p{N}])`,
+  "gu",
+);
+
+const SUFFIX_CURRENCY_RE = new RegExp(
+  `(?:^|[^\\p{L}\\p{N}])(-)?[ \\t]*(\\d+(?:[,.\\u00a0 ]\\d+)*)[ \\t]*(£|€|\\$|¥|\\b(?:${ISO_CODES_PATTERN})\\b)(?![\\p{L}\\p{N}])`,
+  "gu",
+);
+
+const BARE_DECIMAL_RE = /(?:^|[^\p{L}\p{N}])(-)?(\d+(?:[.,\u00a0 ]\d+)*[.,]\d{2,3})(?![\p{N}%])/gu;
 
 function validIsoDate(year: number, month: number, day: number): string | null {
   if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return null;
@@ -78,55 +95,104 @@ function extractDatesFromLine(line: string): string[] {
 
 function symbolToCurrency(raw: string): Currency | null {
   const token = raw.trim().toUpperCase();
-  if (token === "£" || token === "GBP") return "GBP";
-  if (token === "€" || token === "EUR") return "EUR";
-  if (token === "$" || token === "US$" || token === "USD") return "USD";
+  if (token === "£") return "GBP";
+  if (token === "€") return "EUR";
+  if (token === "$" || token === "US$") return "USD";
+  if (token === "CA$") return "CAD";
+  if (token === "A$") return "AUD";
+  if (token === "NZ$") return "NZD";
+  if (token === "HK$") return "HKD";
+  if (token === "S$") return "SGD";
+  if (token === "¥") return "JPY";
+  if (isCurrency(token)) return token;
   return null;
 }
 
-function parseExactMoney(rawNumber: string, currency: Currency): SerializedMoney | null {
-  const cleaned = rawNumber.replace(/,/g, "").trim();
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+type ParsedLineAmount = {
+  money: SerializedMoney;
+  negative: boolean;
+};
+
+/**
+ * Normalises UK/US (`1,250.50`, `12.500`) and European (`1.250,50`, `1 250,50`, `120,50`)
+ * number strings into canonical `@ambial/core/money` decimals without floating-point conversion.
+ */
+function parseExactCurrencyAmount(
+  rawNumber: string,
+  currency: Currency,
+  negative: boolean,
+): ParsedLineAmount | null {
+  const expectedDecimals = currencyDecimals(currency);
+  const trimmed = rawNumber.trim();
+  if (!trimmed) return null;
+
+  if (expectedDecimals === 0) {
+    if (!/^(?:\d+|\d{1,3}(?:[,. \u00a0]\d{3})+)$/.test(trimmed)) return null;
+    const digits = trimmed.replace(/[,. \u00a0]/g, "");
+    try {
+      const money = parseMoney(digits, currency);
+      if (money.minorUnits <= 0n) return null;
+      return { money: serializeMoney(money), negative };
+    } catch {
+      return null;
+    }
+  }
+
+  // Currencies with fractional minor units require an explicit decimal fraction matching
+  // the currency's ISO scale (avoids mistaking dates, invoice numbers, or years for totals).
+  const fracMatch = new RegExp(`^(.*)([.,])(\\d{${expectedDecimals}})$`).exec(trimmed);
+  if (!fracMatch) return null;
+
+  const wholePart = fracMatch[1] ?? "";
+  const decimalSep = fracMatch[2];
+  const fracPart = fracMatch[3];
+  if (!wholePart || !decimalSep || !fracPart) return null;
+
+  // Validate thousands grouping in the whole part is consistent with the decimal separator.
+  if (decimalSep === ".") {
+    if (wholePart.includes(".") || !/^(?:\d+|\d{1,3}(?:[, \u00a0]\d{3})+)$/.test(wholePart))
+      return null;
+  } else if (decimalSep === ",") {
+    if (wholePart.includes(",") || !/^(?:\d+|\d{1,3}(?:[. \u00a0]\d{3})+)$/.test(wholePart))
+      return null;
+  } else {
+    return null;
+  }
+
+  const normalizedWhole = wholePart.replace(/[,. \u00a0]/g, "");
   try {
-    const money = parseMoney(cleaned, currency);
+    const money = parseMoney(`${normalizedWhole}.${fracPart}`, currency);
     if (money.minorUnits <= 0n) return null;
-    return serializeMoney(money);
+    return { money: serializeMoney(money), negative };
   } catch {
     return null;
   }
 }
 
-function extractMoneyFromLine(line: string, fallbackCurrency?: Currency): SerializedMoney[] {
-  const matches: SerializedMoney[] = [];
+function extractMoneyFromLine(line: string, fallbackCurrency?: Currency): ParsedLineAmount[] {
+  const matches: ParsedLineAmount[] = [];
 
-  // Currency prefix: £120.00, GBP 120.00, €1,250.50, US$49.00, $19.99
-  for (const m of line.matchAll(
-    /(?:^|[^\p{L}\p{N}])(US\$|£|€|\$|\bGBP\b|\bEUR\b|\bUSD\b)\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))(?![\p{N}])/giu,
-  )) {
-    const currency = symbolToCurrency(m[1] ?? "");
+  for (const m of line.matchAll(PREFIX_CURRENCY_RE)) {
+    const currency = symbolToCurrency(m[2] ?? "");
     if (!currency) continue;
-    const raw = `${m[2]}.${m[3]}`;
-    const parsed = parseExactMoney(raw, currency);
+    const negative = Boolean(m[1] || m[3]);
+    const parsed = parseExactCurrencyAmount(m[4] ?? "", currency, negative);
     if (parsed) matches.push(parsed);
   }
 
-  // Currency suffix: 120.00 GBP, 49.99 EUR, 19.00 USD
-  for (const m of line.matchAll(
-    /(?:^|[^\p{L}\p{N}])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))\s*(GBP|EUR|USD|£|€|\$)(?![\p{L}\p{N}])/giu,
-  )) {
+  for (const m of line.matchAll(SUFFIX_CURRENCY_RE)) {
     const currency = symbolToCurrency(m[3] ?? "");
     if (!currency) continue;
-    const raw = `${m[1]}.${m[2]}`;
-    const parsed = parseExactMoney(raw, currency);
+    const negative = Boolean(m[1]);
+    const parsed = parseExactCurrencyAmount(m[2] ?? "", currency, negative);
     if (parsed) matches.push(parsed);
   }
 
-  // Bare decimal on a clearly labelled line when document currency is known
+  // Bare decimal on a clearly labelled line when document currency is known.
   if (matches.length === 0 && fallbackCurrency) {
-    for (const m of line.matchAll(
-      /(?:^|[^\p{L}\p{N}])(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\p{N}%])/gu,
-    )) {
-      const parsed = parseExactMoney(`${m[1]}.${m[2]}`, fallbackCurrency);
+    for (const m of line.matchAll(BARE_DECIMAL_RE)) {
+      const negative = Boolean(m[1]);
+      const parsed = parseExactCurrencyAmount(m[2] ?? "", fallbackCurrency, negative);
       if (parsed) matches.push(parsed);
     }
   }
@@ -135,17 +201,25 @@ function extractMoneyFromLine(line: string, fallbackCurrency?: Currency): Serial
 }
 
 function detectDocumentCurrency(lines: readonly string[]): Currency | undefined {
-  const counts: Record<Currency, number> = { GBP: 0, EUR: 0, USD: 0 } as Record<Currency, number>;
+  const counts = new Map<Currency, number>();
   for (const line of lines) {
-    for (const m of extractMoneyFromLine(line)) {
-      counts[m.currency] = (counts[m.currency] ?? 0) + 1;
+    for (const { money } of extractMoneyFromLine(line)) {
+      counts.set(money.currency, (counts.get(money.currency) ?? 0) + 1);
     }
   }
-  const ranked = (["GBP", "EUR", "USD"] as const)
-    .map((code) => ({ code, count: counts[code] ?? 0 }))
-    .filter((item) => item.count > 0)
-    .sort((a, b) => b.count - a.count);
-  return ranked[0]?.code;
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  return ranked[0]?.[0];
+}
+
+const REFUND_HEADER_RE =
+  /\b(credit\s*note|credit\s*memo|refund\s*(?:receipt|confirmation|invoice|advice)|gutschrift|creditnota|nota\s+de\s+cr[eé]dito)\b/i;
+
+function detectRefundDocument(lines: readonly string[], fileName: string): boolean {
+  if (REFUND_HEADER_RE.test(fileName.replace(/[_-]+/g, " "))) return true;
+  for (const line of lines.slice(0, 15)) {
+    if (REFUND_HEADER_RE.test(line)) return true;
+  }
+  return false;
 }
 
 function extractDate(lines: readonly string[], fileName: string): string | undefined {
@@ -158,7 +232,7 @@ function extractDate(lines: readonly string[], fileName: string): string | undef
     const lower = line.toLowerCase();
     const isDue = /\b(due\s*date|payment\s*due|pay\s*by|valid\s*until)\b/.test(lower);
     const isIssue =
-      /\b(invoice\s*date|date\s*of\s*issue|issue\s*date|date\s*paid|paid\s*on|payment\s*date|receipt\s*date|tax\s*point|date\s*:)\b/.test(
+      /\b(invoice\s*date|date\s*of\s*issue|issue\s*date|date\s*paid|paid\s*on|payment\s*date|receipt\s*date|credit\s*note\s*date|refund\s*date|tax\s*point|date\s*:)\b/.test(
         lower,
       );
     if (isIssue && !isDue) return dates[0];
@@ -177,22 +251,22 @@ function extractDate(lines: readonly string[], fileName: string): string | undef
 function extractTotalAndVat(
   lines: readonly string[],
   fileName: string,
-): { total?: SerializedMoney; vat?: SerializedMoney } {
+): { total?: SerializedMoney; vat?: SerializedMoney; negativeTotal: boolean } {
   const docCurrency = detectDocumentCurrency(lines);
-  let strongTotal: SerializedMoney | undefined;
-  let genericTotal: SerializedMoney | undefined;
-  let maxExplicit: SerializedMoney | undefined;
+  let strongTotal: ParsedLineAmount | undefined;
+  let genericTotal: ParsedLineAmount | undefined;
+  let maxExplicit: ParsedLineAmount | undefined;
   let vat: SerializedMoney | undefined;
 
   for (const line of lines) {
     const explicit = extractMoneyFromLine(line);
-    for (const money of explicit) {
+    for (const item of explicit) {
       if (
         !maxExplicit ||
-        (money.currency === maxExplicit.currency &&
-          BigInt(money.minorUnits) > BigInt(maxExplicit.minorUnits))
+        (item.money.currency === maxExplicit.money.currency &&
+          BigInt(item.money.minorUnits) > BigInt(maxExplicit.money.minorUnits))
       ) {
-        maxExplicit = money;
+        maxExplicit = item;
       }
     }
 
@@ -203,12 +277,12 @@ function extractTotalAndVat(
     if (!lastAmount) continue;
 
     const isVatLine =
-      /\b(vat|tax)\b/.test(lower) &&
+      /\b(vat|tax|mwst|ust|btw|tva)\b/.test(lower) &&
       !/\b(vat\s*(no|num|number|reg|registration|id)|tax\s*(id|invoice)|ex(?:cl\.?)?\s*vat|inc(?:l\.?)?\s*vat|excluding\s*vat|including\s*vat)\b/.test(
         lower,
       );
     if (isVatLine && !vat) {
-      vat = lastAmount;
+      vat = lastAmount.money;
       continue;
     }
 
@@ -219,21 +293,24 @@ function extractTotalAndVat(
     if (isExcludedTotal) continue;
 
     if (
-      /\b(amount\s*paid|total\s*paid|amount\s*due|total\s*due|grand\s*total|balance\s*due|invoice\s*total|total\s*inc(?:l\.?)?\s*vat)\b/.test(
+      /\b(amount\s*paid|total\s*paid|amount\s*due|total\s*due|grand\s*total|balance\s*due|invoice\s*total|credit\s*total|refund\s*(?:total|amount)|total\s*refunded|total\s*inc(?:l\.?)?\s*vat|gesamtbetrag|rechnungsbetrag)\b/.test(
         lower,
       )
     ) {
       strongTotal = lastAmount;
-    } else if (/\btotal\b/.test(lower)) {
+    } else if (/\b(total|summe|totaal)\b/.test(lower)) {
       genericTotal = lastAmount;
     }
   }
 
-  let total = strongTotal ?? genericTotal ?? maxExplicit;
-  if (!total) {
+  let chosen = strongTotal ?? genericTotal ?? maxExplicit;
+  if (!chosen) {
     const fileAmounts = extractMoneyFromLine(fileName.replace(/_/g, " "));
-    total = fileAmounts.at(-1);
+    chosen = fileAmounts.at(-1);
   }
+
+  const total = chosen?.money;
+  const negativeTotal = Boolean(chosen?.negative);
 
   // Only keep VAT if it is strictly smaller than total in the same currency.
   if (vat && total) {
@@ -242,13 +319,17 @@ function extractTotalAndVat(
     }
   }
 
-  return { ...(total ? { total } : {}), ...(vat ? { vat } : {}) };
+  return {
+    ...(total ? { total } : {}),
+    ...(vat ? { vat } : {}),
+    negativeTotal,
+  };
 }
 
 function extractReference(lines: readonly string[]): string | undefined {
   for (const line of lines) {
     const match =
-      /\b(?:invoice|receipt|order|document)\s*(?:number|no\.?|#|ref(?:erence)?)[\s:#-]*([A-Z0-9][A-Z0-9/_-]{2,31})\b/i.exec(
+      /\b(?:invoice|credit\s*note|receipt|order|document)\s*(?:number|no\.?|#|ref(?:erence)?)[\s:#-]*([A-Z0-9][A-Z0-9/_-]{2,31})\b/i.exec(
         line,
       );
     const candidate = match?.[1]?.trim();
@@ -264,7 +345,7 @@ function extractReference(lines: readonly string[]): string | undefined {
 }
 
 const GENERIC_HEADER_LINE =
-  /^(tax\s+invoice|vat\s+invoice|invoice|receipt|bill|statement|page\s+\d+|bill\s+to|billed\s+to|sold\s+to|from|to|date|due\s+date|invoice\s+number|invoice\s+date|summary|description|qty|quantity|amount|total|subtotal|vat|payment|paid|copy)$/i;
+  /^(tax\s+invoice|vat\s+invoice|credit\s+note|credit\s+memo|invoice|receipt|bill|statement|page\s+\d+|bill\s+to|billed\s+to|sold\s+to|from|to|date|due\s+date|invoice\s+number|invoice\s+date|summary|description|qty|quantity|amount|total|subtotal|vat|payment|paid|copy)$/i;
 
 function extractSupplierFromText(lines: readonly string[]): string | undefined {
   for (const raw of lines.slice(0, 10)) {
@@ -275,7 +356,7 @@ function extractSupplierFromText(lines: readonly string[]): string | undefined {
     if (/^(vat|tax|company|reg|tel|phone|fax|iban|bic|swift|sort\s*code|account)/i.test(line)) {
       continue;
     }
-    if (/^[\d\s/.,£€$+-]+$/.test(line)) continue;
+    if (/^[\d\s/.,£€$¥+-]+$/.test(line)) continue;
     if (extractDatesFromLine(line).length > 0 && line.length < 25) continue;
     if (!/[a-zA-Z]{2,}/.test(line)) continue;
     return line;
@@ -288,6 +369,9 @@ const FILENAME_NOISE = new Set([
   "inv",
   "receipt",
   "rcpt",
+  "credit",
+  "note",
+  "refund",
   "bill",
   "statement",
   "tax",
@@ -302,6 +386,10 @@ const FILENAME_NOISE = new Set([
   "gbp",
   "eur",
   "usd",
+  "chf",
+  "cad",
+  "aud",
+  "jpy",
   "copy",
   "scan",
   "document",
@@ -331,8 +419,8 @@ function extractSupplierFromFileName(fileName: string): string | undefined {
 }
 
 /**
- * Deterministically parses supplier, date, total, VAT, and invoice reference from locally
- * extracted PDF text (or falls back to filename hints for images and scanned PDFs).
+ * Deterministically parses supplier, date, total, VAT, reference, and refund/credit-note kind
+ * from locally extracted PDF text (or falls back to filename hints for images and scanned PDFs).
  * Never uses external APIs or floating-point money math.
  */
 export function parseReceiptMetadata(
@@ -347,15 +435,17 @@ export function parseReceiptMetadata(
 
   const hasText = lines.length > 0;
   const date = extractDate(lines, fileName);
-  const { total, vat } = extractTotalAndVat(lines, fileName);
+  const { total, vat, negativeTotal } = extractTotalAndVat(lines, fileName);
   const reference = hasText ? extractReference(lines) : undefined;
   const supplier =
     (hasText ? extractSupplierFromText(lines) : undefined) ?? extractSupplierFromFileName(fileName);
+  const isRefund = negativeTotal || detectRefundDocument(lines, fileName);
 
   if (!supplier && !date && !total && !vat && !reference) return null;
 
   return {
     source: hasText ? "pdf-text" : "filename",
+    ...(isRefund ? { documentKind: "refund" } : {}),
     ...(supplier ? { supplier } : {}),
     ...(date ? { date } : {}),
     ...(total ? { total } : {}),

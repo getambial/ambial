@@ -23,6 +23,10 @@ import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
+import {
+  suggestExpenseHintsFromReceipts,
+  type TransactionReceiptSuggestion,
+} from "@/lib/receipt-matching";
 import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { MAX_TREATMENT_NOTE_LENGTH } from "@/lib/treatments";
@@ -83,6 +87,7 @@ export function ImportedTransactionDetail(
         row={props.row}
         categories={props.categories}
         receipts={props.receipts}
+        receiptSuggestions={props.receiptSuggestions}
         onClose={props.onClose}
         onCompleted={props.onCompleted}
       />
@@ -99,6 +104,7 @@ function ImportedOtherTransactionDetail({
   onClose,
   onCompleted,
   receipts = [],
+  receiptSuggestions,
 }: {
   companyId: string;
   companyName: string;
@@ -108,6 +114,7 @@ function ImportedOtherTransactionDetail({
   onClose: () => void;
   onCompleted?: () => void;
   receipts?: Receipt[];
+  receiptSuggestions?: TransactionReceiptSuggestion[];
 }) {
   const router = useRouter();
   const [changingCategory, setChangingCategory] = useState(false);
@@ -143,17 +150,21 @@ function ImportedOtherTransactionDetail({
   const canTaxPayment = Boolean(
     !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
   );
-  const [expenseDescription, setExpenseDescription] = useState("");
-  const [category, setCategory] = useState<string>(
-    row.expenseCategory ? "" : (suggestedCategory?.categoryId ?? ""),
-  );
-  const [vatRateId, setVatRateId] = useState<string>("");
-  const [confirmationCategory, setConfirmationCategory] = useState<ExpenseCategoryChoice | null>(
-    null,
-  );
   const vatRates = company.vatSettings?.registered
     ? getCountryVatRates(company.businessProfile?.countryCode)
     : [];
+  const linkedReceipts = receipts.filter((item) => item.transactionId === row.id);
+  const receiptHints = row.expenseCategory
+    ? {}
+    : suggestExpenseHintsFromReceipts(row, linkedReceipts, vatRates);
+  const [expenseDescription, setExpenseDescription] = useState(receiptHints.description ?? "");
+  const [category, setCategory] = useState<string>(
+    row.expenseCategory ? "" : (suggestedCategory?.categoryId ?? ""),
+  );
+  const [vatRateId, setVatRateId] = useState<string>(receiptHints.vatRateId ?? "");
+  const [confirmationCategory, setConfirmationCategory] = useState<ExpenseCategoryChoice | null>(
+    null,
+  );
   const selectedVatRate = vatRates.find((rate) => rate.id === vatRateId);
   const expense = row.expenseAmount ? deserializeMoney(row.expenseAmount) : null;
   const selectedCategory = categories.find((item) => item.id === category);
@@ -447,6 +458,7 @@ function ImportedOtherTransactionDetail({
             companyName={companyName}
             row={row}
             receipts={receipts}
+            suggestions={receiptSuggestions}
           />
           {row.exchange && (
             <section className="grid gap-2 border-t border-border pt-4">

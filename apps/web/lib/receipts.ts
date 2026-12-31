@@ -1,11 +1,21 @@
-import type { SerializedMoney } from "@ambial/core/money";
+import {
+  type Currency,
+  isCurrency,
+  parseMoney,
+  type SerializedMoney,
+  serializeMoney,
+} from "@ambial/core/money";
 
 export const RECEIPT_MAX_BYTES = 5 * 1024 * 1024;
 
-export type ReceiptExtractionSource = "pdf-text" | "filename";
+export type ReceiptExtractionSource = "pdf-text" | "filename" | "manual";
+
+export type ReceiptDocumentKind = "purchase" | "refund";
 
 export type ReceiptExtractedMetadata = {
   source: ReceiptExtractionSource;
+  extractorId?: string;
+  documentKind?: ReceiptDocumentKind;
   supplier?: string;
   date?: string;
   total?: SerializedMoney;
@@ -22,3 +32,104 @@ export type Receipt = {
   personalExpenseId?: string | null;
   extracted?: ReceiptExtractedMetadata | null;
 };
+
+export type ReceiptMatchDismissal = {
+  receiptId: string;
+  transactionId: string;
+  dismissedAt: string;
+};
+
+export type ReceiptMetadataUpdateInput = {
+  supplier?: string | null;
+  date?: string | null;
+  currency?: string | null;
+  totalAmount?: string | null;
+  vatAmount?: string | null;
+  reference?: string | null;
+  documentKind?: ReceiptDocumentKind | null;
+};
+
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * Validates and normalises user-edited receipt metadata using exact `bigint` minor units.
+ * Returns `null` when all fields are cleared, or throws an Error with a clear validation message.
+ */
+export function normalizeManualReceiptMetadata(
+  input: ReceiptMetadataUpdateInput,
+): ReceiptExtractedMetadata | null {
+  const supplier = typeof input.supplier === "string" ? input.supplier.trim() : "";
+  if (supplier.length > 120) {
+    throw new Error("Supplier name must be 120 characters or fewer.");
+  }
+
+  const date = typeof input.date === "string" ? input.date.trim() : "";
+  if (date && !isValidIsoCalendarDate(date)) {
+    throw new Error("Receipt date must be a valid YYYY-MM-DD calendar date.");
+  }
+
+  const reference = typeof input.reference === "string" ? input.reference.trim() : "";
+  if (reference.length > 64) {
+    throw new Error("Reference must be 64 characters or fewer.");
+  }
+
+  const rawTotal = typeof input.totalAmount === "string" ? input.totalAmount.trim() : "";
+  const rawVat = typeof input.vatAmount === "string" ? input.vatAmount.trim() : "";
+  const rawCurrency = typeof input.currency === "string" ? input.currency.trim().toUpperCase() : "";
+
+  let total: SerializedMoney | undefined;
+  let vat: SerializedMoney | undefined;
+
+  if (rawTotal || rawVat) {
+    if (!rawCurrency || !isCurrency(rawCurrency)) {
+      throw new Error("Choose a supported ISO currency for the receipt amount.");
+    }
+    const currency: Currency = rawCurrency;
+    if (rawTotal) {
+      const parsedTotal = parseMoney(rawTotal, currency);
+      if (parsedTotal.minorUnits <= 0n) {
+        throw new Error("Receipt total must be greater than zero.");
+      }
+      total = serializeMoney(parsedTotal);
+    }
+    if (rawVat) {
+      const parsedVat = parseMoney(rawVat, currency);
+      if (parsedVat.minorUnits < 0n) {
+        throw new Error("VAT amount cannot be negative.");
+      }
+      if (total && parsedVat.minorUnits >= BigInt(total.minorUnits)) {
+        throw new Error("VAT amount must be smaller than the receipt total.");
+      }
+      if (parsedVat.minorUnits > 0n) {
+        vat = serializeMoney(parsedVat);
+      }
+    }
+  }
+
+  const documentKind: ReceiptDocumentKind | undefined =
+    input.documentKind === "refund"
+      ? "refund"
+      : input.documentKind === "purchase" || !input.documentKind
+        ? undefined
+        : (() => {
+            throw new Error("Invalid receipt document kind.");
+          })();
+
+  if (!supplier && !date && !total && !vat && !reference && !documentKind) {
+    return null;
+  }
+
+  return {
+    source: "manual",
+    ...(documentKind ? { documentKind } : {}),
+    ...(supplier ? { supplier } : {}),
+    ...(date ? { date } : {}),
+    ...(total ? { total } : {}),
+    ...(vat ? { vat } : {}),
+    ...(reference ? { reference } : {}),
+  };
+}

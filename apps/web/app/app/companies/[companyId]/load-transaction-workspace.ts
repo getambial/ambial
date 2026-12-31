@@ -1,24 +1,63 @@
+import type { FxRateInput } from "@ambial/core/fx";
 import { notFound, redirect } from "next/navigation";
 import { CategoryStoreError, loadCategories } from "@/server/categories";
+import { getDatabase } from "@/server/database";
 import { listTransactions, StatementImportError } from "@/server/imports/statements";
 import { listPersonalExpenses, PersonalExpenseError } from "@/server/personal-expenses";
-import { listReceipts, ReceiptError } from "@/server/receipts";
+import { listReceiptMatchDismissals, listReceipts, ReceiptError } from "@/server/receipts";
+import { loadCachedFxObservations } from "@/server/reporting/fx";
 import { getUser } from "@/server/session";
+
+function shiftIsoDate(isoDate: string, days: number): string {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate;
+  return new Date(ms + days * 86_400_000).toISOString().slice(0, 10);
+}
 
 export async function loadTransactionWorkspace(companyId: string) {
   const user = await getUser();
   if (!user) redirect("/app/login");
   try {
-    const [transactions, catalog, receipts, personalExpenses] = await Promise.all([
+    const [transactions, catalog, receipts, personalExpenses, dismissals] = await Promise.all([
       listTransactions(user.id, companyId),
       loadCategories(user.id, companyId),
       listReceipts(user.id, companyId),
       listPersonalExpenses(user.id, companyId),
+      listReceiptMatchDismissals(user.id, companyId),
     ]);
     const categories = catalog.items
       .filter((category) => !category.archived)
       .map(({ id, name }) => ({ id, name }));
-    return { transactions, categories, receipts, personalExpenses };
+
+    // Only read cached FX rates when there are unmatched foreign-currency receipts.
+    let fxRates: FxRateInput[] = [];
+    const unmatchedCurrencies = new Set<string>();
+    for (const item of receipts) {
+      if (!item.transactionId && !item.personalExpenseId && item.extracted?.total) {
+        unmatchedCurrencies.add(item.extracted.total.currency);
+      }
+    }
+    const txCurrencies = new Set<string>(transactions.map((tx) => tx.amount.currency));
+    const hasCrossCurrencyCandidate = [...unmatchedCurrencies].some(
+      (currency) => txCurrencies.size > 0 && (txCurrencies.size > 1 || !txCurrencies.has(currency)),
+    );
+
+    const firstTx = transactions[0];
+    if (hasCrossCurrencyCandidate && firstTx) {
+      let minDate = firstTx.completedDate;
+      let maxDate = firstTx.completedDate;
+      for (const tx of transactions) {
+        if (tx.completedDate < minDate) minDate = tx.completedDate;
+        if (tx.completedDate > maxDate) maxDate = tx.completedDate;
+      }
+      fxRates = await loadCachedFxObservations(
+        getDatabase(),
+        shiftIsoDate(minDate, -10),
+        shiftIsoDate(maxDate, 7),
+      );
+    }
+
+    return { transactions, categories, receipts, personalExpenses, dismissals, fxRates };
   } catch (error) {
     if (
       (error instanceof CategoryStoreError ||

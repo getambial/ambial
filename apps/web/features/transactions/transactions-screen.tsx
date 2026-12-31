@@ -1,5 +1,6 @@
 "use client";
 
+import type { FxRateInput } from "@ambial/core/fx";
 import { deserializeMoney, moneyDecimal } from "@ambial/core/money";
 import { Plus, Upload } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -26,7 +27,8 @@ import {
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense } from "@/lib/personal-expenses";
-import type { Receipt } from "@/lib/receipts";
+import { planReceiptAutoMatches } from "@/lib/receipt-matching";
+import type { Receipt, ReceiptMatchDismissal } from "@/lib/receipts";
 import {
   encodeWalletKey,
   type ImportedStatementRow,
@@ -34,7 +36,7 @@ import {
 } from "@/lib/statement-import";
 import { ImportedTransactionDetail, statementTypeLabels } from "./imported-transaction-detail";
 import { PersonalExpensesTable } from "./personal-expenses-table";
-import { needsTransactionReview } from "./review-eligibility";
+import { canReviewExpense, needsTransactionReview } from "./review-eligibility";
 import { matchesTransactionPeriod, reportReturnHref, transactionPeriod } from "./transaction-scope";
 import { parseTransactionStatus, statusLabel, transactionStatus } from "./transaction-status";
 import { TransactionTable } from "./transaction-table";
@@ -45,12 +47,16 @@ export function TransactionsScreen({
   categories,
   receipts = [],
   personalExpenses = [],
+  dismissals = [],
+  fxRates = [],
 }: {
   companyId: string;
   transactions: ImportedStatementRow[];
   categories: ExpenseCategoryChoice[];
   receipts?: Receipt[];
   personalExpenses?: PersonalExpense[];
+  dismissals?: ReceiptMatchDismissal[];
+  fxRates?: FxRateInput[];
 }) {
   const params = useSearchParams();
   const period = transactionPeriod(params);
@@ -77,7 +83,25 @@ export function TransactionsScreen({
         : "all";
   const query = params.get("q") ?? "";
   const wallet = params.get("wallet") ?? "";
+  const receiptFilterParam = params.get("receipt");
+  const receiptFilter =
+    receiptFilterParam === "missing" || receiptFilterParam === "ready" ? receiptFilterParam : "";
   const base = `/app/companies/${companyId}`;
+  const linkedReceiptTxIds = useMemo(
+    () =>
+      new Set(
+        receipts.flatMap((receipt) => (receipt.transactionId ? [receipt.transactionId] : [])),
+      ),
+    [receipts],
+  );
+  const receiptMatchPlan = useMemo(
+    () => planReceiptAutoMatches(receipts, transactions, { dismissals, fxRates }),
+    [receipts, transactions, dismissals, fxRates],
+  );
+  const receiptReadyIds = useMemo(
+    () => new Set(receiptMatchPlan.byTransactionId.keys()),
+    [receiptMatchPlan],
+  );
   const wallets = [
     ...new Set(
       periodTransactions.map((row) =>
@@ -99,6 +123,11 @@ export function TransactionsScreen({
   const rows = viewRows.filter(
     (row) =>
       (!status || transactionStatus(row) === status) &&
+      (!receiptFilter ||
+        (receiptFilter === "missing" &&
+          !linkedReceiptTxIds.has(row.id) &&
+          (canReviewExpense(row) || Boolean(row.expenseCategory))) ||
+        (receiptFilter === "ready" && receiptReadyIds.has(row.id))) &&
       matchesWalletFilter(wallet, {
         provider: row.provider,
         account: row.account,
@@ -292,10 +321,30 @@ export function TransactionsScreen({
                     </option>
                   ))}
               </NativeSelect>
+              <NativeSelect
+                aria-label={t("transactions.receiptFilterLabel")}
+                value={receiptFilter}
+                className="w-auto max-w-full"
+                onChange={(event) =>
+                  update({ receipt: event.currentTarget.value, item: undefined })
+                }
+              >
+                <option value="">{t("transactions.allReceiptStatuses")}</option>
+                <option value="missing">{t("transactions.missingReceipt")}</option>
+                <option value="ready">{t("transactions.receiptReady")}</option>
+              </NativeSelect>
             </div>
             {rows.length ? (
               <TransactionTable
-                key={JSON.stringify([companyId, view, wallet, status, search, period])}
+                key={JSON.stringify([
+                  companyId,
+                  view,
+                  wallet,
+                  status,
+                  receiptFilter,
+                  search,
+                  period,
+                ])}
                 rows={rows}
                 review={view === "review"}
                 selected={selected}
@@ -304,11 +353,15 @@ export function TransactionsScreen({
                 detail={
                   selected && (
                     <ImportedTransactionDetail
-                      key={`${selected.id}:${selected.evidenceHash}`}
+                      key={`${selected.id}:${selected.evidenceHash}:${receipts
+                        .filter((r) => r.transactionId === selected.id)
+                        .map((r) => r.id)
+                        .join(",")}`}
                       companyId={companyId}
                       companyName={companyName}
                       categories={categories}
                       receipts={receipts}
+                      receiptSuggestions={receiptMatchPlan.byTransactionId.get(selected.id)}
                       row={selected}
                       suggestedCategory={selectedCategorySuggestion}
                       onClose={() => update({ item: undefined })}
@@ -318,6 +371,7 @@ export function TransactionsScreen({
                 }
                 categories={categories}
                 categoryHistory={categoryHistory}
+                receiptReadyIds={receiptReadyIds}
                 onDepositsRecorded={(count) => setNotice(t("bulkDeposits.recorded", { count }))}
                 onCategoriesChanged={(count) =>
                   setNotice(t("transactions.categoriesChanged", { count }))
@@ -340,7 +394,12 @@ export function TransactionsScreen({
                   </ButtonLink>
                 }
               />
-            ) : period !== null && view === "review" && !query && !wallet && !status ? (
+            ) : period !== null &&
+              view === "review" &&
+              !query &&
+              !wallet &&
+              !status &&
+              !receiptFilter ? (
               <EmptyState
                 className="rounded-lg border border-border"
                 title={t("transactions.noTransactionsToReview")}
@@ -362,6 +421,7 @@ export function TransactionsScreen({
                       q: undefined,
                       wallet: undefined,
                       status: undefined,
+                      receipt: undefined,
                       item: undefined,
                       ...(period === null
                         ? {

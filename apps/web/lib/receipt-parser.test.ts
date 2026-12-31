@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseReceiptMetadata } from "./receipt-parser";
+import { normalizeManualReceiptMetadata } from "./receipts";
 
 describe("parseReceiptMetadata", () => {
   it("extracts supplier, written date, exact GBP total, VAT, and reference from a UK invoice", () => {
@@ -96,5 +97,99 @@ describe("parseReceiptMetadata", () => {
   it("returns null when neither text nor filename carries usable metadata", () => {
     expect(parseReceiptMetadata("", "receipt.pdf")).toBeNull();
     expect(parseReceiptMetadata(null, "scan_001.jpg")).toBeNull();
+  });
+
+  it("parses European comma decimals, zero-decimal JPY, and 3-decimal KWD in exact minor units", () => {
+    const euInvoice = [
+      "Hetzner Online GmbH",
+      "Invoice Date: 2026-04-01",
+      "MwSt 19% 199,66 €",
+      "Gesamtbetrag 1.250,50 €",
+    ].join("\n");
+    expect(parseReceiptMetadata(euInvoice, "hetzner_de.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Hetzner Online GmbH",
+      date: "2026-04-01",
+      total: { currency: "EUR", minorUnits: "125050" },
+      vat: { currency: "EUR", minorUnits: "19966" },
+    });
+
+    const jpyInvoice = ["Tokyo Cloud KK", "Date: 2026-04-02", "Total JPY 15,000"].join("\n");
+    expect(parseReceiptMetadata(jpyInvoice, "tokyo.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Tokyo Cloud KK",
+      date: "2026-04-02",
+      total: { currency: "JPY", minorUnits: "15000" },
+    });
+
+    const kwdInvoice = ["Gulf Hosting WLL", "Date: 2026-04-03", "Total KWD 12.500"].join("\n");
+    expect(parseReceiptMetadata(kwdInvoice, "gulf.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Gulf Hosting WLL",
+      date: "2026-04-03",
+      total: { currency: "KWD", minorUnits: "12500" },
+    });
+  });
+
+  it("detects credit notes and negative totals as refund receipts with positive stored minor units", () => {
+    const creditNote = [
+      "CREDIT NOTE",
+      "Acme Hosting Ltd",
+      "Credit Note No: CN-2026-009",
+      "Date: 2026-04-18",
+      "Total refunded -£45.00",
+    ].join("\n");
+    expect(parseReceiptMetadata(creditNote, "credit_note.pdf")).toEqual({
+      source: "pdf-text",
+      documentKind: "refund",
+      supplier: "Acme Hosting Ltd",
+      date: "2026-04-18",
+      total: { currency: "GBP", minorUnits: "4500" },
+      reference: "CN-2026-009",
+    });
+  });
+
+  it("does not misparse English words matching ISO currency codes in lowercase", () => {
+    const text = [
+      "Stationery Store",
+      "Date: 2026-04-10",
+      "Pen 12.00",
+      "Try 5.00",
+      "Total £17.00",
+    ].join("\n");
+    const parsed = parseReceiptMetadata(text, "stationery.pdf");
+    expect(parsed?.total).toEqual({ currency: "GBP", minorUnits: "1700" });
+  });
+});
+
+describe("normalizeManualReceiptMetadata", () => {
+  it("normalises manual edits with exact minor units and rejects invalid VAT/dates/totals", () => {
+    expect(
+      normalizeManualReceiptMetadata({
+        supplier: "  Hetzner Online GmbH  ",
+        date: "2026-04-01",
+        currency: "eur",
+        totalAmount: "120.50",
+        vatAmount: "19.24",
+        reference: "  R-4410  ",
+        documentKind: "purchase",
+      }),
+    ).toEqual({
+      source: "manual",
+      supplier: "Hetzner Online GmbH",
+      date: "2026-04-01",
+      total: { currency: "EUR", minorUnits: "12050" },
+      vat: { currency: "EUR", minorUnits: "1924" },
+      reference: "R-4410",
+    });
+
+    expect(normalizeManualReceiptMetadata({})).toBeNull();
+    expect(() => normalizeManualReceiptMetadata({ date: "2026-02-30" })).toThrow(/calendar date/i);
+    expect(() => normalizeManualReceiptMetadata({ currency: "GBP", totalAmount: "0.00" })).toThrow(
+      /greater than zero/i,
+    );
+    expect(() =>
+      normalizeManualReceiptMetadata({ currency: "GBP", totalAmount: "10.00", vatAmount: "10.00" }),
+    ).toThrow(/smaller than the receipt total/i);
   });
 });

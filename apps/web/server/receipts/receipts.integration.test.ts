@@ -415,6 +415,7 @@ describe.skipIf(!databaseUrl)("Company receipts", () => {
 
     const expectedExtracted = {
       source: "pdf-text",
+      extractorId: "local",
       supplier: "Acme Cloud Ltd",
       date: "2026-04-12",
       total: { currency: "GBP", minorUnits: "12000" },
@@ -446,6 +447,7 @@ describe.skipIf(!databaseUrl)("Company receipts", () => {
     );
     expect(uploadedPng.extracted).toEqual({
       source: "filename",
+      extractorId: "local",
       supplier: "vercel hosting",
       date: "2026-05-01",
     });

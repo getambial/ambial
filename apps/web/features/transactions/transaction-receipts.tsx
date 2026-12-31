@@ -1,8 +1,6 @@
 "use client";
 
 import { deserializeMoney } from "@ambial/core/money";
-import { t } from "@/i18n";
-
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useRef, useState } from "react";
 import { MoneyAmount } from "@/components/money/money-amount";
@@ -14,42 +12,35 @@ import {
   NativeSelect,
   SearchField,
 } from "@/components/ui";
-import { uploadReceipt } from "@/features/documents/receipt-client";
+import { matchReasonLabel } from "@/features/documents/match-reason-label";
+import {
+  dismissReceiptMatch,
+  setReceiptLink,
+  uploadReceipt,
+} from "@/features/documents/receipt-client";
 import { ReceiptLinkDialog } from "@/features/documents/receipt-link-dialog";
-import type { Receipt } from "@/lib/receipts";
+import { t } from "@/i18n";
+import { formatDate } from "@/lib/format";
 import {
   hasClearTopMatch,
-  type ReceiptMatchReason,
   suggestReceiptsForTransaction,
+  type TransactionReceiptSuggestion,
 } from "@/lib/receipt-matching";
+import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
-import { formatDate } from "@/lib/format";
-
-function matchReasonLabel(reason: ReceiptMatchReason): string {
-  switch (reason) {
-    case "exact-amount":
-      return t("documents.matchReasonExactAmount");
-    case "same-date":
-      return t("documents.matchReasonSameDate");
-    case "nearby-date":
-      return t("documents.matchReasonNearbyDate");
-    case "reference-match":
-      return t("documents.matchReasonReference");
-    case "vendor-match":
-      return t("documents.matchReasonVendor");
-  }
-}
 
 export function TransactionReceipts({
   companyId,
   companyName,
   row,
   receipts,
+  suggestions: providedSuggestions,
 }: {
   companyId: string;
   companyName: string;
   row: ImportedStatementRow;
   receipts: Receipt[];
+  suggestions?: TransactionReceiptSuggestion[];
 }) {
   const router = useRouter();
   const id = useId();
@@ -60,13 +51,18 @@ export function TransactionReceipts({
     null,
   );
   const [busy, setBusy] = useState(false);
+  const [linkingId, setLinkingId] = useState<string | null>(null);
+  const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const current = receipts;
   const linked = current.filter((item) => item.transactionId === row.id);
   const suggestions = useMemo(
-    () => (linked.length === 0 ? suggestReceiptsForTransaction(row, current) : []),
-    [linked.length, row, current],
+    () =>
+      linked.length === 0
+        ? (providedSuggestions ?? suggestReceiptsForTransaction(row, current))
+        : [],
+    [linked.length, providedSuggestions, row, current],
   );
   const suggestionRank = useMemo(
     () => new Map(suggestions.map((suggestion, index) => [suggestion.receipt.id, index])),
@@ -96,6 +92,7 @@ export function TransactionReceipts({
       return 0;
     });
   const selected = available.find((item) => item.id === receiptId);
+  const actionBusy = busy || Boolean(linkingId || dismissingId);
 
   async function upload(file: File) {
     setBusy(true);
@@ -107,12 +104,49 @@ export function TransactionReceipts({
         setConfirmation({ receipt, unlink: false });
       else setError(t("transactions.receiptAlreadyLinked"));
       router.refresh();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : t("transactions.receiptUploadFailed"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("transactions.receiptUploadFailed"));
     } finally {
       setBusy(false);
     }
   }
+
+  async function quickLink(receipt: Receipt) {
+    if (actionBusy) return;
+    setLinkingId(receipt.id);
+    setError("");
+    setNotice("");
+    try {
+      await setReceiptLink(companyId, receipt.id, receipt.transactionId, row.id);
+      setNotice(t("transactions.receiptLinked"));
+      setChoosing(false);
+      setReceiptId("");
+      router.refresh();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : t("documents.theLinkCouldNotBeConfirmedRetryOr"),
+      );
+    } finally {
+      setLinkingId(null);
+    }
+  }
+
+  async function dismiss(receipt: Receipt) {
+    if (actionBusy) return;
+    setDismissingId(receipt.id);
+    setError("");
+    setNotice("");
+    try {
+      await dismissReceiptMatch(companyId, receipt.id, row.id);
+      setNotice(t("transactions.receiptDismissed"));
+      router.refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("documents.theRequestFailedTryAgain"));
+    } finally {
+      setDismissingId(null);
+    }
+  }
+
   return (
     <>
       <DetailSection title={t("transactions.receipts")}>
@@ -149,7 +183,7 @@ export function TransactionReceipts({
               {t("transactions.suggestedReceiptHelp")}
             </p>
             <ul className="m-0 grid list-none gap-2 p-0">
-              {suggestions.map((suggestion) => (
+              {suggestions.map((suggestion, index) => (
                 <li
                   key={suggestion.receipt.id}
                   className="grid gap-2.5 rounded-md border border-border bg-subtle/40 p-3"
@@ -176,21 +210,30 @@ export function TransactionReceipts({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="m-0 text-caption text-muted-foreground">
                       {suggestion.reasons.map(matchReasonLabel).join(" · ")}
                     </p>
-                    <Button
-                      size="xs"
-                      className="shrink-0"
-                      variant="secondary"
-                      onClick={() => {
-                        setError("");
-                        setConfirmation({ receipt: suggestion.receipt, unlink: false });
-                      }}
-                    >
-                      {t("documents.linkSuggestedTransaction")}
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        loading={dismissingId === suggestion.receipt.id}
+                        disabled={actionBusy}
+                        onClick={() => void dismiss(suggestion.receipt)}
+                      >
+                        {t("documents.dismissSuggestion")}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={index === 0 ? "primary" : "secondary"}
+                        loading={linkingId === suggestion.receipt.id}
+                        disabled={actionBusy}
+                        onClick={() => void quickLink(suggestion.receipt)}
+                      >
+                        {t("documents.linkSuggestedTransaction")}
+                      </Button>
+                    </div>
                   </div>
                 </li>
               ))}
@@ -207,7 +250,7 @@ export function TransactionReceipts({
           accept="application/pdf,image/jpeg,image/png"
           aria-label={t("transactions.uploadReceipt")}
           className="sr-only"
-          disabled={busy}
+          disabled={actionBusy}
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
@@ -218,14 +261,14 @@ export function TransactionReceipts({
           <Button
             size="sm"
             loading={busy && !confirmation}
-            disabled={busy}
+            disabled={actionBusy}
             onClick={() => input.current?.click()}
           >
             {t("transactions.uploadReceipt")}
           </Button>
           <Button
             size="sm"
-            disabled={busy}
+            disabled={actionBusy}
             onClick={() => {
               setChoosing(!choosing);
               setError("");
@@ -270,7 +313,7 @@ export function TransactionReceipts({
             )}
             <Button
               size="sm"
-              disabled={!selected}
+              disabled={!selected || actionBusy}
               onClick={() => {
                 if (selected) {
                   setError("");

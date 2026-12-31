@@ -1,13 +1,11 @@
 "use client";
 
-import { t } from "@/i18n";
-import { rich } from "@/i18n/rich";
-import { useId, useState } from "react";
-import { useRouter } from "next/navigation";
-import { formatMoney } from "@/components/money/format-money";
-import { PersonalReceiptDialog } from "@/features/personal-expenses/personal-receipt-dialog";
-import { deserializeMoney } from "@ambial/core/money";
+import { currencies, deserializeMoney, moneyDecimal } from "@ambial/core/money";
 import { ArrowRight } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useId, useState } from "react";
+import { rescanReceiptMetadata, updateReceiptMetadata } from "./receipt-client";
+import { formatMoney } from "@/components/money/format-money";
 import { MoneyAmount } from "@/components/money/money-amount";
 import {
   Badge,
@@ -15,32 +13,26 @@ import {
   ButtonLink,
   DetailPanel,
   DetailSection,
-  SummaryList,
+  Feedback,
   NativeSelect,
   SearchField,
+  SummaryList,
+  TextField,
 } from "@/components/ui";
-import { useCompany } from "@/features/shell/shell-context";
-import type { PersonalExpense } from "@/lib/personal-expenses";
-import type { Receipt } from "@/lib/receipts";
-import type { ReceiptMatchReason, ReceiptMatchSuggestion } from "@/lib/receipt-matching";
-import type { ImportedStatementRow } from "@/lib/statement-import";
+import { PersonalReceiptDialog } from "@/features/personal-expenses/personal-receipt-dialog";
+import { useCompany, useShell } from "@/features/shell/shell-context";
+import { t } from "@/i18n";
+import { rich } from "@/i18n/rich";
 import { formatDate } from "@/lib/format";
+import type { PersonalExpense } from "@/lib/personal-expenses";
+import type {
+  PersonalExpenseReceiptSuggestion,
+  ReceiptMatchSuggestion,
+} from "@/lib/receipt-matching";
+import type { Receipt, ReceiptDocumentKind } from "@/lib/receipts";
+import type { ImportedStatementRow } from "@/lib/statement-import";
+import { matchReasonLabel } from "./match-reason-label";
 import { ReceiptPreview } from "./receipt-preview";
-
-function matchReasonLabel(reason: ReceiptMatchReason): string {
-  switch (reason) {
-    case "exact-amount":
-      return t("documents.matchReasonExactAmount");
-    case "same-date":
-      return t("documents.matchReasonSameDate");
-    case "nearby-date":
-      return t("documents.matchReasonNearbyDate");
-    case "reference-match":
-      return t("documents.matchReasonReference");
-    case "vendor-match":
-      return t("documents.matchReasonVendor");
-  }
-}
 
 export function ReceiptDetail({
   receipt,
@@ -48,37 +40,67 @@ export function ReceiptDetail({
   personalExpense,
   personalExpenses = [],
   suggestions = [],
+  personalSuggestions = [],
   canRecordPersonalExpense = false,
   onPaidPersonally,
   hasTransactions,
   onClose,
   onLink,
-  onLinkSuggested,
+  onQuickLinkSuggested,
+  onDismissSuggested,
   onUnlink,
+  onMetadataChanged,
 }: {
   receipt: Receipt;
   transaction?: ImportedStatementRow;
   personalExpense?: PersonalExpense;
   personalExpenses?: PersonalExpense[];
   suggestions?: ReceiptMatchSuggestion[];
+  personalSuggestions?: PersonalExpenseReceiptSuggestion[];
   canRecordPersonalExpense?: boolean;
   onPaidPersonally?: () => void;
   hasTransactions: boolean;
   onClose: () => void;
   onLink: () => void;
-  onLinkSuggested?: (transaction: ImportedStatementRow) => void;
+  onQuickLinkSuggested?: (transaction: ImportedStatementRow) => Promise<void>;
+  onDismissSuggested?: (transactionId: string) => Promise<void>;
   onUnlink: () => void;
+  onMetadataChanged?: (notice: string) => void;
 }) {
   const { companyId, path } = useCompany();
+  const { company } = useShell();
   const router = useRouter();
   const id = useId();
   const [choosingExpense, setChoosingExpense] = useState(false);
   const [query, setQuery] = useState("");
   const [expenseId, setExpenseId] = useState("");
+  const [linkingTxId, setLinkingTxId] = useState<string | null>(null);
+  const [dismissingTxId, setDismissingTxId] = useState<string | null>(null);
+  const [suggestionError, setSuggestionError] = useState("");
+  const [editingMetadata, setEditingMetadata] = useState(false);
+  const [savingMetadata, setSavingMetadata] = useState(false);
+  const [rescanning, setRescanning] = useState(false);
+  const [metadataError, setMetadataError] = useState("");
+  const [documentKind, setDocumentKind] = useState<ReceiptDocumentKind>(
+    receipt.extracted?.documentKind ?? "purchase",
+  );
+  const [supplier, setSupplier] = useState(receipt.extracted?.supplier ?? "");
+  const [receiptDate, setReceiptDate] = useState(receipt.extracted?.date ?? "");
+  const [currency, setCurrency] = useState<string>(
+    receipt.extracted?.total?.currency ?? company.reportingCurrency ?? "GBP",
+  );
+  const [totalAmount, setTotalAmount] = useState(
+    receipt.extracted?.total ? moneyDecimal(deserializeMoney(receipt.extracted.total)) : "",
+  );
+  const [vatAmount, setVatAmount] = useState(
+    receipt.extracted?.vat ? moneyDecimal(deserializeMoney(receipt.extracted.vat)) : "",
+  );
+  const [reference, setReference] = useState(receipt.extracted?.reference ?? "");
   const [review, setReview] = useState<{
     expense: PersonalExpense;
     mode: "link" | "unlink";
   } | null>(null);
+
   const choices = personalExpenses.filter((expense) =>
     [
       expense.supplier,
@@ -96,6 +118,9 @@ export function ReceiptDetail({
   const extracted = receipt.extracted;
   const extractedItems = extracted
     ? [
+        ...(extracted.documentKind === "refund"
+          ? [{ label: t("documents.receiptType"), value: t("documents.receiptTypeRefund") }]
+          : []),
         ...(extracted.supplier
           ? [{ label: t("documents.supplier"), value: extracted.supplier }]
           : []),
@@ -125,6 +150,99 @@ export function ReceiptDetail({
     : [];
   const isLinked = Boolean(receipt.transactionId || receipt.personalExpenseId);
   const hasSuggestions = !isLinked && suggestions.length > 0;
+  const hasPersonalSuggestions = !isLinked && personalSuggestions.length > 0;
+  const actionBusy = Boolean(linkingTxId || dismissingTxId);
+
+  function openMetadataEditor() {
+    setDocumentKind(receipt.extracted?.documentKind ?? "purchase");
+    setSupplier(receipt.extracted?.supplier ?? "");
+    setReceiptDate(receipt.extracted?.date ?? "");
+    setCurrency(receipt.extracted?.total?.currency ?? company.reportingCurrency ?? "GBP");
+    setTotalAmount(
+      receipt.extracted?.total ? moneyDecimal(deserializeMoney(receipt.extracted.total)) : "",
+    );
+    setVatAmount(
+      receipt.extracted?.vat ? moneyDecimal(deserializeMoney(receipt.extracted.vat)) : "",
+    );
+    setReference(receipt.extracted?.reference ?? "");
+    setMetadataError("");
+    setEditingMetadata(true);
+  }
+
+  async function saveMetadata() {
+    if (savingMetadata) return;
+    setSavingMetadata(true);
+    setMetadataError("");
+    try {
+      await updateReceiptMetadata(companyId, receipt.id, {
+        documentKind,
+        supplier,
+        date: receiptDate,
+        currency,
+        totalAmount,
+        vatAmount,
+        reference,
+      });
+      setEditingMetadata(false);
+      onMetadataChanged?.(t("documents.detailsSaved"));
+      router.refresh();
+    } catch (cause) {
+      setMetadataError(
+        cause instanceof Error ? cause.message : t("documents.theRequestFailedTryAgain"),
+      );
+    } finally {
+      setSavingMetadata(false);
+    }
+  }
+
+  async function rescanMetadata() {
+    if (rescanning || savingMetadata) return;
+    setRescanning(true);
+    setMetadataError("");
+    try {
+      await rescanReceiptMetadata(companyId, receipt.id);
+      setEditingMetadata(false);
+      onMetadataChanged?.(t("documents.receiptRescanned"));
+      router.refresh();
+    } catch (cause) {
+      setMetadataError(
+        cause instanceof Error ? cause.message : t("documents.theRequestFailedTryAgain"),
+      );
+    } finally {
+      setRescanning(false);
+    }
+  }
+
+  async function handleQuickLink(suggestedTx: ImportedStatementRow) {
+    if (!onQuickLinkSuggested || actionBusy) return;
+    setLinkingTxId(suggestedTx.id);
+    setSuggestionError("");
+    try {
+      await onQuickLinkSuggested(suggestedTx);
+    } catch (cause) {
+      setSuggestionError(
+        cause instanceof Error ? cause.message : t("documents.theLinkCouldNotBeConfirmedRetryOr"),
+      );
+    } finally {
+      setLinkingTxId(null);
+    }
+  }
+
+  async function handleDismiss(suggestedTxId: string) {
+    if (!onDismissSuggested || actionBusy) return;
+    setDismissingTxId(suggestedTxId);
+    setSuggestionError("");
+    try {
+      await onDismissSuggested(suggestedTxId);
+    } catch (cause) {
+      setSuggestionError(
+        cause instanceof Error ? cause.message : t("documents.theRequestFailedTryAgain"),
+      );
+    } finally {
+      setDismissingTxId(null);
+    }
+  }
+
   return (
     <>
       <DetailPanel
@@ -132,10 +250,14 @@ export function ReceiptDetail({
         eyebrow={t("documents.receipt")}
         title={receipt.fileName}
         meta={
-          <Badge tone={isLinked ? "success" : hasSuggestions ? "accent" : "neutral"}>
+          <Badge
+            tone={
+              isLinked ? "success" : hasSuggestions || hasPersonalSuggestions ? "accent" : "neutral"
+            }
+          >
             {isLinked
               ? t("documents.linked")
-              : hasSuggestions
+              : hasSuggestions || hasPersonalSuggestions
                 ? t("documents.matchSuggested")
                 : t("documents.unmatched")}
           </Badge>
@@ -164,12 +286,14 @@ export function ReceiptDetail({
               <Button
                 variant={hasSuggestions ? "secondary" : "primary"}
                 onClick={onLink}
-                disabled={!hasTransactions}
+                disabled={!hasTransactions || actionBusy}
               >
                 {t("documents.findTransaction")}
               </Button>
               {canRecordPersonalExpense && onPaidPersonally && (
-                <Button onClick={onPaidPersonally}>{t("documents.iPaidPersonally")}</Button>
+                <Button disabled={actionBusy} onClick={onPaidPersonally}>
+                  {t("documents.iPaidPersonally")}
+                </Button>
               )}
             </div>
           )
@@ -181,6 +305,7 @@ export function ReceiptDetail({
               <p className="text-caption text-muted-foreground">
                 {t("documents.suggestedBankMatchHelp")}
               </p>
+              {suggestionError && <Feedback tone="danger" title={suggestionError} />}
               <ul className="m-0 grid list-none gap-2.5 p-0">
                 {suggestions.map((suggestion, index) => (
                   <li
@@ -201,20 +326,78 @@ export function ReceiptDetail({
                         <MoneyAmount value={deserializeMoney(suggestion.transaction.amount)} />
                       </div>
                     </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="m-0 text-caption text-muted-foreground">
+                        {suggestion.reasons.map(matchReasonLabel).join(" · ")}
+                      </p>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {onDismissSuggested && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            loading={dismissingTxId === suggestion.transaction.id}
+                            disabled={actionBusy}
+                            onClick={() => void handleDismiss(suggestion.transaction.id)}
+                          >
+                            {t("documents.dismissSuggestion")}
+                          </Button>
+                        )}
+                        {onQuickLinkSuggested && (
+                          <Button
+                            size="xs"
+                            variant={index === 0 ? "primary" : "secondary"}
+                            loading={linkingTxId === suggestion.transaction.id}
+                            disabled={actionBusy}
+                            onClick={() => void handleQuickLink(suggestion.transaction)}
+                          >
+                            {t("documents.linkSuggestedTransaction")}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </DetailSection>
+        )}
+        {hasPersonalSuggestions && (
+          <DetailSection title={t("documents.personalExpense")}>
+            <div className="grid gap-2.5">
+              <p className="text-caption text-muted-foreground">
+                {t("documents.suggestedPersonalMatchHelp")}
+              </p>
+              <ul className="m-0 grid list-none gap-2.5 p-0">
+                {personalSuggestions.map((suggestion) => (
+                  <li
+                    key={suggestion.expense.id}
+                    className="grid gap-2.5 rounded-md border border-border bg-subtle/40 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-body font-medium">
+                          {suggestion.expense.supplier}
+                        </div>
+                        <div className="text-caption text-muted-foreground">
+                          {formatDate(suggestion.expense.date)} · {suggestion.expense.paidByName}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-body font-medium tabular-nums">
+                        <MoneyAmount value={deserializeMoney(suggestion.expense.amount)} />
+                      </div>
+                    </div>
                     <div className="flex items-center justify-between gap-2">
                       <p className="m-0 text-caption text-muted-foreground">
                         {suggestion.reasons.map(matchReasonLabel).join(" · ")}
                       </p>
-                      {onLinkSuggested && (
-                        <Button
-                          size="xs"
-                          className="shrink-0"
-                          variant={index === 0 ? "primary" : "secondary"}
-                          onClick={() => onLinkSuggested(suggestion.transaction)}
-                        >
-                          {t("documents.linkSuggestedTransaction")}
-                        </Button>
-                      )}
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        disabled={actionBusy}
+                        onClick={() => setReview({ expense: suggestion.expense, mode: "link" })}
+                      >
+                        {t("documents.reviewPersonalReceiptLink")}
+                      </Button>
                     </div>
                   </li>
                 ))}
@@ -223,16 +406,147 @@ export function ReceiptDetail({
           </DetailSection>
         )}
         <ReceiptPreview companyId={companyId} receipt={receipt} />
-        {extracted && extractedItems.length > 0 && (
-          <DetailSection title={t("documents.extractedDetails")}>
-            <SummaryList items={extractedItems} />
+        <DetailSection
+          title={t("documents.extractedDetails")}
+          action={
+            !editingMetadata ? (
+              <div className="flex items-center gap-1">
+                {receipt.contentType === "application/pdf" && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    loading={rescanning}
+                    disabled={rescanning}
+                    onClick={() => void rescanMetadata()}
+                  >
+                    {t("documents.rescanFile")}
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={rescanning}
+                  onClick={openMetadataEditor}
+                >
+                  {t("documents.editDetails")}
+                </Button>
+              </div>
+            ) : undefined
+          }
+        >
+          {metadataError && <Feedback tone="danger" title={metadataError} />}
+          {editingMetadata ? (
+            <div className="grid gap-3">
+              <div className="grid gap-1.5">
+                <label htmlFor={`${id}-kind`} className="text-caption font-medium">
+                  {t("documents.receiptType")}
+                </label>
+                <NativeSelect
+                  id={`${id}-kind`}
+                  value={documentKind}
+                  onChange={(event) =>
+                    setDocumentKind(event.currentTarget.value as ReceiptDocumentKind)
+                  }
+                >
+                  <option value="purchase">{t("documents.receiptTypePurchase")}</option>
+                  <option value="refund">{t("documents.receiptTypeRefund")}</option>
+                </NativeSelect>
+              </div>
+              <TextField
+                id={`${id}-supplier`}
+                label={t("documents.supplier")}
+                placeholder={t("documents.supplierPlaceholder")}
+                maxLength={120}
+                value={supplier}
+                onChange={(event) => setSupplier(event.currentTarget.value)}
+              />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <TextField
+                  id={`${id}-date`}
+                  type="date"
+                  label={t("documents.date")}
+                  value={receiptDate}
+                  onChange={(event) => setReceiptDate(event.currentTarget.value)}
+                />
+                <div className="grid gap-1.5">
+                  <label htmlFor={`${id}-currency`} className="text-caption font-medium">
+                    {t("documents.currency")}
+                  </label>
+                  <NativeSelect
+                    id={`${id}-currency`}
+                    value={currency}
+                    onChange={(event) => setCurrency(event.currentTarget.value)}
+                  >
+                    {currencies.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <TextField
+                  id={`${id}-total`}
+                  label={t("documents.extractedTotal")}
+                  placeholder={t("documents.totalAmountPlaceholder")}
+                  value={totalAmount}
+                  onChange={(event) => setTotalAmount(event.currentTarget.value)}
+                />
+                <TextField
+                  id={`${id}-vat`}
+                  label={t("documents.extractedVat")}
+                  placeholder={t("documents.vatAmountPlaceholder")}
+                  value={vatAmount}
+                  onChange={(event) => setVatAmount(event.currentTarget.value)}
+                />
+              </div>
+              <TextField
+                id={`${id}-ref`}
+                label={t("documents.extractedReference")}
+                placeholder={t("documents.referencePlaceholder")}
+                maxLength={64}
+                value={reference}
+                onChange={(event) => setReference(event.currentTarget.value)}
+              />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  size="sm"
+                  disabled={savingMetadata}
+                  onClick={() => {
+                    setEditingMetadata(false);
+                    setMetadataError("");
+                  }}
+                >
+                  {t("documents.cancel")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={savingMetadata}
+                  onClick={() => void saveMetadata()}
+                >
+                  {t("documents.saveDetails")}
+                </Button>
+              </div>
+            </div>
+          ) : extracted && extractedItems.length > 0 ? (
+            <>
+              <SummaryList items={extractedItems} />
+              <p className="text-caption text-muted-foreground">
+                {extracted.source === "manual"
+                  ? t("documents.extractedManually")
+                  : extracted.source === "pdf-text"
+                    ? t("documents.extractedFromPdf")
+                    : t("documents.extractedFromFilename")}
+              </p>
+            </>
+          ) : (
             <p className="text-caption text-muted-foreground">
-              {extracted.source === "pdf-text"
-                ? t("documents.extractedFromPdf")
-                : t("documents.extractedFromFilename")}
+              {t("documents.noExtractedDetails")}
             </p>
-          </DetailSection>
-        )}
+          )}
+        </DetailSection>
         {!hasSuggestions && (
           <DetailSection
             title={t(personalExpense ? "documents.personalExpense" : "documents.bankTransaction")}
