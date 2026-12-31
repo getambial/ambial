@@ -145,7 +145,14 @@ export async function readCompanyWithCapabilitiesInTx(
     role,
   };
   const history = await readCompanyHistoricalSignals(client, companyId);
-  const capabilities = getCompanyCapabilities({ company, role, history, registry });
+  // Preserve raw persisted `(country_code, business_type)` when resolving capabilities so
+  // unresolved foreign profiles are not mistaken for genuinely unconfirmed legacy companies.
+  const capabilities = getCompanyCapabilities({
+    company: { businessProfile: candidateProfile, vatSettings },
+    role,
+    history,
+    registry,
+  });
   return { company, capabilities };
 }
 

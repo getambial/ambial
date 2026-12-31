@@ -7,7 +7,11 @@ import type { Currency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import { isBusinessProfile } from "../../lib/business-profile";
-import { type CompanyRole, getCompanyCapabilities } from "../../lib/company-capabilities";
+import {
+  type CompanyRole,
+  getCompanyCapabilities,
+  hasCompanyPermission,
+} from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import {
@@ -100,6 +104,9 @@ export function bankTreatmentStore(
       input: RecordBankTreatmentInput,
     ): Promise<BankTreatment> {
       return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankTreatmentError("validation", t("server.insufficientPermission"));
+        }
         if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim()) {
           throw new BankTreatmentError("validation", t("server.treatmentApprovalRequired"));
         }
@@ -273,7 +280,10 @@ export function bankTreatmentStore(
       companyId: string,
       input: ReverseBankTreatmentInput,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankTreatmentError("validation", t("server.insufficientPermission"));
+        }
         const reason = validateReason(input?.reason);
         if (
           typeof input?.transactionId !== "string" ||
@@ -338,7 +348,10 @@ export function bankTreatmentStore(
       companyId: string,
       input: ReverseBankExpenseInput,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new BankTreatmentError("validation", t("server.insufficientPermission"));
+        }
         const reason = validateReason(input?.reason);
         if (
           typeof input?.transactionId !== "string" ||
@@ -372,7 +385,7 @@ export function bankTreatmentStore(
           minor_units: string;
           expense_date: string;
           approved_by: string;
-          approved_at: Date;
+          approved_at: string;
           vat_rate_id: string | null;
           net_minor_units: string | null;
           vat_minor_units: string | null;
@@ -384,7 +397,7 @@ export function bankTreatmentStore(
           vat_recoverable: boolean | null;
         }>(
           `SELECT e.category, c.name AS category_name, e.expense_description, e.evidence_hash,
-                  e.currency, e.minor_units, e.expense_date::text, e.approved_by, e.approved_at,
+                  e.currency, e.minor_units, e.expense_date::text, e.approved_by, e.approved_at::text AS approved_at,
                   e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units,
                   e.vat_rate_code, e.vat_rate_name, e.vat_rate_percentage, e.vat_treatment, e.vat_recoverable
            FROM current_statement_expense e
@@ -407,7 +420,7 @@ export function bankTreatmentStore(
              originally_approved_by, originally_approved_at, reason, reversed_by,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
              vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
           [
             randomUUID(),
             companyId,

@@ -7,7 +7,11 @@ import { companyTransaction } from "../company-transaction";
 import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
-import { getCompanyCapabilities, resolvePackEntity } from "../../lib/company-capabilities";
+import {
+  getCompanyCapabilities,
+  hasCompanyPermission,
+  resolvePackEntity,
+} from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import { isAppCurrency } from "../../lib/currencies";
 import { isValidFinancialYearEnd } from "../../lib/financial-year";
@@ -91,7 +95,10 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
       companyId: string,
       input: CompanySettingsInput,
     ): Promise<CompanySettingsInput> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw new CategoryStoreError("validation", t("server.insufficientPermission"));
+        }
         const saved: CompanySettingsInput = {};
         // Always lock the parent `company` row first so concurrent settings mutations
         // (categories-only vs combined profile/VAT/categories saves) acquire locks in one order.
@@ -168,47 +175,80 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
               previousProfile !== null &&
               previousProfile.countryCode !== input.businessProfile.countryCode;
             const losesVatSupport = nextPack?.taxSystem !== "vat";
-            if (countryChanged || losesVatSupport) {
-              if (previousRow?.vat_registered) {
+            const initialConfirmation = previousProfile === null;
+            if (countryChanged || losesVatSupport || initialConfirmation) {
+              if ((countryChanged || losesVatSupport) && previousRow?.vat_registered) {
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
-              const vatRecords = await client.query<{ has_records: boolean }>(
-                `SELECT (
-                  EXISTS (SELECT 1 FROM statement_expense WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
-                  OR EXISTS (SELECT 1 FROM statement_expense_reversal WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
-                  OR EXISTS (SELECT 1 FROM personal_expense WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
-                  OR EXISTS (
-                    SELECT 1 FROM invoice i
-                    WHERE i.company_id = $1
-                      AND i.number IS NOT NULL
-                      AND (
-                        i.tax_minor_units <> 0
-                        OR EXISTS (
-                          SELECT 1
-                          FROM jsonb_array_elements(COALESCE(i.terms->'sections', '[]'::jsonb)) AS s,
-                               jsonb_array_elements(COALESCE(s->'lines', '[]'::jsonb)) AS l
-                          WHERE l ? 'tax'
-                        )
-                      )
-                  )
-                  OR EXISTS (
-                    SELECT 1 FROM invoice_credit_note cn
-                    WHERE cn.company_id = $1
-                      AND (
-                        cn.tax_minor_units <> 0
-                        OR EXISTS (
-                          SELECT 1
-                          FROM jsonb_array_elements(COALESCE(cn.terms->'sections', '[]'::jsonb)) AS s,
-                               jsonb_array_elements(COALESCE(s->'lines', '[]'::jsonb)) AS l
-                          WHERE l ? 'tax'
-                        )
-                      )
-                  )
-                ) AS has_records`,
+              const bookedVatRes = await client.query<{
+                has_records: boolean;
+                rate_ids: string[] | null;
+              }>(
+                `WITH vat_rows AS (
+                  SELECT vat_rate_id AS rate_id
+                  FROM statement_expense
+                  WHERE company_id = $1 AND vat_rate_id IS NOT NULL
+                  UNION ALL
+                  SELECT vat_rate_id
+                  FROM statement_expense_reversal
+                  WHERE company_id = $1 AND vat_rate_id IS NOT NULL
+                  UNION ALL
+                  SELECT vat_rate_id
+                  FROM personal_expense
+                  WHERE company_id = $1 AND vat_rate_id IS NOT NULL
+                  UNION ALL
+                  SELECT tl.l->'tax'->>'rateId'
+                  FROM invoice i
+                  LEFT JOIN LATERAL (
+                    SELECT l
+                    FROM jsonb_array_elements(COALESCE(i.terms->'sections', '[]'::jsonb)) AS s,
+                         jsonb_array_elements(COALESCE(s->'lines', '[]'::jsonb)) AS l
+                    WHERE l ? 'tax'
+                  ) tl ON true
+                  WHERE i.company_id = $1
+                    AND i.number IS NOT NULL
+                    AND (i.tax_minor_units <> 0 OR tl.l IS NOT NULL)
+                  UNION ALL
+                  SELECT tl.l->'tax'->>'rateId'
+                  FROM invoice_credit_note cn
+                  LEFT JOIN LATERAL (
+                    SELECT l
+                    FROM jsonb_array_elements(COALESCE(cn.terms->'sections', '[]'::jsonb)) AS s,
+                         jsonb_array_elements(COALESCE(s->'lines', '[]'::jsonb)) AS l
+                    WHERE l ? 'tax'
+                  ) tl ON true
+                  WHERE cn.company_id = $1
+                    AND (cn.tax_minor_units <> 0 OR tl.l IS NOT NULL)
+                )
+                SELECT
+                  EXISTS (SELECT 1 FROM vat_rows) AS has_records,
+                  ARRAY(SELECT DISTINCT rate_id FROM vat_rows WHERE rate_id IS NOT NULL) AS rate_ids`,
                 [companyId],
               );
-              if (vatRecords.rows[0]?.has_records) {
-                throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
+              const bookedVat = bookedVatRes.rows[0];
+              if (bookedVat?.has_records) {
+                if (countryChanged || losesVatSupport) {
+                  throw new CategoryStoreError(
+                    "conflict",
+                    t("server.businessProfileSwitchConflict"),
+                  );
+                }
+                // Initial confirmation with existing booked VAT history must target either the
+                // legacy UK VAT filing jurisdiction or a pack whose schedule defines every booked rate.
+                const rateIds = bookedVat.rate_ids ?? [];
+                const nextModules = nextPack
+                  ? registry.getModules(nextPack.countryCode, nextEntity?.id)
+                  : [];
+                const matchesDestinationPack =
+                  nextModules.includes("gb:vat-return") ||
+                  (rateIds.length > 0 &&
+                    rateIds.every((id) => Boolean(nextPack?.taxSchedule.get(id))));
+                if (!matchesDestinationPack) {
+                  throw new CategoryStoreError(
+                    "conflict",
+                    t("server.businessProfileSwitchConflict"),
+                  );
+                }
               }
             }
           }
@@ -380,6 +420,7 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
             companyId,
             reconciledProfile,
             registry,
+            { bumpRevision: saved.categories === undefined },
           );
           if (reconciled) {
             saved.categories = reconciled;

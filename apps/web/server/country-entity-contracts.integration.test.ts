@@ -264,6 +264,12 @@ describe.skipIf(!databaseUrl)(
         status: "hidden",
         reason: "not-supported-by-entity",
       });
+      // Loading the NL company through a GB-only registry (unresolved foreign pack) also keeps vat.report hidden!
+      const gbOnlyCaps = await companyCapabilitiesStore(database).loadCapabilities(owner, nlBv.id);
+      expect(gbOnlyCaps?.vat.report).toEqual({
+        status: "hidden",
+        reason: "not-supported-by-entity",
+      });
       await expect(
         vatReturns.loadUkVatReturn(owner, nlBv.id, { from: "2026-04-01", to: "2026-06-30" }),
       ).rejects.toMatchObject({ code: "not-found" });
@@ -404,6 +410,98 @@ describe.skipIf(!databaseUrl)(
           businessProfile: { countryCode: "GB", businessType: "uk-sole-trader" },
         }),
       ).rejects.toMatchObject({ code: "conflict" });
+
+      //    (b2) Unconfirmed company with legacy UK VAT invoice CANNOT confirm foreign NL pack (would strand UK VAT return),
+      //         but CAN confirm GB / uk-ltd while retaining historical UK VAT return access!
+      const legacyVatCo = await companies.createCompany(owner, "Legacy Unconfirmed VAT Co", {
+        countryCode: "GB",
+        businessType: "uk-ltd",
+      });
+      await settings.saveCompanySettings(owner, legacyVatCo.id, {
+        vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+      });
+      const legacyDraft = await invoices.createDraft(owner, legacyVatCo.id, {
+        customer: ukBuyer.name,
+        buyer: ukBuyer,
+        seller: ukSeller,
+        description: "Legacy zero-rated UK supply",
+        amount: "100.00",
+        currency: "GBP",
+        issueDate: "2026-04-10",
+        dueDate: "2026-04-20",
+        sections: [
+          {
+            id: "s1",
+            title: "Books",
+            lines: [
+              {
+                id: "l1",
+                description: "Books",
+                quantity: "1",
+                unit: "unit",
+                rate: "100.00",
+                tax: {
+                  rateId: ukVatRates.zero.id,
+                  code: ukVatRates.zero.code,
+                  name: ukVatRates.zero.name,
+                  percentage: ukVatRates.zero.percentage,
+                  treatment: ukVatRates.zero.treatment,
+                },
+              },
+            ],
+          },
+        ],
+      });
+      await invoices.issue(
+        owner,
+        legacyVatCo.id,
+        legacyDraft.id,
+        legacyDraft.version,
+        legacyDraft.invoice,
+      );
+      await database.query(
+        "UPDATE company SET country_code = NULL, business_type = NULL, vat_registered = false, vat_effective_from = NULL WHERE id = $1",
+        [legacyVatCo.id],
+      );
+      await expect(
+        settings.saveCompanySettings(owner, legacyVatCo.id, { businessProfile: nlBvProfile }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      // Historical UK VAT return remains accessible and confirming GB / uk-ltd succeeds
+      const legacyRet = await vatReturns.loadUkVatReturn(owner, legacyVatCo.id, {
+        from: "2026-04-01",
+        to: "2026-06-30",
+      });
+      expect(legacyRet.boxes.box6TotalValueSalesExVat).toBe("100");
+      await settings.saveCompanySettings(owner, legacyVatCo.id, {
+        businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
+      });
+      expect((await capabilities.loadCapabilities(owner, legacyVatCo.id))?.vat.report).toEqual({
+        status: "historical",
+        reason: "not-enabled",
+      });
+
+      //    (b3) Combined { businessProfile, categories } save increments category revision only ONCE
+      const combinedCo = await companies.createCompany(owner, "Combined Save Co");
+      const combinedInit = await settings.loadCategories(owner, combinedCo.id);
+      const combinedSaved = await settings.saveCompanySettings(owner, combinedCo.id, {
+        businessProfile: { countryCode: "GB", businessType: "uk-sole-trader" },
+        categories: {
+          revision: combinedInit.revision,
+          items: [
+            ...combinedInit.items,
+            {
+              id: randomUUID(),
+              name: "Custom Combined",
+              description: "Added during confirmation",
+              group: "other",
+              archived: false,
+            },
+          ],
+        },
+      });
+      expect(combinedSaved.categories?.revision).toBe(combinedInit.revision + 1);
+      expect(combinedSaved.categories?.items.some((c) => c.id === "payroll")).toBe(false);
+      expect(combinedSaved.categories?.items.some((c) => c.name === "Custom Combined")).toBe(true);
 
       //    (c) Deregistered country switches are blocked by EVERY VAT history source (reversal, personal, zero-rated invoice, credit note)
       const makeDeregisteredGb = async (name: string) => {
@@ -780,6 +878,26 @@ describe.skipIf(!databaseUrl)(
         categoryName: cat2.name,
         vatRateId: ukVatRates.exempt.id,
       });
+      // Identical retry of the reapproval after category-change reactivation MUST succeed idempotently!
+      const retriedReactChg = await expenses.recordExpense(owner, company.id, {
+        transactionId: txReactChg.id,
+        evidenceHash: txReactChg.evidenceHash,
+        category: cat2.id,
+        categoryName: cat2.name,
+        vatRateId: ukVatRates.exempt.id,
+      });
+      expect(retriedReactChg.category).toBe(cat2.id);
+      expect(retriedReactChg.vatRateId).toBe(ukVatRates.exempt.id);
+      // Conflicting category retry must still reject with conflict
+      await expect(
+        expenses.recordExpense(owner, company.id, {
+          transactionId: txReactChg.id,
+          evidenceHash: txReactChg.evidenceHash,
+          category: cat.id,
+          categoryName: cat.name,
+          vatRateId: ukVatRates.exempt.id,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
       const reactivatedExempt = await database.query(
         `SELECT vat_rate_id, vat_rate_code, vat_treatment, vat_recoverable
          FROM current_statement_expense WHERE company_id = $1 AND transaction_id = $2`,
@@ -1029,6 +1147,7 @@ describe.skipIf(!databaseUrl)(
         database.query(
           `UPDATE statement_expense
            SET active = true,
+               approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
                vat_rate_id = 'uk-exempt', net_minor_units = '10000', vat_minor_units = '2000',
                reverse_charge_vat_minor_units = '0', vat_rate_code = 'EXEMPT',
                vat_rate_name = 'Exempt', vat_rate_percentage = '0',
@@ -1040,7 +1159,7 @@ describe.skipIf(!databaseUrl)(
         constraint: "statement_expense_vat_treatment_amounts_check",
       });
 
-      // Immutability triggers block in-place mutation of VAT snapshot columns on active statement_expense & personal_expense
+      // Immutability triggers block in-place mutation AND unreversed deactivate->reactivate bypasses
       await expect(
         database.query(
           "UPDATE statement_expense SET vat_rate_name = 'Tampered' WHERE company_id = $1 AND transaction_id = $2",
@@ -1048,12 +1167,129 @@ describe.skipIf(!databaseUrl)(
         ),
       ).rejects.toThrow(/immutable/i);
 
+      // Direct deactivation without recording a statement_expense_reversal cannot unlock VAT snapshot mutation!
+      await database.query(
+        "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
+        [company.id, txHistoric.id],
+      );
+      await expect(
+        database.query(
+          `UPDATE statement_expense
+           SET active = true,
+               approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
+               vat_recoverable = false
+           WHERE company_id = $1 AND transaction_id = $2`,
+          [company.id, txHistoric.id],
+        ),
+      ).rejects.toThrow(/immutable reversal/i);
+      // Nor can an older reversal authorise a second unreversed reactivation after a genuine reapproval
+      await expenses.recordExpense(owner, company.id, {
+        transactionId: txStd.id,
+        evidenceHash: txStd.evidenceHash,
+        category: cat.id,
+        categoryName: cat.name,
+        vatRateId: ukVatRates.standard20.id,
+      });
+      await database.query(
+        "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
+        [company.id, txStd.id],
+      );
+      await expect(
+        database.query(
+          `UPDATE statement_expense
+           SET active = true,
+               approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
+               vat_recoverable = false
+           WHERE company_id = $1 AND transaction_id = $2`,
+          [company.id, txStd.id],
+        ),
+      ).rejects.toThrow(/immutable reversal/i);
+
       await expect(
         database.query("UPDATE personal_expense SET vat_recoverable = false WHERE id = $1", [
           personalExp.id,
         ]),
       ).rejects.toThrow(/immutable/i);
     });
+
+    it("enforces role permissions across settings, treatments, and director loans for non-owner roles", async () => {
+      const roleSchema = `role_perm_${randomUUID().replaceAll("-", "")}`;
+      const roleDb = new Pool({
+        connectionString: databaseUrl,
+        options: `-c search_path=${roleSchema}`,
+      });
+      try {
+        await admin.query(`CREATE SCHEMA ${roleSchema}`);
+        await migrate(roleDb);
+        // Temporarily widen the pre-PR4 owner-only check in this isolated test schema to verify viewer enforcement.
+        await roleDb.query(
+          "ALTER TABLE company_member DROP CONSTRAINT IF EXISTS company_member_role_check",
+        );
+        const roleOwner = randomUUID();
+        const roleViewer = randomUUID();
+        await roleDb.query(
+          'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($4, $5, $6, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+          [
+            roleOwner,
+            "Role Owner",
+            "role-owner@example.test",
+            roleViewer,
+            "Role Viewer",
+            "role-viewer@example.test",
+          ],
+        );
+        const roleCompanies = companyStore(roleDb);
+        const roleSettings = categoryStore(roleDb);
+        const roleStatements = statementStore(roleDb);
+        const roleTreatments = bankTreatmentStore(roleDb);
+        const roleLoans = directorLoanStore(roleDb);
+
+        const co = await roleCompanies.createCompany(roleOwner, "Role Guard Ltd", {
+          countryCode: "GB",
+          businessType: "uk-ltd",
+        });
+        await roleDb.query(
+          "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'viewer')",
+          [co.id, roleViewer],
+        );
+        const roleCsv = [
+          HEADER,
+          "2026-04-12,role-out,TRANSFER,COMPLETED,Tax Office,,Main GBP,GBP,-100.00,-100.00,GBP,-100.00,0.00,GBP,400.00,",
+          "2026-04-10,role-in,TOPUP,COMPLETED,Director Advance,,Main GBP,GBP,500.00,500.00,GBP,500.00,0.00,GBP,500.00,",
+        ].join("\n");
+        const p = await roleStatements.preview(roleOwner, co.id, roleCsv);
+        await roleStatements.confirm(roleOwner, co.id, roleCsv, p.fileHash);
+        const txs = await roleStatements.listTransactions(roleOwner, co.id);
+        const txIn = txs.find((t) => t.transactionId === "role-in");
+        const txOut = txs.find((t) => t.transactionId === "role-out");
+        if (!txIn || !txOut) throw new Error("Expected role test transactions");
+
+        await expect(
+          roleSettings.saveCompanySettings(roleViewer, co.id, {
+            vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+          }),
+        ).rejects.toMatchObject({ code: "validation" });
+
+        await expect(
+          roleTreatments.recordTreatment(roleViewer, co.id, {
+            approvalId: randomUUID(),
+            transactionId: txOut.id,
+            evidenceHash: txOut.evidenceHash,
+            kind: "tax-payment",
+          }),
+        ).rejects.toMatchObject({ code: "validation" });
+
+        await expect(
+          roleLoans.recordDirectorLoan(roleViewer, co.id, {
+            transactionId: txIn.id,
+            evidenceHash: txIn.evidenceHash,
+          }),
+        ).rejects.toMatchObject({ code: "validation" });
+      } finally {
+        await roleDb.end();
+        await admin.query(`DROP SCHEMA IF EXISTS ${roleSchema} CASCADE`);
+      }
+    }, 20_000);
 
     it("migrates legacy GB entities & multi-decimal rows on 0039 upgrade and aborts on unknown historical vat_rate_id", async () => {
       const runPre0039 = async (schemaName: string) => {
@@ -1207,6 +1443,6 @@ describe.skipIf(!databaseUrl)(
         await dirtyDb.end();
         await admin.query(`DROP SCHEMA IF EXISTS ${dirtySchema} CASCADE`);
       }
-    });
+    }, 20_000);
   },
 );

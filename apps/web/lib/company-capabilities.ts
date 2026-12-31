@@ -231,19 +231,20 @@ export function getCompanyCapabilities({
   const entity = resolved?.entity ?? null;
   const modules = pack ? registry.getModules(pack.countryCode, entity?.id) : [];
 
+  const hasProfile = Boolean(company.businessProfile);
   const canWriteBooks = hasCompanyPermission(normalizedRole, "bookkeeping.write");
   const canManageSettings = hasCompanyPermission(normalizedRole, "settings.manage");
   const canManageLock = hasCompanyPermission(normalizedRole, "periodLock.manage");
 
-  const directorLoanSupport: CompanySupport = !entity
+  const directorLoanSupport: CompanySupport = !hasProfile
     ? "unconfirmed"
-    : entity.capabilities.directorLoan
+    : entity?.capabilities.directorLoan
       ? "supported"
       : "unsupported";
 
-  const dividendSupport: CompanySupport = !entity
+  const dividendSupport: CompanySupport = !hasProfile
     ? "unconfirmed"
-    : entity.capabilities.dividends
+    : entity?.capabilities.dividends
       ? "supported"
       : "unsupported";
 
@@ -268,7 +269,7 @@ export function getCompanyCapabilities({
       : "disabled-setting";
 
   const hasVatReturnModule = modules.some((id) => VAT_RETURN_MODULES.has(id));
-  const vatReportSupport: CompanySupport = !pack
+  const vatReportSupport: CompanySupport = !hasProfile
     ? "unconfirmed"
     : !hasVatReturnModule
       ? "unsupported"
@@ -297,8 +298,8 @@ export function getCompanyCapabilities({
       supported: vatSupported,
       record: resolveAction(vatRecordSupport, canWriteBooks),
       // Historical VAT return access only applies when the company's pack provides a VAT
-      // return module (or the company is legacy/unconfirmed), never for foreign VAT packs.
-      report: resolveFeature(vatReportSupport, history.vat && (hasVatReturnModule || !pack)),
+      // return module or the company is genuinely unconfirmed (never for unresolved foreign packs).
+      report: resolveFeature(vatReportSupport, history.vat && (hasVatReturnModule || !hasProfile)),
     }),
     settings: Object.freeze({
       edit: resolveAction("supported", canManageSettings),

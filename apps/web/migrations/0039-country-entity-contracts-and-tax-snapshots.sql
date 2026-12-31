@@ -304,13 +304,13 @@ ALTER TABLE statement_expense_reversal
     )
   );
 
--- Protect persisted tax snapshot columns against silent in-place mutation.
--- Reapproving a previously reversed bank expense (OLD.active = false -> NEW.active = true)
--- is the only permitted transition that may replace statement_expense tax snapshot fields.
+-- Protect persisted tax snapshot columns and approval identity against silent in-place mutation.
+-- Replacing an expense row on reactivation (OLD.active = false -> NEW.active = true) requires
+-- both a strictly newer approved_at timestamp and an immutable reversal matching the previous approval.
 CREATE OR REPLACE FUNCTION prevent_booked_expense_vat_snapshot_mutation()
 RETURNS trigger AS $$
-BEGIN
-  IF NOT (NOT OLD.active AND NEW.active) AND (
+DECLARE
+  vat_changed boolean := (
     NEW.vat_rate_id IS DISTINCT FROM OLD.vat_rate_id
     OR NEW.net_minor_units IS DISTINCT FROM OLD.net_minor_units
     OR NEW.vat_minor_units IS DISTINCT FROM OLD.vat_minor_units
@@ -320,8 +320,31 @@ BEGIN
     OR NEW.vat_rate_percentage IS DISTINCT FROM OLD.vat_rate_percentage
     OR NEW.vat_treatment IS DISTINCT FROM OLD.vat_treatment
     OR NEW.vat_recoverable IS DISTINCT FROM OLD.vat_recoverable
-  ) THEN
-    RAISE EXCEPTION 'VAT snapshot columns on statement_expense are immutable; reverse and reapprove instead';
+  );
+BEGIN
+  IF NOT (NOT OLD.active AND NEW.active) THEN
+    IF NEW.approved_at IS DISTINCT FROM OLD.approved_at
+      OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
+    THEN
+      RAISE EXCEPTION 'Approval metadata on statement_expense is immutable; reverse and reapprove instead';
+    END IF;
+    IF vat_changed THEN
+      RAISE EXCEPTION 'VAT snapshot columns on statement_expense are immutable; reverse and reapprove instead';
+    END IF;
+  ELSE
+    IF NEW.approved_at <= OLD.approved_at THEN
+      RAISE EXCEPTION 'Reactivating statement_expense requires a newer approved_at timestamp';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1
+      FROM statement_expense_reversal r
+      WHERE r.company_id = OLD.company_id
+        AND r.transaction_id = OLD.transaction_id
+        AND r.originally_approved_by = OLD.approved_by
+        AND r.originally_approved_at = OLD.approved_at
+    ) THEN
+      RAISE EXCEPTION 'Reactivating statement_expense requires an immutable reversal for the previous approval';
+    END IF;
   END IF;
   RETURN NEW;
 END;

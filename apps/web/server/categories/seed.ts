@@ -272,6 +272,7 @@ export async function reconcileSystemCategoriesForProfile(
   companyId: string,
   nextProfile: BusinessProfile,
   registry: CountryPackRegistry = countryPackRegistry,
+  options: { bumpRevision?: boolean } = {},
 ): Promise<CategoryList | null> {
   await client.query(
     "INSERT INTO company_category_settings(company_id) VALUES ($1) ON CONFLICT DO NOTHING",
@@ -383,12 +384,15 @@ export async function reconcileSystemCategoriesForProfile(
 
   if (!changed) return null;
 
-  const updated = await client.query<{ revision: number }>(
-    "UPDATE company_category_settings SET revision = revision + 1 WHERE company_id = $1 RETURNING revision",
-    [companyId],
-  );
-  const revision = updated.rows[0]?.revision;
-  if (revision === undefined) throw new Error("Category reconciliation failed.");
+  if (options.bumpRevision !== false) {
+    const updated = await client.query<{ revision: number }>(
+      "UPDATE company_category_settings SET revision = revision + 1 WHERE company_id = $1 RETURNING revision",
+      [companyId],
+    );
+    if (updated.rows[0]?.revision === undefined) {
+      throw new Error("Category reconciliation failed.");
+    }
+  }
 
   const listResult = await client.query<CategoryList>(
     `SELECT s.revision,

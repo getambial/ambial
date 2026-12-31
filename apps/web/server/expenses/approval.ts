@@ -167,16 +167,18 @@ export async function insertExpense(
     if (latest) {
       await client.query(
         `UPDATE statement_expense
-         SET active = true, evidence_hash = $3, approved_by = $4, approved_at = CURRENT_TIMESTAMP,
-             expense_description = $5, vat_rate_id = $6, net_minor_units = $7, vat_minor_units = $8,
-             reverse_charge_vat_minor_units = $9, bank_rule_id = $10, bank_rule_name = $11,
-             auto_approved = $12, vat_rate_code = $13, vat_rate_name = $14,
-             vat_rate_percentage = $15, vat_treatment = $16, vat_recoverable = $17
+         SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
+             approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
+             expense_description = $6, vat_rate_id = $7, net_minor_units = $8, vat_minor_units = $9,
+             reverse_charge_vat_minor_units = $10, bank_rule_id = $11, bank_rule_name = $12,
+             auto_approved = $13, vat_rate_code = $14, vat_rate_name = $15,
+             vat_rate_percentage = $16, vat_treatment = $17, vat_recoverable = $18
          WHERE company_id = $1 AND transaction_id = $2`,
         [
           companyId,
           input.transactionId,
           input.evidenceHash,
+          input.category,
           userId,
           expenseDescription,
           vat?.vatRateId ?? null,
@@ -232,7 +234,8 @@ export async function insertExpense(
       await client.query(
         `UPDATE statement_expense
          SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
-             approved_at = CURRENT_TIMESTAMP, expense_description = $6,
+             approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
+             expense_description = $6,
              vat_rate_id = $7, net_minor_units = $8, vat_minor_units = $9,
              reverse_charge_vat_minor_units = $10, bank_rule_id = $11, bank_rule_name = $12,
              auto_approved = $13, vat_rate_code = $14, vat_rate_name = $15,
