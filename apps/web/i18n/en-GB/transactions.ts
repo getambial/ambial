@@ -448,12 +448,18 @@ export default {
     "{count, plural, one {# expense recorded from bank rules.} other {# expenses recorded from bank rules.}}",
   bankRuleSuggestedHint: "Suggested by rule “{name}”.",
   bankRuleVatSkippedNote: "Rule VAT skipped (before VAT registration date).",
+  bankRuleVatSkippedNotRegistered: "Rule VAT skipped (company is not registered for VAT).",
+  bankRuleVatClearedNote:
+    "This rule’s previous VAT rate no longer applies to your current VAT settings and will be cleared when you save.",
+  bankRuleArchivedCategoryNote:
+    "This rule’s previous category (“{name}”) is archived. Choose an active category to save.",
   bankRuleReceiptVatNote: "VAT from linked receipt.",
   bankRuleApprovedAttribution: "Rule",
   bankRuleAutoApprovedValue: "Auto-approved by “{name}”",
   bankRuleAppliedValue: "Applied from “{name}”",
   bankRuleSaveFromExpenseToggle: "Also save as a bank rule for future “{match}” payments",
   bankRuleSaveFromExpenseMatchLabel: "Match text for future payments",
+  bankRuleSaveAfterExpenseFailed: "Expense approved, but the bank rule could not be saved: {error}",
   bankRuleCreateFromApproved: "Create rule from this expense",
   bankRuleEditAction: "Edit rule",
   bankRuleRowBadge: "Rule: {category}",

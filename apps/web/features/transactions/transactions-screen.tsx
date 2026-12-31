@@ -83,7 +83,9 @@ export function TransactionsScreen({
   >(null);
   const [batchReviewOpen, setBatchReviewOpen] = useState(false);
   const id = useId();
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ tone: "success" | "warning"; message: string } | null>(
+    null,
+  );
   const view =
     (eligible || personalExpenses.length > 0) &&
     (params.get("personalExpense") || params.get("view") === "personal")
@@ -116,11 +118,11 @@ export function TransactionsScreen({
   );
   const ruleMatchPlan = useMemo(
     () =>
-      planBankRuleMatches(transactions, bankRules, categories, {
+      planBankRuleMatches(periodTransactions, bankRules, categories, {
         lockDate: company.lockDate,
         vatSettings: company.vatSettings,
       }),
-    [transactions, bankRules, categories, company.lockDate, company.vatSettings],
+    [periodTransactions, bankRules, categories, company.lockDate, company.vatSettings],
   );
   const wallets = [
     ...new Set(
@@ -199,7 +201,7 @@ export function TransactionsScreen({
   function update(changes: Record<string, string | undefined>) {
     window.history.replaceState(null, "", href(changes));
   }
-  function advanceAfterCompletion() {
+  function advanceAfterCompletion(options?: { preserveNotice?: boolean }) {
     if (view !== "review" || !selected) {
       update({ item: undefined });
       return;
@@ -210,7 +212,9 @@ export function TransactionsScreen({
       update({ item: nextRow.id });
     } else {
       update({ item: undefined });
-      setNotice(t("transactions.allReviewed"));
+      if (!options?.preserveNotice) {
+        setNotice({ tone: "success", message: t("transactions.allReviewed") });
+      }
     }
   }
 
@@ -294,7 +298,7 @@ export function TransactionsScreen({
         aria-labelledby={`transactions-tab-${view}`}
         className="pt-4"
       >
-        {notice && <Feedback tone="success" title={notice} className="mb-4" />}
+        {notice && <Feedback tone={notice.tone} title={notice.message} className="mb-4" />}
         {view === "personal" ? (
           <PersonalExpensesTable
             companyId={companyId}
@@ -311,10 +315,7 @@ export function TransactionsScreen({
             unreviewedCountByRuleId={ruleMatchPlan.unreviewedCountByRuleId}
             onCreateRule={() => setRuleDialog({ mode: "create" })}
             onEditRule={(rule) => setRuleDialog({ mode: "edit", rule })}
-            onChanged={(message) => {
-              setNotice(message);
-              router.refresh();
-            }}
+            onChanged={(message) => setNotice({ tone: "success", message })}
           />
         ) : (
           <>
@@ -451,11 +452,21 @@ export function TransactionsScreen({
                 categoryHistory={categoryHistory}
                 receiptReadyIds={receiptReadyIds}
                 ruleMatchesByTxId={ruleMatchPlan.byTransactionId}
-                onDepositsRecorded={(count) => setNotice(t("bulkDeposits.recorded", { count }))}
-                onCategoriesChanged={(count) =>
-                  setNotice(t("transactions.categoriesChanged", { count }))
+                onDepositsRecorded={(count) =>
+                  setNotice({ tone: "success", message: t("bulkDeposits.recorded", { count }) })
                 }
-                onRecorded={(count) => setNotice(t("transactions.expensesRecorded", { count }))}
+                onCategoriesChanged={(count) =>
+                  setNotice({
+                    tone: "success",
+                    message: t("transactions.categoriesChanged", { count }),
+                  })
+                }
+                onRecorded={(count) =>
+                  setNotice({
+                    tone: "success",
+                    message: t("transactions.expensesRecorded", { count }),
+                  })
+                }
               />
             ) : transactions.length === 0 ? (
               <EmptyState
@@ -544,11 +555,13 @@ export function TransactionsScreen({
           onClose={() => setRuleDialog(null)}
           onSaved={(_saved, mode) => {
             setRuleDialog(null);
-            setNotice(
-              mode === "update"
-                ? t("transactions.bankRuleUpdated")
-                : t("transactions.bankRuleCreated"),
-            );
+            setNotice({
+              tone: "success",
+              message:
+                mode === "update"
+                  ? t("transactions.bankRuleUpdated")
+                  : t("transactions.bankRuleCreated"),
+            });
             router.refresh();
           }}
         />
@@ -561,7 +574,10 @@ export function TransactionsScreen({
           onClose={() => setBatchReviewOpen(false)}
           onApplied={(count) => {
             setBatchReviewOpen(false);
-            setNotice(t("transactions.bankRuleBatchRecorded", { count }));
+            setNotice({
+              tone: "success",
+              message: t("transactions.bankRuleBatchRecorded", { count }),
+            });
             router.refresh();
           }}
         />

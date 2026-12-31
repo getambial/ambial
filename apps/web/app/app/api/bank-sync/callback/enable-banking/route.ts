@@ -81,9 +81,15 @@ export async function GET(request: Request) {
   try {
     const result = await completeBankOAuthCallback(user.id, "enable-banking", { code, state });
     const base = `/app/companies/${result.companyId}`;
+    revalidatePath(base);
     revalidatePath(`${base}/bank-accounts`);
     revalidatePath(`${base}/transactions`);
     revalidatePath(`${base}/reports`);
+    revalidatePath(`${base}/reports/profit-and-loss`);
+    revalidatePath(`${base}/reports/balance-sheet`);
+    revalidatePath(`${base}/reports/vat-return`);
+    revalidatePath(`${base}/reports/director-loans`);
+    revalidatePath(`${base}/reports/bank-statements`);
 
     const params = new URLSearchParams({
       oauth_status: result.sync.status,

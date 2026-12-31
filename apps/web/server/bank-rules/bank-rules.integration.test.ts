@@ -520,4 +520,279 @@ describe.skipIf(!databaseUrl)("Bank rules persistence, batch apply, and auto-app
     expect(ebAws.autoApproved).toBe(true);
     expect(ebBooks.expenseCategory).toBeNull();
   });
+
+  it("enforces cross-company isolation, period locks, archived categories, exchange exclusion, long descriptions, and strict batch validation", async () => {
+    // Add a custom category belonging ONLY to otherCompanyId to verify strict tenant isolation.
+    const otherOnlyCatId = `other-only-${randomUUID().slice(0, 8)}`;
+    await database.query(
+      `INSERT INTO company_expense_category (company_id, id, name, group_key, position, archived)
+       VALUES ($1, $2, 'Other Tenant Custom', 'operating', 99, false)`,
+      [otherCompanyId, otherOnlyCatId],
+    );
+    const otherRule = await rules.createBankRule(owner, otherCompanyId, {
+      name: "Other rule",
+      matchValue: "other",
+      categoryId: otherOnlyCatId,
+    });
+
+    // Cross-company categoryId must be rejected on createBankRule.
+    await expect(
+      rules.createBankRule(owner, companyId, {
+        name: "Cross-tenant cat",
+        matchValue: "evil",
+        categoryId: otherOnlyCatId,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Descriptions >200 chars up to 1000 chars succeed; >1000 chars throws BankRuleError("validation").
+    const longDesc = "Detailed recurring infrastructure hosting subscription ".repeat(7).trim();
+    expect(longDesc.length).toBeGreaterThan(200);
+    const longRule = await rules.createBankRule(owner, companyId, {
+      name: "Long desc rule",
+      matchValue: "digitalocean",
+      categoryId: subsCatId,
+      expenseDescription: longDesc,
+    });
+    expect(longRule.expenseDescription).toBe(longDesc);
+
+    // Revolut EXCHANGE legs matching a rule keyword must NEVER auto-approve.
+    const rExchangeAuto = await rules.createBankRule(owner, companyId, {
+      name: "Revolut exchange keyword",
+      matchValue: "exchanged to",
+      categoryId: officeCatId,
+      autoApprove: true,
+    });
+
+    const csv = revolutCsv([
+      {
+        date: "2026-05-02",
+        id: "edge-exch-1",
+        type: "EXCHANGE",
+        description: "Exchanged to EUR",
+        amount: "-50.00",
+        balance: "700.00",
+      },
+      {
+        date: "2026-05-01",
+        id: "edge-open-1",
+        type: "CARD_PAYMENT",
+        description: "DIGITALOCEAN CLOUD",
+        amount: "-35.00",
+        balance: "750.00",
+      },
+      {
+        date: "2026-02-15",
+        id: "edge-locked-1",
+        type: "CARD_PAYMENT",
+        description: "DIGITALOCEAN CLOUD",
+        amount: "-35.00",
+        balance: "785.00",
+      },
+    ]);
+    const preview = await statements.preview(owner, companyId, csv);
+    const importRes = await statements.confirm(owner, companyId, csv, preview.fileHash);
+    expect(importRes.autoApprovedCount).toBeUndefined();
+
+    const txs = await statements.listTransactions(owner, companyId);
+    const txExch = requireItem(
+      txs.find((t) => t.transactionId === "edge-exch-1"),
+      "edge-exch-1",
+    );
+    const txOpen = requireItem(
+      txs.find((t) => t.transactionId === "edge-open-1"),
+      "edge-open-1",
+    );
+    const txLocked = requireItem(
+      txs.find((t) => t.transactionId === "edge-locked-1"),
+      "edge-locked-1",
+    );
+    const txPreVat = requireItem(
+      txs.find((t) => t.transactionId === "auto-tx-1"),
+      "auto-tx-1",
+    );
+    expect(txExch.expenseCategory).toBeNull();
+
+    // Whitespace-padded duplicate transactionId rejected with validation.
+    await expect(
+      rules.applyBankRuleBatch(owner, companyId, {
+        approvalId: randomUUID(),
+        items: [
+          {
+            transactionId: txOpen.id,
+            evidenceHash: txOpen.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+          },
+          {
+            transactionId: ` ${txOpen.id} `,
+            evidenceHash: txOpen.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // >1000-char expenseDescription is wrapped as BankRuleError("validation").
+    await expect(
+      rules.applyBankRuleBatch(owner, companyId, {
+        approvalId: randomUUID(),
+        items: [
+          {
+            transactionId: txOpen.id,
+            evidenceHash: txOpen.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+            expenseDescription: "x".repeat(1001),
+          },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BankRuleError);
+
+    // Cross-company ruleId rejected in applyBankRuleBatch.
+    await expect(
+      rules.applyBankRuleBatch(owner, companyId, {
+        approvalId: randomUUID(),
+        items: [
+          {
+            transactionId: txOpen.id,
+            evidenceHash: txOpen.evidenceHash,
+            ruleId: otherRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // First item having stale categoryName when second item shares categoryId with current name must be rejected.
+    await expect(
+      rules.applyBankRuleBatch(owner, companyId, {
+        approvalId: randomUUID(),
+        items: [
+          {
+            transactionId: txLocked.id,
+            evidenceHash: txLocked.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: "Stale Name",
+          },
+          {
+            transactionId: txOpen.id,
+            evidenceHash: txOpen.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Pre-VAT-registration transaction with vatRateId rejected in batch apply.
+    await expect(
+      rules.applyBankRuleBatch(owner, companyId, {
+        approvalId: randomUUID(),
+        items: [
+          {
+            transactionId: txPreVat.id,
+            evidenceHash: txPreVat.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+            vatRateId: "uk-std-20",
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Lock books through 2026-03-31: batch containing a locked date rolls back atomically.
+    await database.query("UPDATE company SET books_locked_through = '2026-03-31' WHERE id = $1", [
+      companyId,
+    ]);
+    await expect(
+      rules.applyBankRuleBatch(owner, companyId, {
+        approvalId: randomUUID(),
+        items: [
+          {
+            transactionId: txOpen.id,
+            evidenceHash: txOpen.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+            expenseDescription: longDesc,
+          },
+          {
+            transactionId: txLocked.id,
+            evidenceHash: txLocked.evidenceHash,
+            ruleId: longRule.id,
+            category: subsCatId,
+            categoryName: subsCatName,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Verify txOpen stayed unapproved after locked-batch rollback, then approve txOpen alone with longDesc.
+    const afterLockRollback = await statements.listTransactions(owner, companyId);
+    expect(afterLockRollback.find((t) => t.id === txOpen.id)?.expenseCategory).toBeNull();
+    const okLong = await rules.applyBankRuleBatch(owner, companyId, {
+      approvalId: randomUUID(),
+      items: [
+        {
+          transactionId: txOpen.id,
+          evidenceHash: txOpen.evidenceHash,
+          ruleId: longRule.id,
+          category: subsCatId,
+          categoryName: subsCatName,
+          expenseDescription: longDesc,
+        },
+      ],
+    });
+    expect(okLong.recordedCount).toBe(1);
+
+    // Archiving a category prevents auto-approval on that rule.
+    const rArchivedAuto = await rules.createBankRule(owner, companyId, {
+      name: "Archived travel auto",
+      matchValue: "uber trip",
+      categoryId: travelCatId,
+      autoApprove: true,
+    });
+    await database.query(
+      "UPDATE company_expense_category SET archived = true WHERE company_id = $1 AND id = $2",
+      [companyId, travelCatId],
+    );
+    const archivedCsv = revolutCsv([
+      {
+        date: "2026-05-05",
+        id: "edge-uber-1",
+        type: "CARD_PAYMENT",
+        description: "UBER TRIP LONDON",
+        amount: "-14.00",
+        balance: "686.00",
+      },
+    ]);
+    const archPreview = await statements.preview(owner, companyId, archivedCsv);
+    const archImport = await statements.confirm(
+      owner,
+      companyId,
+      archivedCsv,
+      archPreview.fileHash,
+    );
+    expect(archImport.autoApprovedCount).toBeUndefined();
+
+    // Clean up temporary flags/rules.
+    await database.query("UPDATE company SET books_locked_through = NULL WHERE id = $1", [
+      companyId,
+    ]);
+    await database.query(
+      "UPDATE company_expense_category SET archived = false WHERE company_id = $1 AND id = $2",
+      [companyId, travelCatId],
+    );
+    await rules.deleteBankRule(owner, companyId, rArchivedAuto.id);
+    await rules.deleteBankRule(owner, companyId, rExchangeAuto.id);
+    await rules.deleteBankRule(owner, companyId, longRule.id);
+  });
 });

@@ -17,7 +17,12 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
-import { type BankRule, type BankRuleMatch, suggestRuleMatchValue } from "@/lib/bank-rules";
+import {
+  type BankRule,
+  type BankRuleMatch,
+  isVatApplicableForDate,
+  suggestRuleMatchValue,
+} from "@/lib/bank-rules";
 import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
@@ -120,9 +125,9 @@ function ImportedOtherTransactionDetail({
   matchedRule?: BankRuleMatch | null;
   onEditRule?: (rule: BankRule) => void;
   onCreateRuleFromExpense?: (seed: BankRuleDialogSeed) => void;
-  onNotice?: (message: string) => void;
+  onNotice?: (notice: { tone: "success" | "warning"; message: string }) => void;
   onClose: () => void;
-  onCompleted?: () => void;
+  onCompleted?: (options?: { preserveNotice?: boolean }) => void;
   receipts?: Receipt[];
   receiptSuggestions?: TransactionReceiptSuggestion[];
 }) {
@@ -163,10 +168,13 @@ function ImportedOtherTransactionDetail({
   const vatRates = company.vatSettings?.registered
     ? getCountryVatRates(company.businessProfile?.countryCode)
     : [];
+  const applicableReceiptVatRates = isVatApplicableForDate(company.vatSettings, row.completedDate)
+    ? vatRates
+    : [];
   const linkedReceipts = receipts.filter((item) => item.transactionId === row.id);
   const receiptHints = row.expenseCategory
     ? {}
-    : suggestExpenseHintsFromReceipts(row, linkedReceipts, vatRates);
+    : suggestExpenseHintsFromReceipts(row, linkedReceipts, applicableReceiptVatRates);
   const [expenseDescription, setExpenseDescription] = useState(
     row.expenseCategory
       ? ""
@@ -433,7 +441,11 @@ function ImportedOtherTransactionDetail({
                         {t("transactions.bankRuleSuggestedHint", { name: matchedRule.rule.name })}
                       </span>
                       {matchedRule.vatSkippedForDate ? (
-                        <span>{t("transactions.bankRuleVatSkippedNote")}</span>
+                        <span>
+                          {company.vatSettings?.registered
+                            ? t("transactions.bankRuleVatSkippedNote")
+                            : t("transactions.bankRuleVatSkippedNotRegistered")}
+                        </span>
                       ) : null}
                     </div>
                     {onEditRule ? (
@@ -657,10 +669,19 @@ function ImportedOtherTransactionDetail({
           onClose={() => setConfirmationCategory(null)}
           onApproved={(outcome) => {
             setConfirmationCategory(null);
-            if (outcome?.ruleSaved) onNotice?.(t("transactions.bankRuleCreated"));
-            else if (outcome?.ruleError) onNotice?.(outcome.ruleError);
+            const hasRuleNotice = Boolean(outcome?.ruleSaved || outcome?.ruleError);
+            if (outcome?.ruleSaved) {
+              onNotice?.({ tone: "success", message: t("transactions.bankRuleCreated") });
+            } else if (outcome?.ruleError) {
+              onNotice?.({
+                tone: "warning",
+                message: t("transactions.bankRuleSaveAfterExpenseFailed", {
+                  error: outcome.ruleError,
+                }),
+              });
+            }
             router.refresh();
-            if (onCompleted) onCompleted();
+            if (onCompleted) onCompleted({ preserveNotice: hasRuleNotice });
             else onClose();
           }}
         />

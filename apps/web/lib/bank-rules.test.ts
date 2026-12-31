@@ -7,6 +7,7 @@ import {
   parseRuleAmountBound,
   planBankRuleMatches,
   previewBankRuleDraft,
+  sortBankRules,
   suggestRuleMatchValue,
 } from "./bank-rules";
 import type { ImportedStatementRow } from "./statement-import";
@@ -339,5 +340,49 @@ describe("matchBankRuleForTransaction, planBankRuleMatches & previewBankRuleDraf
 
   it("suggests clean merchant match values from raw bank descriptions", () => {
     expect(suggestRuleMatchValue("Card payment to VERCEL INC 2026-04-15 *8492")).toBe("vercel inc");
+  });
+
+  it("breaks priority ties deterministically by createdAt ASC then id ASC, supports zero bounds, and handles unregistered VAT and untyped inputs", () => {
+    const sorted = sortBankRules([
+      makeRule({ id: "r-b", position: 1, createdAt: "2026-01-01T00:00:00.000Z" }),
+      makeRule({ id: "r-a", position: 1, createdAt: "2026-01-01T00:00:00.000Z" }),
+      makeRule({ id: "r-early", position: 1, createdAt: "2025-12-31T23:59:59.000Z" }),
+      makeRule({ id: "r-top", position: 0, createdAt: "2026-06-01T00:00:00.000Z" }),
+    ]);
+    expect(sorted.map((r) => r.id)).toEqual(["r-top", "r-early", "r-a", "r-b"]);
+
+    expect(parseRuleAmountBound("0", "GBP")).toBe("0");
+    expect(parseRuleAmountBound("0.00", "GBP")).toBe("0");
+    expect(parseRuleAmountBound("0", "JPY")).toBe("0");
+    expect(
+      doesBankRuleMatchTransaction(
+        makeRule({ currencyFilter: "GBP", minAmountMinor: "0", maxAmountMinor: "0" }),
+        makeTx({ amount: { currency: "GBP", minorUnits: "0" } }),
+      ),
+    ).toBe(true);
+
+    // Unregistered VAT skips rule VAT and sets vatSkippedForDate.
+    const ruleWithVat = makeRule({ vatRateId: "uk-std-20" });
+    const unregisteredMatch = matchBankRuleForTransaction(makeTx(), [ruleWithVat], {
+      vatSettings: { registered: false, effectiveFrom: null },
+    });
+    expect(unregisteredMatch?.effectiveVatRateId).toBeNull();
+    expect(unregisteredMatch?.vatSkippedForDate).toBe(true);
+
+    // Rejects whitespace-only and untyped caller inputs cleanly.
+    expect(
+      normalizeBankRuleInput({
+        name: "   ",
+        matchValue: "   ",
+        categoryId: "cat-subs",
+      }).ok,
+    ).toBe(false);
+    expect(
+      normalizeBankRuleInput({
+        name: 123 as unknown as string,
+        matchValue: "vercel",
+        categoryId: "cat-subs",
+      }).ok,
+    ).toBe(false);
   });
 });

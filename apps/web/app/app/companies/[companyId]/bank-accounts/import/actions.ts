@@ -40,11 +40,17 @@ async function run<T>(
 }
 
 function revalidateImported(companyId: string) {
-  revalidatePath(`/app/companies/${companyId}/transactions`);
-  revalidatePath(`/app/companies/${companyId}/documents`);
-  revalidatePath(`/app/companies/${companyId}/bank-accounts`);
-  revalidatePath(`/app/companies/${companyId}`);
-  revalidatePath(`/app/companies/${companyId}/reports`);
+  const base = `/app/companies/${companyId}`;
+  revalidatePath(`${base}/transactions`);
+  revalidatePath(`${base}/documents`);
+  revalidatePath(`${base}/bank-accounts`);
+  revalidatePath(base);
+  revalidatePath(`${base}/reports`);
+  revalidatePath(`${base}/reports/profit-and-loss`);
+  revalidatePath(`${base}/reports/balance-sheet`);
+  revalidatePath(`${base}/reports/vat-return`);
+  revalidatePath(`${base}/reports/director-loans`);
+  revalidatePath(`${base}/reports/bank-statements`);
 }
 
 export async function inspectStatementCsvAction(companyId: string, form: FormData) {

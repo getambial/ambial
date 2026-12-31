@@ -157,6 +157,9 @@ export function normalizeBankRuleInput(
     return { ok: false, error: "Enter match text up to 120 characters." };
   }
 
+  if (input.name !== undefined && typeof input.name !== "string") {
+    return { ok: false, error: "Rule name must be text." };
+  }
   const rawName = typeof input.name === "string" ? input.name.trim() : "";
   const name = rawName || matchValue;
   if (!name || name.length > MAX_BANK_RULE_NAME_LENGTH) {

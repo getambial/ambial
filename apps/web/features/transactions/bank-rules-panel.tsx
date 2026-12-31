@@ -2,7 +2,8 @@
 
 import { deserializeMoney } from "@ambial/core/money";
 import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Zap } from "lucide-react";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useState, useTransition } from "react";
 import {
   deleteBankRuleAction,
   reorderBankRulesAction,
@@ -68,16 +69,31 @@ export function BankRulesPanel({
   onChanged: (message: string) => void;
 }) {
   const { company } = useShell();
+  const router = useRouter();
+  const [isRefreshing, startRefresh] = useTransition();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<BankRule | null>(null);
   const [error, setError] = useState("");
   const ordered = sortBankRules(rules);
 
+  function notifyAndRefresh(message: string) {
+    onChanged(message);
+    startRefresh(() => {
+      router.refresh();
+    });
+  }
+
   async function toggleEnabled(rule: BankRule) {
-    if (busyId || reordering) return;
+    if (busyId || reordering || isRefreshing) return;
     setError("");
     setBusyId(rule.id);
+    const effectiveVatRateId =
+      company.vatSettings?.registered &&
+      rule.vatRateId &&
+      getCountryVatRate(company.businessProfile?.countryCode, rule.vatRateId)
+        ? rule.vatRateId
+        : null;
     try {
       const response = await updateBankRuleAction(companyId, rule.id, {
         name: rule.name,
@@ -91,11 +107,11 @@ export function BankRulesPanel({
         minAmountMinor: rule.minAmountMinor,
         maxAmountMinor: rule.maxAmountMinor,
         categoryId: rule.categoryId,
-        vatRateId: rule.vatRateId,
+        vatRateId: effectiveVatRateId,
         expenseDescription: rule.expenseDescription,
       });
       if ("error" in response) setError(response.error);
-      else onChanged(t("transactions.bankRuleUpdated"));
+      else notifyAndRefresh(t("transactions.bankRuleUpdated"));
     } catch {
       setError(t("transactions.bankRuleSaveFailed"));
     } finally {
@@ -105,7 +121,8 @@ export function BankRulesPanel({
 
   async function moveRule(index: number, direction: -1 | 1) {
     const destination = index + direction;
-    if (destination < 0 || destination >= ordered.length || reordering || busyId) return;
+    if (destination < 0 || destination >= ordered.length || reordering || busyId || isRefreshing)
+      return;
     setError("");
     setReordering(true);
     const next = [...ordered];
@@ -121,7 +138,7 @@ export function BankRulesPanel({
         next.map((item) => item.id),
       );
       if ("error" in response) setError(response.error);
-      else onChanged(t("transactions.bankRuleUpdated"));
+      else notifyAndRefresh(t("transactions.bankRuleUpdated"));
     } catch {
       setError(t("transactions.bankRuleReorderFailed"));
     } finally {
@@ -130,7 +147,7 @@ export function BankRulesPanel({
   }
 
   async function confirmDelete() {
-    if (!deleteTarget || busyId) return;
+    if (!deleteTarget || busyId || isRefreshing) return;
     setError("");
     setBusyId(deleteTarget.id);
     try {
@@ -138,7 +155,7 @@ export function BankRulesPanel({
       if ("error" in response) setError(response.error);
       else {
         setDeleteTarget(null);
-        onChanged(t("transactions.bankRuleDeleted"));
+        notifyAndRefresh(t("transactions.bankRuleDeleted"));
       }
     } catch {
       setError(t("transactions.bankRuleDeleteFailed"));
@@ -173,11 +190,12 @@ export function BankRulesPanel({
       {error ? <Feedback tone="danger" title={error} /> : null}
       <Card as="div" className="divide-y divide-border">
         {ordered.map((rule, index) => {
-          const vatRate = rule.vatRateId
-            ? getCountryVatRate(company.businessProfile?.countryCode, rule.vatRateId)
-            : null;
+          const vatRate =
+            company.vatSettings?.registered && rule.vatRateId
+              ? getCountryVatRate(company.businessProfile?.countryCode, rule.vatRateId)
+              : null;
           const unreviewedCount = unreviewedCountByRuleId.get(rule.id) ?? 0;
-          const rowBusy = busyId === rule.id || reordering;
+          const rowBusy = busyId === rule.id || reordering || isRefreshing;
           return (
             <div
               key={rule.id}

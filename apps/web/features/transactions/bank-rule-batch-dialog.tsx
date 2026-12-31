@@ -2,13 +2,18 @@
 
 import { deserializeMoney } from "@ambial/core/money";
 import { Check } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useId, useMemo, useRef, useState } from "react";
 import { applyBankRuleBatchAction } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Badge, Button, Dialog, Feedback } from "@/components/ui";
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
-import type { BankRuleBatchItemInput, BankRuleMatch } from "@/lib/bank-rules";
+import {
+  type BankRuleBatchItemInput,
+  type BankRuleMatch,
+  isVatApplicableForDate,
+} from "@/lib/bank-rules";
 import { formatDate } from "@/lib/format";
 import { suggestExpenseHintsFromReceipts } from "@/lib/receipt-matching";
 import type { Receipt } from "@/lib/receipts";
@@ -34,6 +39,7 @@ export function BankRuleBatchDialog({
   onApplied: (count: number) => void;
 }) {
   const consentId = useId();
+  const router = useRouter();
   const { company } = useShell();
   const vatRates = useMemo(
     () =>
@@ -47,13 +53,24 @@ export function BankRuleBatchDialog({
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [stale, setStale] = useState(false);
   const approvalIdsRef = useRef<Map<string, string>>(new Map());
 
   const resolvedRows = useMemo(
     () =>
       matches.map(({ transaction, match }) => {
         const linked = receipts.filter((r) => r.transactionId === transaction.id);
-        const receiptHints = suggestExpenseHintsFromReceipts(transaction, linked, vatRates);
+        const applicableVatRates = isVatApplicableForDate(
+          company.vatSettings,
+          transaction.completedDate,
+        )
+          ? vatRates
+          : [];
+        const receiptHints = suggestExpenseHintsFromReceipts(
+          transaction,
+          linked,
+          applicableVatRates,
+        );
         const vatRateId = receiptHints.vatRateId ?? match.effectiveVatRateId ?? undefined;
         const vatFromReceipt = Boolean(receiptHints.vatRateId);
         const vatRate = vatRateId
@@ -70,12 +87,15 @@ export function BankRuleBatchDialog({
           expenseDescription,
         };
       }),
-    [matches, receipts, vatRates, company.businessProfile?.countryCode],
+    [matches, receipts, vatRates, company.vatSettings, company.businessProfile?.countryCode],
   );
 
   const selectedRows = resolvedRows.filter((row) => !uncheckedIds.has(row.transaction.id));
 
   function toggleRow(txId: string) {
+    setConfirmed(false);
+    setStale(false);
+    setError("");
     setUncheckedIds((prev) => {
       const next = new Set(prev);
       if (next.has(txId)) next.delete(txId);
@@ -88,12 +108,7 @@ export function BankRuleBatchDialog({
     if (pending || !confirmed || !selectedRows.length) return;
     setPending(true);
     setError("");
-    const selectionKey = selectedRows.map((row) => row.transaction.id).join(",");
-    let approvalId = approvalIdsRef.current.get(selectionKey);
-    if (!approvalId) {
-      approvalId = crypto.randomUUID();
-      approvalIdsRef.current.set(selectionKey, approvalId);
-    }
+    setStale(false);
     const items: BankRuleBatchItemInput[] = selectedRows.map((row) => ({
       transactionId: row.transaction.id,
       evidenceHash: row.transaction.evidenceHash,
@@ -103,10 +118,20 @@ export function BankRuleBatchDialog({
       ...(row.vatRateId ? { vatRateId: row.vatRateId } : {}),
       ...(row.expenseDescription ? { expenseDescription: row.expenseDescription } : {}),
     }));
+    const payloadKey = JSON.stringify(items);
+    let approvalId = approvalIdsRef.current.get(payloadKey);
+    if (!approvalId) {
+      approvalId = crypto.randomUUID();
+      approvalIdsRef.current.set(payloadKey, approvalId);
+    }
     try {
       const result = await applyBankRuleBatchAction(companyId, { approvalId, items });
-      if ("error" in result) setError(result.error);
-      else onApplied(result.recordedCount);
+      if ("error" in result) {
+        setError(result.error);
+        setStale(Boolean(result.stale));
+      } else {
+        onApplied(result.recordedCount);
+      }
     } catch {
       setError(t("transactions.bulkApprovalUncertain"));
     } finally {
@@ -170,7 +195,9 @@ export function BankRuleBatchDialog({
                           </div>
                         ) : match.vatSkippedForDate ? (
                           <div className="text-caption text-muted-foreground">
-                            {t("transactions.bankRuleVatSkippedNote")}
+                            {company.vatSettings?.registered
+                              ? t("transactions.bankRuleVatSkippedNote")
+                              : t("transactions.bankRuleVatSkippedNotRegistered")}
                           </div>
                         ) : null}
                         {expenseDescription ? (
@@ -204,7 +231,22 @@ export function BankRuleBatchDialog({
           </span>
         </label>
 
-        {error ? <Feedback tone="danger" title={error} /> : null}
+        {error ? (
+          <Feedback tone="danger" title={error}>
+            {stale ? (
+              <Button
+                size="sm"
+                className="mt-2"
+                onClick={() => {
+                  router.refresh();
+                  onClose();
+                }}
+              >
+                {t("transactions.reloadTransactions")}
+              </Button>
+            ) : null}
+          </Feedback>
+        ) : null}
 
         <div className="flex flex-wrap justify-end gap-2">
           <Button onClick={onClose} disabled={pending}>

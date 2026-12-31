@@ -166,7 +166,26 @@ export async function applyAutoApproveBankRules(
   if (!tableCheck.rows[0]?.reg) return 0;
 
   const rules = await queryCompanyBankRules(client, params.companyId);
-  const activeRules = rules.filter((rule) => rule.enabled && !rule.categoryArchived);
+  const candidateRules = rules.filter((rule) => rule.enabled && !rule.categoryArchived);
+  if (!candidateRules.some((rule) => rule.autoApprove)) return 0;
+
+  // Lock referenced categories FOR SHARE in sorted ID order so concurrent category archiving
+  // cannot race with auto-approval under PostgreSQL READ COMMITTED.
+  const referencedCategoryIds = [...new Set(candidateRules.map((rule) => rule.categoryId))].sort();
+  const lockedCatRes = await client.query<{ id: string; name: string; archived: boolean }>(
+    `SELECT id, name, archived
+     FROM company_expense_category
+     WHERE company_id = $1 AND id = ANY($2::text[])
+     ORDER BY id
+     FOR SHARE`,
+    [params.companyId, referencedCategoryIds],
+  );
+  const lockedCatById = new Map(lockedCatRes.rows.map((row) => [row.id, row]));
+  const activeRules = candidateRules.flatMap((rule) => {
+    const cat = lockedCatById.get(rule.categoryId);
+    if (!cat || cat.archived) return [];
+    return [{ ...rule, categoryName: cat.name, categoryArchived: false }];
+  });
   if (!activeRules.some((rule) => rule.autoApprove)) return 0;
 
   const companyRes = await client.query<{
@@ -457,27 +476,47 @@ export function bankRuleStore(database: Pool) {
             typeof item.category !== "string" ||
             !item.category.trim() ||
             typeof item.categoryName !== "string" ||
-            !item.categoryName.trim(),
-        ) ||
-        new Set(input.items.map((item) => item.transactionId)).size !== input.items.length
+            !item.categoryName.trim() ||
+            (item.vatRateId !== undefined && typeof item.vatRateId !== "string"),
+        )
       ) {
         throw new BankRuleError("validation", t("server.expenseTransactionsRequired"));
       }
 
-      const items = [...input.items]
-        .sort((a, b) => a.transactionId.localeCompare(b.transactionId))
-        .map((item) => ({
-          transactionId: item.transactionId.trim(),
-          evidenceHash: item.evidenceHash.trim(),
-          ruleId: item.ruleId.trim(),
-          category: item.category.trim(),
-          categoryName: item.categoryName.trim(),
-          vatRateId: item.vatRateId?.trim() || undefined,
-          expenseDescription: validateExpenseDetails({
-            category: item.category,
-            expenseDescription: item.expenseDescription,
-          }),
-        }));
+      let items: Array<{
+        transactionId: string;
+        evidenceHash: string;
+        ruleId: string;
+        category: string;
+        categoryName: string;
+        vatRateId: string | undefined;
+        expenseDescription: string | null;
+      }>;
+      try {
+        items = input.items
+          .map((item) => ({
+            transactionId: item.transactionId.trim(),
+            evidenceHash: item.evidenceHash.trim(),
+            ruleId: item.ruleId.trim(),
+            category: item.category.trim(),
+            categoryName: item.categoryName.trim(),
+            vatRateId: item.vatRateId?.trim() || undefined,
+            expenseDescription: validateExpenseDetails({
+              category: item.category.trim(),
+              expenseDescription: item.expenseDescription,
+            }),
+          }))
+          .sort((a, b) => a.transactionId.localeCompare(b.transactionId));
+      } catch (error) {
+        if (error instanceof ExpenseStoreError) {
+          throw new BankRuleError(error.code, error.message);
+        }
+        throw error;
+      }
+
+      if (new Set(items.map((item) => item.transactionId)).size !== items.length) {
+        throw new BankRuleError("validation", t("server.expenseTransactionsRequired"));
+      }
 
       const confirmation = JSON.stringify({ kind: "bank-rule-batch", items });
 
@@ -554,18 +593,21 @@ export function bankRuleStore(database: Pool) {
           }
           const ruleNameById = new Map(ruleRes.rows.map((r) => [r.id, r.name]));
 
-          // Verify all referenced categories in sorted order.
-          const uniqueCategories = new Map<string, string>();
-          for (const item of items) {
-            uniqueCategories.set(item.category, item.categoryName);
-          }
+          // Verify all referenced categories in sorted ID order, then verify every item's snapshot name.
+          const uniqueCategoryIds = [...new Set(items.map((item) => item.category))].sort();
           const verifiedCategories = new Map<string, string>();
-          for (const catId of [...uniqueCategories.keys()].sort()) {
+          for (const catId of uniqueCategoryIds) {
+            const firstMatch = items.find((item) => item.category === catId);
             const catName = await activeExpenseCategory(client, companyId, {
               category: catId,
-              categoryName: uniqueCategories.get(catId) ?? "",
+              categoryName: firstMatch?.categoryName ?? "",
             });
             verifiedCategories.set(catId, catName);
+          }
+          for (const item of items) {
+            if (verifiedCategories.get(item.category) !== item.categoryName) {
+              throw new BankRuleError("conflict", t("server.expenseCategoryChanged"));
+            }
           }
 
           const evidenceById = new Map(locked.rows.map((row) => [row.id, row]));

@@ -31,6 +31,7 @@ import {
 import { appCurrencies } from "@/lib/currencies";
 import { type ExpenseCategoryChoice, MAX_EXPENSE_DESCRIPTION_LENGTH } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { getCountryVatRates } from "@/lib/vat";
 
@@ -92,12 +93,21 @@ export function BankRuleDialog({
   const [maxAmount, setMaxAmount] = useState(
     minorToDecimalInput(rule?.maxAmountMinor ?? null, rule?.currencyFilter ?? null),
   );
+  const validSeedCategoryId =
+    seed?.categoryId && categories.some((cat) => cat.id === seed.categoryId) ? seed.categoryId : "";
   const [categoryId, setCategoryId] = useState(
-    rule && !rule.categoryArchived
-      ? rule.categoryId
-      : (seed?.categoryId ?? categories[0]?.id ?? ""),
+    rule
+      ? rule.categoryArchived
+        ? ""
+        : rule.categoryId
+      : validSeedCategoryId || (categories[0]?.id ?? ""),
   );
-  const [vatRateId, setVatRateId] = useState(rule?.vatRateId ?? seed?.vatRateId ?? "");
+  const initialVatCandidate = rule?.vatRateId ?? seed?.vatRateId ?? "";
+  const hasValidInitialVat = vatRates.some((rate) => rate.id === initialVatCandidate);
+  const [vatRateId, setVatRateId] = useState(hasValidInitialVat ? initialVatCandidate : "");
+  const previousVatCleared = Boolean(
+    rule?.vatRateId && !vatRates.some((rate) => rate.id === rule.vatRateId),
+  );
   const [expenseDescription, setExpenseDescription] = useState(
     rule?.expenseDescription ?? seed?.expenseDescription ?? "",
   );
@@ -123,6 +133,15 @@ export function BankRuleDialog({
       ),
     [transactions],
   );
+  const currencyOptions = useMemo(() => {
+    const codes = new Set<string>(appCurrencies);
+    for (const tx of transactions) {
+      if (tx.amount.currency) codes.add(tx.amount.currency);
+    }
+    if (rule?.currencyFilter) codes.add(rule.currencyFilter);
+    if (seed?.currencyFilter) codes.add(seed.currencyFilter);
+    return [...codes].sort((a, b) => a.localeCompare(b));
+  }, [transactions, rule?.currencyFilter, seed?.currencyFilter]);
 
   const parsedCurrency = (currencyFilter || null) as Currency | null;
   const minParsed = parsedCurrency ? parseRuleAmountBound(minAmount, parsedCurrency) : null;
@@ -304,6 +323,16 @@ export function BankRuleDialog({
             </div>
           ) : null}
         </div>
+        {rule?.categoryArchived ? (
+          <p className="text-caption text-muted-foreground">
+            {t("transactions.bankRuleArchivedCategoryNote", { name: rule.categoryName })}
+          </p>
+        ) : null}
+        {previousVatCleared ? (
+          <p className="text-caption text-muted-foreground">
+            {t("transactions.bankRuleVatClearedNote")}
+          </p>
+        ) : null}
 
         <TextField
           id={`${id}-description`}
@@ -408,7 +437,7 @@ export function BankRuleDialog({
                   }}
                 >
                   <option value="">{t("transactions.bankRuleAnyCurrency")}</option>
-                  {appCurrencies.map((code) => (
+                  {currencyOptions.map((code) => (
                     <option key={code} value={code}>
                       {code}
                     </option>
@@ -471,24 +500,28 @@ export function BankRuleDialog({
           </div>
           {previewSamples.length > 0 ? (
             <ul className="divide-y divide-border/60">
-              {previewSamples.map((tx) => (
-                <li
-                  key={tx.id}
-                  className="flex items-center justify-between gap-3 py-1.5 text-caption"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-foreground">{tx.description}</div>
-                    <div className="text-muted-foreground">
-                      {formatDate(tx.completedDate)} · {tx.account}
-                      {tx.reviewable ? "" : " · Past"}
+              {previewSamples.map((tx) => {
+                const isUnreviewed =
+                  tx.reviewable && !isDateLocked(tx.completedDate, company.lockDate);
+                return (
+                  <li
+                    key={tx.id}
+                    className="flex items-center justify-between gap-3 py-1.5 text-caption"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-foreground">{tx.description}</div>
+                      <div className="text-muted-foreground">
+                        {formatDate(tx.completedDate)} · {tx.account}
+                        {isUnreviewed ? "" : " · Past"}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {tx.reviewable ? <Badge tone="accent">To review</Badge> : null}
-                    <MoneyAmount value={deserializeMoney(tx.amount)} />
-                  </div>
-                </li>
-              ))}
+                    <div className="flex shrink-0 items-center gap-2">
+                      {isUnreviewed ? <Badge tone="accent">To review</Badge> : null}
+                      <MoneyAmount value={deserializeMoney(tx.amount)} />
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
         </section>
