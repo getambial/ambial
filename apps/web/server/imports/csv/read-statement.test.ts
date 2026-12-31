@@ -213,12 +213,15 @@ describe("readGenericBankCsv", () => {
       ).toThrow(/GBP, EUR or USD/);
     }
 
-    // Standalone ISO tokens (both uppercase and lowercase) inside headers are detected and enforced
+    // Standalone ISO tokens (both uppercase and lowercase, inside or outside parentheses) are detected and enforced
     for (const [header, expectedSuggested] of [
       ["Amount in USD (net)", "USD"],
       ["Amount in usd (net)", "USD"],
       ["Amount eur", "EUR"],
       ["Amount in jpy", undefined],
+      ["Amount (USD net)", "USD"],
+      ["Amount ( USD )", "USD"],
+      ["Amount (in JPY)", undefined],
     ] as const) {
       const csv = [`Date,Description,${header}`, "2026-04-01,Foreign Vendor,-100.00"].join("\n");
       expect(inspectBankCsv(csv).suggested.currency).toBe(expectedSuggested);

@@ -167,16 +167,16 @@ function isIsoCurrencyCode(code: string): boolean {
 
 function headerCurrencyCodes(header: string): string[] {
   const found: string[] = [];
-  // 1. Explicit parenthesised 3-letter codes, e.g. "Amount (CLF)", "Amount (XAU)", "Amount (usd)".
-  for (const match of header.matchAll(/\(([A-Za-z]{3})\)/g)) {
+  // 1. Explicit parenthesised 3-letter codes, e.g. "Amount (CLF)", "Amount (XAU)", "Amount ( USD )".
+  for (const match of header.matchAll(/\(\s*([A-Za-z]{3})\s*\)/g)) {
     const code = (match[1] ?? "").toUpperCase();
     if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
       found.push(code);
     }
   }
-  // 2. Standalone 3-letter currency tokens outside parentheses, e.g. "Amount in usd (net)", "Amount eur".
-  const withoutParens = header.replace(/\([^)]*\)/g, " ");
-  for (const match of withoutParens.matchAll(/\b([A-Za-z]{3})\b/g)) {
+  // 2. Standalone 3-letter ISO currency tokens anywhere in the header (including inside multi-word
+  //    parenthesised qualifiers such as "Amount (USD net)" or "Amount (in JPY)").
+  for (const match of header.matchAll(/\b([A-Za-z]{3})\b/g)) {
     const raw = match[1] ?? "";
     const upper = raw.toUpperCase();
     if (!isIsoCurrencyCode(upper)) continue;
