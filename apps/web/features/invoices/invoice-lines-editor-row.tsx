@@ -99,20 +99,20 @@ export function InvoiceEditorLine({
   const quantityInvalid = amountFor({ ...line, rate: "0" }, currency) === null;
   const rateInvalid = amountFor({ ...line, quantity: "1" }, currency) === null;
   const labelClass =
-    "mb-1 block text-caption text-muted-foreground @min-[760px]/invoice-lines:sr-only";
+    "mb-1 block text-caption text-muted-foreground @min-[720px]/invoice-lines:sr-only";
 
   return (
-    <div className="border-b border-border/60 px-4 py-4 @min-[760px]/invoice-lines:py-2">
+    <div className="border-b border-border/60 px-4 py-4 @min-[720px]/invoice-lines:py-2">
       <div
         className={
           showVat
-            ? "grid grid-cols-3 items-start gap-3 @min-[760px]/invoice-lines:grid-cols-[minmax(0,1fr)_128px_96px_156px_112px_40px] @min-[760px]/invoice-lines:items-center"
-            : "grid grid-cols-3 items-start gap-3 @min-[760px]/invoice-lines:grid-cols-[minmax(0,1fr)_144px_108px_128px_40px] @min-[760px]/invoice-lines:items-center"
+            ? "grid grid-cols-3 items-start gap-3 @min-[720px]/invoice-lines:grid-cols-[minmax(0,1fr)_108px_84px_136px_96px_36px] @min-[720px]/invoice-lines:items-center @min-[720px]/invoice-lines:gap-2.5"
+            : "grid grid-cols-3 items-start gap-3 @min-[720px]/invoice-lines:grid-cols-[minmax(0,1fr)_120px_100px_120px_36px] @min-[720px]/invoice-lines:items-center"
         }
       >
         <label
           htmlFor={`${errorId}-description`}
-          className="col-span-3 min-w-0 @min-[760px]/invoice-lines:col-span-1"
+          className="col-span-3 min-w-0 @min-[720px]/invoice-lines:col-span-1"
         >
           <span className={labelClass}>
             {t("invoices.description")}
@@ -127,7 +127,7 @@ export function InvoiceEditorLine({
             className="px-2"
           />
         </label>
-        <div className="col-span-2 min-w-0 @min-[760px]/invoice-lines:col-span-1">
+        <div className="col-span-2 min-w-0 @min-[720px]/invoice-lines:col-span-1">
           <label htmlFor={`${errorId}-quantity`} className={labelClass}>
             {t("invoices.quantity")}
             <span className="sr-only">, {name}</span>
@@ -141,7 +141,7 @@ export function InvoiceEditorLine({
               aria-invalid={quantityInvalid || undefined}
               aria-describedby={quantityInvalid ? errorId : undefined}
               onChange={(event) => onChange({ quantity: event.currentTarget.value })}
-              className={`w-16 shrink-0 px-2 tabular-nums ${showUnit ? "rounded-r-none" : ""}`}
+              className={`px-2 tabular-nums ${showUnit ? "w-12 shrink-0 rounded-r-none" : "w-full"}`}
             />
             {showUnit ? (
               <Input
@@ -179,7 +179,7 @@ export function InvoiceEditorLine({
         {showVat ? (
           <label
             htmlFor={`${errorId}-vat`}
-            className="col-span-3 min-w-0 @min-[760px]/invoice-lines:col-span-1"
+            className="col-span-3 min-w-0 @min-[720px]/invoice-lines:col-span-1"
           >
             <span className={labelClass}>
               {t("invoices.vatRate")}
@@ -203,15 +203,15 @@ export function InvoiceEditorLine({
             </NativeSelect>
           </label>
         ) : null}
-        <div className="col-span-2 flex min-h-10 flex-wrap items-center justify-between gap-2 text-body @min-[760px]/invoice-lines:col-span-1 @min-[760px]/invoice-lines:justify-end">
-          <span className="text-caption text-muted-foreground @min-[760px]/invoice-lines:sr-only">
+        <div className="col-span-2 flex min-h-10 flex-wrap items-center justify-between gap-2 text-body @min-[720px]/invoice-lines:col-span-1 @min-[720px]/invoice-lines:justify-end">
+          <span className="text-caption text-muted-foreground @min-[720px]/invoice-lines:sr-only">
             {t("invoices.amount")}
           </span>
-          <span className="font-medium">
+          <span className="whitespace-nowrap font-medium">
             {amount ? <MoneyAmount value={amount} /> : t("invoices.incomplete")}
           </span>
         </div>
-        <div className="flex min-h-10 items-center justify-end @min-[760px]/invoice-lines:justify-center">
+        <div className="flex min-h-10 items-center justify-end @min-[720px]/invoice-lines:justify-center">
           <InvoiceEditorActions
             label={t("invoices.actionsFor", { name })}
             size="sm"

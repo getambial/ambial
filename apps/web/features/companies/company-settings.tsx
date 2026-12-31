@@ -117,6 +117,16 @@ export function CompanySettings({
     const timeout = window.setTimeout(() => setSaved(false), 3000);
     return () => window.clearTimeout(timeout);
   }, [saved]);
+  function resetChanges() {
+    setDraft(savedSeller);
+    setProfileDraft(savedProfile);
+    setVatDraft(savedVat);
+    setCurrencyDraft(savedCurrency);
+    setFyeDraft(savedFye);
+    setCategoryDraft(savedCategories);
+    setError("");
+    setSaved(false);
+  }
   function update<K extends keyof BillingParty>(key: K, value: BillingParty[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
     setSaved(false);
@@ -215,16 +225,7 @@ export function CompanySettings({
                 size="sm"
                 variant="ghost"
                 disabled={processingLogo || pending}
-                onClick={() => {
-                  setDraft(savedSeller);
-                  setProfileDraft(savedProfile);
-                  setVatDraft(savedVat);
-                  setCurrencyDraft(savedCurrency);
-                  setFyeDraft(savedFye);
-                  setCategoryDraft(savedCategories);
-                  setError("");
-                  setSaved(false);
-                }}
+                onClick={resetChanges}
               >
                 {t("company.cancel")}
               </Button>
@@ -389,9 +390,10 @@ export function CompanySettings({
                         type="date"
                         value={vatDraft.effectiveFrom ?? ""}
                         onChange={(e) => {
+                          const effectiveFrom = e.currentTarget.value || null;
                           setVatDraft((current) => ({
                             ...current,
-                            effectiveFrom: e.currentTarget.value || null,
+                            effectiveFrom,
                           }));
                           setSaved(false);
                           setError("");

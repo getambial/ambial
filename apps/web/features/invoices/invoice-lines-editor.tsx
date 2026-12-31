@@ -175,8 +175,8 @@ export function InvoiceLinesEditor({
               <div
                 className={
                   showVat
-                    ? "hidden grid-cols-[minmax(0,1fr)_128px_96px_156px_112px_40px] gap-3 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[760px]/invoice-lines:grid"
-                    : "hidden grid-cols-[minmax(0,1fr)_144px_108px_128px_40px] gap-3 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[760px]/invoice-lines:grid"
+                    ? "hidden grid-cols-[minmax(0,1fr)_108px_84px_136px_96px_36px] gap-2.5 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[720px]/invoice-lines:grid"
+                    : "hidden grid-cols-[minmax(0,1fr)_120px_100px_120px_36px] gap-3 border-b border-border/60 px-4 pt-3 pb-2 text-caption text-muted-foreground @min-[720px]/invoice-lines:grid"
                 }
                 aria-hidden="true"
               >

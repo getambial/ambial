@@ -196,3 +196,30 @@ it("resets an unsaved reporting currency edit when books become locked and still
     financialYearEnd: { month: 3, day: 31 },
   });
 });
+
+it("saves VAT registration with an effective date without throwing on async state updates", async () => {
+  const company = { id: "studio", name: "Example Studio" };
+  const save = vi.fn(async (changes: CompanySettingsInput) => ({ data: changes }));
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <CompanySettings
+        companyName={company.name}
+        businessProfile={{ countryCode: "GB", businessType: "limited-company" }}
+        vatSettings={{ registered: false, effectiveFrom: null }}
+        seller={null}
+        categories={{ revision: 1, items: [] }}
+        save={save}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.click(screen.getByLabelText(/Registered for VAT/i));
+  fireEvent.change(screen.getByLabelText(/VAT registration date/i), {
+    target: { value: "2026-01-01" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]?.[0]).toEqual({
+    vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+  });
+});

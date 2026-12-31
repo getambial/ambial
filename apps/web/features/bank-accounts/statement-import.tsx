@@ -405,8 +405,38 @@ export function StatementImport({
                 </p>
               )}
             </div>
-            <div className="rounded-md border border-border">
-              <Table aria-label={t("banking.statementRows")}>
+            {preview.newCount > 0 && (
+              <div className="grid gap-3 rounded-lg border border-border bg-subtle/60 p-4">
+                <label className="flex cursor-pointer items-start gap-3 text-body">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    disabled={Boolean(pending)}
+                    onChange={(event) => setConfirmed(event.currentTarget.checked)}
+                    className="mt-1 size-4 accent-foreground"
+                  />
+                  <span>{t("banking.reviewedTransactions", { companyName })}</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    variant="primary"
+                    disabled={!confirmed || Boolean(pending)}
+                    loading={pending === "confirm"}
+                    onClick={() => void confirmImport()}
+                  >
+                    {t("banking.importTransactions", { count: preview.newCount })}
+                  </Button>
+                  <p className="text-caption text-muted-foreground">
+                    {t("banking.importingAddsTransactionsForReviewApprovalIsA")}
+                  </p>
+                </div>
+              </div>
+            )}
+            <div className="overflow-hidden rounded-md border border-border">
+              <Table
+                aria-label={t("banking.statementRows")}
+                containerClassName="max-h-[28rem] overflow-y-auto"
+              >
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t("banking.date")}</TableHead>
@@ -439,33 +469,6 @@ export function StatementImport({
                 </TableBody>
               </Table>
             </div>
-            {preview.newCount > 0 && (
-              <div className="grid gap-4 border-t border-border pt-4">
-                <label className="flex cursor-pointer items-start gap-3 text-body">
-                  <input
-                    type="checkbox"
-                    checked={confirmed}
-                    disabled={Boolean(pending)}
-                    onChange={(event) => setConfirmed(event.currentTarget.checked)}
-                    className="mt-1 size-4 accent-foreground"
-                  />
-                  <span>{t("banking.reviewedTransactions", { companyName })}</span>
-                </label>
-                <div>
-                  <Button
-                    variant="primary"
-                    disabled={!confirmed || Boolean(pending)}
-                    loading={pending === "confirm"}
-                    onClick={() => void confirmImport()}
-                  >
-                    {t("banking.importTransactions", { count: preview.newCount })}
-                  </Button>
-                </div>
-                <p className="text-caption text-muted-foreground">
-                  {t("banking.importingAddsTransactionsForReviewApprovalIsA")}
-                </p>
-              </div>
-            )}
           </Panel>
         ) : inspection && mapping ? (
           <CsvColumnMapper

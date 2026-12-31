@@ -31,14 +31,14 @@ export type CardHeaderProps = HTMLAttributes<HTMLDivElement> & {
   tone?: CardTone;
 };
 
-/** Fixed 48px card header bar so neighbouring cards align cleanly. */
+/** Minimum 48px card header bar that aligns neighbouring cards and wraps cleanly on narrow screens. */
 export function CardHeader({ tone = "default", className, ...props }: CardHeaderProps) {
   return (
     <div
       {...props}
       data-slot="card-header"
       className={cn(
-        "flex h-12 items-center justify-between gap-3 border-b px-5",
+        "flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-5 py-2.5",
         tone === "warning" ? "border-warning/15" : "border-border",
         className,
       )}

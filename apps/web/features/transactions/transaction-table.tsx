@@ -221,11 +221,11 @@ export function TransactionTable({
             <TableHeader>
               <TableRow>
                 {selectionEnabled && (
-                  <TableHead className="w-10">
+                  <TableHead className="w-8 pr-0">
                     <span className="sr-only">{t("transactions.selectPayments")}</span>
                   </TableHead>
                 )}
-                <TableHead className="w-[104px]">{t("transactions.date")}</TableHead>
+                <TableHead className="w-[104px] max-sm:hidden">{t("transactions.date")}</TableHead>
                 <TableHead>{t("transactions.description")}</TableHead>
                 <TableHead className={cn("max-md:hidden", hasPanel && "lg:max-2xl:hidden")}>
                   {t("transactions.account")}
@@ -242,7 +242,7 @@ export function TransactionTable({
                   selected={bulk ? checked.has(row.id) : row.id === selected?.id}
                 >
                   {selectionEnabled && (
-                    <TableCell>
+                    <TableCell className="w-8 pr-0">
                       {((review && canReviewExpense(row)) ||
                         deposits.some((item) => item.id === row.id) ||
                         approvedExpenses.some((item) => item.id === row.id)) && (
@@ -269,10 +269,10 @@ export function TransactionTable({
                       )}
                     </TableCell>
                   )}
-                  <TableCell className="whitespace-nowrap text-muted-foreground">
+                  <TableCell className="whitespace-nowrap text-muted-foreground max-sm:hidden">
                     {formatDate(row.completedDate)}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="min-w-0 [overflow-wrap:anywhere]">
                     {bulk && !eligible.some((item) => item.id === row.id) ? (
                       <span className="font-medium">{row.description}</span>
                     ) : bulk ? (
@@ -296,6 +296,7 @@ export function TransactionTable({
                       </TableRowLink>
                     )}
                     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-muted-foreground">
+                      <span className="sm:hidden">{formatDate(row.completedDate)} ·</span>
                       <span>{statementTypeLabels[row.type] ?? row.type}</span>
                       <span className={cn("md:hidden", hasPanel && "lg:max-2xl:inline")}>
                         · {row.amount.currency}
@@ -308,11 +309,13 @@ export function TransactionTable({
                   </TableCell>
                   <TableCell
                     className={cn(
-                      "text-muted-foreground max-md:hidden",
+                      "whitespace-nowrap text-muted-foreground max-md:hidden",
                       hasPanel && "lg:max-2xl:hidden",
                     )}
                   >
-                    {row.account} · {row.amount.currency}
+                    {new RegExp(`\\b${row.amount.currency}\\b`, "i").test(row.account)
+                      ? row.account
+                      : `${row.account} · ${row.amount.currency}`}
                   </TableCell>
                   <TableCell align="end">
                     {BigInt(row.amount.minorUnits) > 0n ? "+" : ""}

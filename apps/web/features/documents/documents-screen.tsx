@@ -389,6 +389,27 @@ export function DocumentsScreen({
                       ]
                         .filter(Boolean)
                         .join(" · ");
+                      const statusTone = isLinked
+                        ? "success"
+                        : hasSuggestion
+                          ? "accent"
+                          : "neutral";
+                      const statusLabel = isLinked
+                        ? t("documents.linked")
+                        : hasSuggestion
+                          ? t("documents.matchSuggested")
+                          : t("documents.unmatched");
+                      const subtitle = linked
+                        ? t("documents.transactionDescriptionDate", {
+                            description: linked.description,
+                            date: formatDate(linked.completedDate),
+                          })
+                        : personal
+                          ? t("documents.personallyPaidDescription", {
+                              supplier: personal.supplier,
+                              date: formatDate(personal.date),
+                            })
+                          : extractedSummary;
                       return (
                         <TableRow key={receipt.id} interactive selected={current}>
                           <TableCell>
@@ -400,18 +421,11 @@ export function DocumentsScreen({
                             >
                               {receipt.fileName}
                             </TableRowLink>
-                            <div className="text-caption text-muted-foreground">
-                              {linked
-                                ? t("documents.transactionDescriptionDate", {
-                                    description: linked.description,
-                                    date: formatDate(linked.completedDate),
-                                  })
-                                : personal
-                                  ? t("documents.personallyPaidDescription", {
-                                      supplier: personal.supplier,
-                                      date: formatDate(personal.date),
-                                    })
-                                  : extractedSummary || null}
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted-foreground">
+                              {subtitle ? <span>{subtitle}</span> : null}
+                              <span className="sm:hidden">
+                                <Badge tone={statusTone}>{statusLabel}</Badge>
+                              </span>
                             </div>
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-muted-foreground max-md:hidden">
@@ -429,15 +443,7 @@ export function DocumentsScreen({
                             ) : null}
                           </TableCell>
                           <TableCell className="max-sm:hidden">
-                            <Badge
-                              tone={isLinked ? "success" : hasSuggestion ? "accent" : "neutral"}
-                            >
-                              {isLinked
-                                ? t("documents.linked")
-                                : hasSuggestion
-                                  ? t("documents.matchSuggested")
-                                  : t("documents.unmatched")}
-                            </Badge>
+                            <Badge tone={statusTone}>{statusLabel}</Badge>
                           </TableCell>
                         </TableRow>
                       );
