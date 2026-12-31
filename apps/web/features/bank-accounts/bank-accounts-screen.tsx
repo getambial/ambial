@@ -7,7 +7,7 @@ import { CompanyPage } from "@/features/shell/company-page";
 import type { BankConnectionView, BankConnectorDescriptor } from "@/lib/bank-sync";
 import { formatDate } from "@/lib/format";
 import type { ImportedWallet } from "@/lib/statement-import";
-import { ConnectedFeeds } from "./connected-feeds";
+import { ConnectedFeeds, type FeedNotice } from "./connected-feeds";
 import { WalletTable, walletKey } from "./wallet-table";
 
 export function BankAccountsScreen({
@@ -16,6 +16,8 @@ export function BankAccountsScreen({
   connections = [],
   connectors = [],
   schedulerDisabled = false,
+  initialNotice = null,
+  nowIso,
   selectedWalletKey,
 }: {
   companyId: string;
@@ -23,6 +25,8 @@ export function BankAccountsScreen({
   connections?: BankConnectionView[];
   connectors?: BankConnectorDescriptor[];
   schedulerDisabled?: boolean;
+  initialNotice?: FeedNotice | null;
+  nowIso?: string;
   selectedWalletKey?: string;
 }) {
   const base = `/app/companies/${companyId}`;
@@ -58,6 +62,8 @@ export function BankAccountsScreen({
           connections={connections}
           connectors={connectors}
           schedulerDisabled={schedulerDisabled}
+          initialNotice={initialNotice}
+          nowIso={nowIso}
         />
       ) : null}
       {selected ? (

@@ -105,6 +105,12 @@ export async function ingestBankTransactions(
     syncBatchKey: string;
     importedAt: Date;
     transactions: readonly NormalizedBankTransaction[];
+    /**
+     * When set for a fully-covered window (e.g. Enable Banking overlap sync), detects previously
+     * imported rows in `[fromDate, toDate]` whose provider reference disappeared while a new row
+     * with the same signed amount appeared nearby, preventing silent duplication on reference re-generation.
+     */
+    reconcileCoverageWindow?: { fromDate: string; toDate: string } | null;
   },
 ): Promise<IngestCounts> {
   if (!params.transactions.length) {
@@ -202,6 +208,92 @@ export async function ingestBankTransactions(
     openNew.push(entry);
     if (!maxProcessedDate || tx.completedDate > maxProcessedDate) {
       maxProcessedDate = tx.completedDate;
+    }
+  }
+
+  // Detect provider reference re-generation / booking-date correction within the covered overlap
+  // window (and ±3-day boundary crossings with matching non-empty references):
+  // - Inside [fromDate, toDate]: if an existing stored row disappeared from this full-window fetch
+  //   AND a new row has the exact same signed minor-unit amount within 3 calendar days, abort for
+  //   manual reconciliation instead of silently duplicating money.
+  // - Just outside [fromDate, toDate] (±3 days): if an existing stored row has the same signed
+  //   minor-unit amount AND identical non-empty reference (catching booking-date shifts across the
+  //   window edge without false-positiving on consecutive-day identical purchases).
+  if (params.reconcileCoverageWindow && openNew.length > 0) {
+    const coverage = params.reconcileCoverageWindow;
+    const incomingIds = new Set(unique.map((entry) => entry.tx.externalId));
+    const padDate = (iso: string, delta: number) => {
+      const d = new Date(`${iso}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + delta);
+      return d.toISOString().slice(0, 10);
+    };
+    const searchFrom = padDate(coverage.fromDate, -3);
+    const searchTo = padDate(coverage.toDate, 3);
+    const storedNearby = await client.query<{
+      source_id: string;
+      completed_date: string;
+      amount_minor: string;
+      reference: string | null;
+    }>(
+      `SELECT source_id, completed_date::text,
+              evidence->'amount'->>'minorUnits' AS amount_minor,
+              evidence->>'reference' AS reference
+       FROM statement_transaction
+       WHERE company_id = $1
+         AND provider = $2
+         AND account = $3
+         AND currency = $4
+         AND completed_date BETWEEN $5::date AND $6::date`,
+      [
+        params.companyId,
+        params.provider,
+        params.accountName,
+        params.currency,
+        searchFrom,
+        searchTo,
+      ],
+    );
+    const missingInCoverage = storedNearby.rows.filter(
+      (row) =>
+        row.completed_date >= coverage.fromDate &&
+        row.completed_date <= coverage.toDate &&
+        !incomingIds.has(row.source_id),
+    );
+    const boundaryExisting = storedNearby.rows.filter(
+      (row) =>
+        (row.completed_date < coverage.fromDate || row.completed_date > coverage.toDate) &&
+        !incomingIds.has(row.source_id) &&
+        Boolean(row.reference?.trim()),
+    );
+    for (const { tx } of openNew) {
+      const txMinor = tx.amount.minorUnits.toString();
+      const txDayMs = Date.parse(`${tx.completedDate}T00:00:00Z`);
+      const possibleReplacement = missingInCoverage.find((missing) => {
+        if (missing.amount_minor !== txMinor) return false;
+        const missingMs = Date.parse(`${missing.completed_date}T00:00:00Z`);
+        return Math.abs(txDayMs - missingMs) <= 3 * 86_400_000;
+      });
+      if (possibleReplacement) {
+        throw new BankSyncError(
+          "conflict",
+          `Synced transaction on ${tx.completedDate} matches a previously imported entry (${possibleReplacement.completed_date}) whose bank reference changed and requires manual reconciliation.`,
+        );
+      }
+      const txRef = tx.reference.trim();
+      if (txRef) {
+        const boundaryMatch = boundaryExisting.find((existingRow) => {
+          if (existingRow.amount_minor !== txMinor) return false;
+          if ((existingRow.reference?.trim() ?? "") !== txRef) return false;
+          const existingMs = Date.parse(`${existingRow.completed_date}T00:00:00Z`);
+          return Math.abs(txDayMs - existingMs) <= 3 * 86_400_000;
+        });
+        if (boundaryMatch) {
+          throw new BankSyncError(
+            "conflict",
+            `Synced transaction on ${tx.completedDate} matches a previously imported entry (${boundaryMatch.completed_date}) whose booking date or bank reference changed and requires manual reconciliation.`,
+          );
+        }
+      }
     }
   }
 

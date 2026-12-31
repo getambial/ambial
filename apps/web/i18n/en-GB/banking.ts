@@ -128,9 +128,50 @@ export default {
   connectFeedDays: "Last {days} days",
   connectFeedDocsLink: "Provider setup docs",
   connectFeedSubmit: "Connect and sync",
+  connectFeedContinueToBank: "Continue to bank",
   connectFeedComingSoon: "Coming next",
+  connectFeedNotConfigured: "Not configured",
+  connectFeedCountryLabel: "Bank country",
+  connectFeedBankSearchLabel: "Choose your bank",
+  connectFeedBankSearchPlaceholder: "Search banks (e.g. Revolut, Monzo, Barclays, ING)",
+  connectFeedLoadingBanks: "Loading supported banks…",
+  connectFeedNoBanksMatch: "No banks match your search.",
+  connectFeedSelectedBank: "Selected bank: {name}",
+  connectFeedClearBank: "Change",
+  connectFeedAccountTypeLabel: "Account type",
+  connectFeedAccountTypeBusiness: "Business",
+  connectFeedAccountTypePersonal: "Personal",
+  connectFeedOAuthEnvHint:
+    "Set AMBIAL_ENABLE_BANKING_APP_ID and AMBIAL_ENABLE_BANKING_PRIVATE_KEY (or AMBIAL_ENABLE_BANKING_PRIVATE_KEY_PATH) on the server to enable Open Banking.",
   connectFeedSuccess:
     "Connected. {imported, plural, one {1 item imported.} other {# items imported.}} {duplicates, plural, one {1 duplicate skipped.} other {# duplicates skipped.}}",
+  oauthRenewedSuccess:
+    "Bank access renewed. {imported, plural, one {1 item imported.} other {# items imported.}} {duplicates, plural, one {1 duplicate skipped.} other {# duplicates skipped.}}",
+  oauthConnectedPartial:
+    "Bank connected with partial history. {imported, plural, one {1 item imported.} other {# items imported.}} {duplicates, plural, one {1 duplicate skipped.} other {# duplicates skipped.}} Check the sync note below.",
+  oauthRenewedPartial:
+    "Bank access renewed with partial history. {imported, plural, one {1 item imported.} other {# items imported.}} {duplicates, plural, one {1 duplicate skipped.} other {# duplicates skipped.}} Check the sync note below.",
+  oauthConnectedSyncFailed:
+    "Bank connected, but the initial sync failed. Review the error below and try Sync now.",
+  oauthRenewedSyncFailed:
+    "Bank access renewed, but the follow-up sync failed. Review the error below and try Sync now.",
+  oauthErrorCancelled: "Bank authorisation was cancelled. No changes were made.",
+  oauthErrorProvider: "Your bank returned an authorisation error. Please try connecting again.",
+  oauthErrorInvalid:
+    "The bank authorisation link expired or was invalid. Please start the connection again.",
+  oauthErrorAccountMismatch:
+    "The authorised bank accounts did not match this existing feed. Connect it as a new feed instead.",
+  oauthErrorAuthFailed:
+    "Your bank rejected the Open Banking session. Check account permissions and try again.",
+  oauthErrorUnsupportedAccounts:
+    "No supported GBP, EUR or USD accounts were authorised on that bank.",
+  oauthErrorConfig:
+    "Open Banking encryption or server configuration is incomplete. Check server environment variables.",
+  oauthErrorUnexpected: "Bank connection could not be completed. Please try again.",
+  feedConsentExpires: "Consent expires {date}",
+  feedConsentExpired: "Consent expired {date}",
+  renewAccess: "Renew access",
+  renewingAccess: "Redirecting…",
   syncNow: "Sync now",
   syncing: "Syncing…",
   disconnectFeed: "Disconnect",
