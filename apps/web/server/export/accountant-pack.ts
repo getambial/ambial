@@ -4,6 +4,7 @@ import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
 import { strToU8, type Zippable, zip } from "fflate";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
+import { isFeatureAccessible } from "../../lib/company-capabilities";
 import { isAppCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import { formatFinancialYearEnd } from "../../lib/financial-year";
@@ -11,6 +12,7 @@ import type { ReportPeriod } from "../../lib/reports";
 import type { ImportedStatementRow } from "../../lib/statement-import";
 import { cashValuation } from "../balance-sheet/cash-valuation";
 import { queryBalanceSheetSnapshot } from "../balance-sheet/store";
+import { readCompanyCapabilitiesInTx } from "../company-capabilities";
 import { companyReadOnly } from "../company-transaction";
 import { readLoanReport } from "../director-loans/report";
 import { queryStatementReport, queryTransactions } from "../imports/statement-store";
@@ -161,6 +163,10 @@ export function accountantPackStore(
         );
         const meta = metaResult.rows[0];
         if (!meta) throw new AccountantPackError("not-found", t("server.companyUnavailable"));
+        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId);
+        if (!capabilities) {
+          throw new AccountantPackError("not-found", t("server.companyUnavailable"));
+        }
 
         const pnlBase = await queryProfitAndLossSnapshot(client, companyId, period);
         const balanceSnapshot = await queryBalanceSheetSnapshot(client, companyId, period.to);
@@ -237,6 +243,7 @@ export function accountantPackStore(
 
         return {
           meta,
+          capabilities,
           pnlBase,
           balanceSnapshot,
           directorLoans,
@@ -250,6 +257,7 @@ export function accountantPackStore(
 
       const {
         meta,
+        capabilities,
         pnlBase,
         balanceSnapshot,
         directorLoans,
@@ -521,7 +529,7 @@ export function accountantPackStore(
         ]);
       }
       const includeDirectorLoans =
-        meta.business_type !== "sole-trader" || directorLoans.entries.length > 0;
+        isFeatureAccessible(capabilities.directorLoans.report) || directorLoans.entries.length > 0;
       if (includeDirectorLoans) {
         const directorLoansCsv = buildCsv(
           ["Row type", "Date", "Kind", "Description", "Currency", "Amount"],

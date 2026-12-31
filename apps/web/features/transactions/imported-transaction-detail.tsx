@@ -23,7 +23,7 @@ import {
   isVatApplicableForDate,
   suggestRuleMatchValue,
 } from "@/lib/bank-rules";
-import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
+import { isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
@@ -137,7 +137,7 @@ function ImportedOtherTransactionDetail({
     null,
   );
   const id = useId();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const [treatment, setTreatment] = useState("expense");
   const [treatmentNote, setTreatmentNote] = useState("");
   const [treatmentConfirmation, setTreatmentConfirmation] = useState<
@@ -148,16 +148,22 @@ function ImportedOtherTransactionDetail({
   const [localRepayment, setLocalRepayment] = useState(false);
   const repayment = row.directorLoanRepayment || localRepayment;
   const activeTreatment = row.treatment ?? null;
-  const ukLtd = supportsDirectorLoan(company.businessProfile);
-  const soleTrader = supportsOwnerEquity(company.businessProfile);
+  const canConfirmDividend = isActionAllowed(capabilities.dividends.create);
   const canRepay = Boolean(
-    row.repaymentEligible && ukLtd && !repayment && !row.expenseCategory && !activeTreatment,
+    row.repaymentEligible &&
+      isActionAllowed(capabilities.directorLoans.create) &&
+      !repayment &&
+      !row.expenseCategory &&
+      !activeTreatment,
   );
   const canDividend = Boolean(
-    !soleTrader && !activeTreatment && !repayment && row.eligibleTreatments?.includes("dividend"),
+    isActionVisible(capabilities.dividends.create) &&
+      !activeTreatment &&
+      !repayment &&
+      row.eligibleTreatments?.includes("dividend"),
   );
   const canOwnerDrawings = Boolean(
-    soleTrader &&
+    isActionAllowed(capabilities.ownerEquity.create) &&
       !activeTreatment &&
       !repayment &&
       row.eligibleTreatments?.includes("owner-drawings"),
@@ -165,7 +171,7 @@ function ImportedOtherTransactionDetail({
   const canTaxPayment = Boolean(
     !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
   );
-  const vatRates = company.vatSettings?.registered
+  const vatRates = isActionAllowed(capabilities.vat.record)
     ? getCountryVatRates(company.businessProfile?.countryCode)
     : [];
   const applicableReceiptVatRates = isVatApplicableForDate(company.vatSettings, row.completedDate)
@@ -267,7 +273,7 @@ function ImportedOtherTransactionDetail({
             <Button variant="primary" onClick={() => setRepaymentConfirmation(true)}>
               {t("transactions.reviewRepayment")}
             </Button>
-          ) : reviewingDividend && ukLtd ? (
+          ) : reviewingDividend && canConfirmDividend ? (
             <Button variant="primary" onClick={() => setTreatmentConfirmation("dividend")}>
               {t("transactions.reviewDividend")}
             </Button>
@@ -362,7 +368,7 @@ function ImportedOtherTransactionDetail({
             <p className="text-body">{t("transactions.repaymentReviewHelp")}</p>
           )}
           {reviewingDividend &&
-            (ukLtd ? (
+            (canConfirmDividend ? (
               <div className="grid gap-4">
                 <p className="text-body text-muted-foreground">{t("transactions.dividendHelp")}</p>
                 <TextField

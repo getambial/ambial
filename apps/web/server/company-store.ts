@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { type BusinessProfile, isBusinessProfile } from "../lib/business-profile";
+import { type CompanyRole, normalizeCompanyRole } from "../lib/company-capabilities";
 import { type AppCurrency, isAppCurrency } from "../lib/currencies";
 import {
   defaultFinancialYearEnd,
@@ -21,6 +22,7 @@ export type Company = {
   lockDate: string | null;
   reportingCurrency: AppCurrency;
   financialYearEnd: FinancialYearEnd;
+  role?: CompanyRole;
 };
 
 export type CreateCompanyOptions = {
@@ -34,27 +36,33 @@ const companyFields = `c.id, c.name, CASE WHEN c.country_code IS NULL THEN NULL
   jsonb_build_object('registered', c.vat_registered, 'effectiveFrom', c.vat_effective_from::text) AS "vatSettings",
   c.books_locked_through::text AS "lockDate",
   c.reporting_currency AS "reportingCurrency",
-  jsonb_build_object('month', c.financial_year_end_month, 'day', c.financial_year_end_day) AS "financialYearEnd"`;
+  jsonb_build_object('month', c.financial_year_end_month, 'day', c.financial_year_end_day) AS "financialYearEnd",
+  m.role AS "role"`;
+
+function mapCompanyRow(row: Omit<Company, "role"> & { role?: string }): Company {
+  const { role, ...rest } = row;
+  return role === undefined ? rest : { ...rest, role: normalizeCompanyRole(role) };
+}
 
 export function companyStore(database: Pool) {
   return {
     async listCompanies(userId: string): Promise<Company[]> {
-      const { rows } = await database.query<Company>(
+      const { rows } = await database.query<Omit<Company, "role"> & { role: string }>(
         `SELECT ${companyFields} FROM company c
          JOIN company_member m ON m.company_id = c.id
          WHERE m.user_id = $1 ORDER BY c.created_at, c.id`,
         [userId],
       );
-      return rows;
+      return rows.map(mapCompanyRow);
     },
     async getCompany(userId: string, companyId: string): Promise<Company | null> {
-      const { rows } = await database.query<Company>(
+      const { rows } = await database.query<Omit<Company, "role"> & { role: string }>(
         `SELECT ${companyFields} FROM company c
          JOIN company_member m ON m.company_id = c.id
          WHERE m.user_id = $1 AND c.id = $2`,
         [userId, companyId],
       );
-      return rows[0] ?? null;
+      return rows[0] ? mapCompanyRow(rows[0]) : null;
     },
     async createCompany(
       userId: string,
@@ -86,6 +94,7 @@ export function companyStore(database: Pool) {
         lockDate: null,
         reportingCurrency,
         financialYearEnd: { month: financialYearEnd.month, day: financialYearEnd.day },
+        role: "owner",
       };
       if (!company.name || company.name.length > 120) {
         throw new Error(t("server.companyNameInvalid"));

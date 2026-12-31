@@ -10,6 +10,7 @@ import {
 import { Button, Dialog, Feedback, Textarea } from "@/components/ui";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { isFeatureAccessible } from "@/lib/company-capabilities";
 import { CALENDAR_YEAR_END, financialYearContaining } from "@/lib/financial-year";
 import { formatDate } from "@/lib/format";
 import {
@@ -37,7 +38,8 @@ export function LockPeriodDialog({
   onUpdated: (summary: PeriodLockSummary) => void;
 }) {
   const { companyId, companyName, path } = useCompany();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
+  const canViewVatReturn = isFeatureAccessible(capabilities.vat.report);
   const reasonId = useId();
   const today = new Date().toISOString().slice(0, 10);
   const vatReturnHref = (() => {
@@ -185,15 +187,23 @@ export function LockPeriodDialog({
                   ) : null}
                   {readiness.data.unratedVatItems > 0 ? (
                     <li>
-                      <Link
-                        href={vatReturnHref}
-                        className="font-medium underline"
-                        onClick={onClose}
-                      >
-                        {t("company.lockDateReadinessUnratedVat", {
-                          count: readiness.data.unratedVatItems,
-                        })}
-                      </Link>
+                      {canViewVatReturn ? (
+                        <Link
+                          href={vatReturnHref}
+                          className="font-medium underline"
+                          onClick={onClose}
+                        >
+                          {t("company.lockDateReadinessUnratedVat", {
+                            count: readiness.data.unratedVatItems,
+                          })}
+                        </Link>
+                      ) : (
+                        <span>
+                          {t("company.lockDateReadinessUnratedVat", {
+                            count: readiness.data.unratedVatItems,
+                          })}
+                        </span>
+                      )}
                     </li>
                   ) : null}
                 </ul>

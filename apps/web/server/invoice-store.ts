@@ -1,3 +1,5 @@
+import { isBusinessProfile } from "@/lib/business-profile";
+import { canRecordVatOn } from "@/lib/company-capabilities";
 import { validateSellerLogo } from "@/lib/company-logo";
 import {
   validateAndNormalizePartyAddress,
@@ -140,13 +142,41 @@ async function assertCompanyInvoiceTaxRates(
     .flatMap((section) => section.lines)
     .filter((line) => line.tax !== undefined);
   if (!taxedLines.length) return;
-  const companyResult = await client.query<{ country_code: string | null }>(
-    "SELECT country_code FROM company WHERE id = $1",
+  const companyResult = await client.query<{
+    country_code: string | null;
+    business_type: string | null;
+    vat_registered: boolean;
+    vat_effective_from: string | null;
+  }>(
+    `SELECT country_code, business_type, vat_registered, vat_effective_from::text
+     FROM company
+     WHERE id = $1
+     FOR SHARE`,
     [companyId],
   );
-  const schedule = getCountryTaxSchedule(companyResult.rows[0]?.country_code ?? null);
-  if (!schedule) {
+  const company = companyResult.rows[0];
+  const schedule = getCountryTaxSchedule(company?.country_code ?? null);
+  if (!schedule || !company) {
     throw new InvoiceStoreError("validation", t("server.vatCountryRequired"));
+  }
+  const candidate =
+    company.country_code && company.business_type
+      ? { countryCode: company.country_code, businessType: company.business_type }
+      : null;
+  const businessProfile = isBusinessProfile(candidate) ? candidate : null;
+  if (
+    !canRecordVatOn(
+      {
+        businessProfile,
+        vatSettings: {
+          registered: company.vat_registered,
+          effectiveFrom: company.vat_effective_from,
+        },
+      },
+      draft.issueDate,
+    )
+  ) {
+    throw new InvoiceStoreError("validation", t("server.vatRateInvalid"));
   }
   for (const line of taxedLines) {
     const rate = line.tax ? schedule.get(line.tax.rateId) : undefined;
@@ -351,6 +381,7 @@ export function invoiceStore(database: Pool) {
         }
         const issued = validated(() => issueInvoice(row.terms, expected, new Date()));
         if (row.number) return record(row);
+        await assertCompanyInvoiceTaxRates(client, companyId, issued);
         assertDatesAfterLock(
           lockDate,
           issued.issueDate,

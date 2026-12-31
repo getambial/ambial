@@ -14,6 +14,7 @@ import { MAX_RATE_AGE_DAYS } from "@ambial/core/reporting";
 import { calculateUkVatReturn, type UkVatReturnEntry, ukVatSchedule } from "@ambial/countries/gb";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
+import { isFeatureAccessible } from "../../lib/company-capabilities";
 import { resolveAddressCountryCode } from "../../lib/country-packs";
 import { isValidDateRange } from "../../lib/date-range";
 import type { ReportPeriod } from "../../lib/reports";
@@ -23,6 +24,7 @@ import type {
   VatReturnMissingFxItem,
   VatReturnUnratedItem,
 } from "../../lib/vat";
+import { readCompanyCapabilitiesInTx } from "../company-capabilities";
 import { InvoiceStoreError } from "../invoice-store";
 import { loadEcbRates } from "../reporting/fx";
 import { parameters, pendingReviewCount } from "../reporting/queries";
@@ -86,6 +88,10 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
         );
         const company = membership.rows[0];
         if (!company) throw new InvoiceStoreError("not-found", t("server.companyUnavailable"));
+        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId);
+        if (!capabilities || !isFeatureAccessible(capabilities.vat.report)) {
+          throw new InvoiceStoreError("not-found", t("server.companyUnavailable"));
+        }
         if (!isValidDateRange(period, "9999-12-31")) {
           throw new InvoiceStoreError("validation", t("server.dateRangeInvalid"));
         }

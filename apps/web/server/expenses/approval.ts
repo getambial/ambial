@@ -4,6 +4,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { type Money, serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
+import { isBusinessProfile } from "../../lib/business-profile";
+import { canRecordVatOn } from "../../lib/company-capabilities";
 import {
   type ApprovedExpense,
   MAX_EXPENSE_DESCRIPTION_LENGTH,
@@ -60,6 +62,7 @@ export async function resolveExpenseVat(
   companyId: string,
   gross: Money,
   vatRateId: string | undefined,
+  expenseDate: string,
 ): Promise<ExpenseVatBreakdown | null> {
   if (vatRateId === undefined) return null;
   if (typeof vatRateId !== "string") {
@@ -67,11 +70,40 @@ export async function resolveExpenseVat(
   }
   const trimmed = vatRateId.trim();
   if (!trimmed) return null;
-  const companyRow = await client.query<{ country_code: string | null }>(
-    "SELECT country_code FROM company WHERE id = $1",
+  const companyRow = await client.query<{
+    country_code: string | null;
+    business_type: string | null;
+    vat_registered: boolean;
+    vat_effective_from: string | null;
+  }>(
+    `SELECT country_code, business_type, vat_registered, vat_effective_from::text
+     FROM company
+     WHERE id = $1
+     FOR SHARE`,
     [companyId],
   );
-  const rate = getCountryVatRate(companyRow.rows[0]?.country_code ?? null, trimmed);
+  const company = companyRow.rows[0];
+  const candidate =
+    company?.country_code && company?.business_type
+      ? { countryCode: company.country_code, businessType: company.business_type }
+      : null;
+  const businessProfile = isBusinessProfile(candidate) ? candidate : null;
+  if (
+    !company ||
+    !canRecordVatOn(
+      {
+        businessProfile,
+        vatSettings: {
+          registered: company.vat_registered,
+          effectiveFrom: company.vat_effective_from,
+        },
+      },
+      expenseDate,
+    )
+  ) {
+    throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
+  }
+  const rate = getCountryVatRate(company.country_code, trimmed);
   if (!rate) {
     throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
   }
@@ -96,7 +128,13 @@ export async function insertExpense(
 ): Promise<ApprovedExpense> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
-  const vat = await resolveExpenseVat(client, companyId, amount, input.vatRateId);
+  const vat = await resolveExpenseVat(
+    client,
+    companyId,
+    amount,
+    input.vatRateId,
+    row.evidence.completedDate,
+  );
   const serialized = serializeMoney(amount);
   const bankRuleId = ruleAttribution?.ruleId ?? null;
   const bankRuleName = ruleAttribution?.ruleName ?? null;

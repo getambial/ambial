@@ -8,12 +8,15 @@ import {
 } from "./index.ts";
 
 function makePack(overrides: Partial<CountryPack> = {}): CountryPack {
+  const code = overrides.countryCode ?? "GB";
+  const prefix = code.toLowerCase();
   return {
-    countryCode: "GB",
+    countryCode: code,
     name: "United Kingdom",
     defaultCurrency: "GBP",
     defaultLocale: "en-GB",
     defaultFiscalYearEnd: { month: 3, day: 31 },
+    taxSystem: "vat",
     entityTypes: [
       {
         id: "ltd",
@@ -22,6 +25,7 @@ function makePack(overrides: Partial<CountryPack> = {}): CountryPack {
           createChartOfAccounts([
             { id: "bank", code: "1000", name: "Bank", type: "asset", currency: "GBP" },
           ]),
+        capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
       },
     ],
     taxSchedule: createTaxSchedule([
@@ -43,6 +47,7 @@ function makePack(overrides: Partial<CountryPack> = {}): CountryPack {
         validate: (v) => ({ valid: true, normalized: v.trim().toUpperCase() }),
       },
     ],
+    modules: [`${prefix}:vat-return`],
     ...overrides,
   };
 }
@@ -144,12 +149,74 @@ describe("createCountryPackRegistry", () => {
         createCountryPackRegistry([
           makePack({
             entityTypes: [
-              { id: "ltd", label: "A", defaultChartOfAccounts: () => createChartOfAccounts([]) },
-              { id: "ltd", label: "B", defaultChartOfAccounts: () => createChartOfAccounts([]) },
+              {
+                id: "ltd",
+                label: "A",
+                defaultChartOfAccounts: () => createChartOfAccounts([]),
+                capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+              },
+              {
+                id: "ltd",
+                label: "B",
+                defaultChartOfAccounts: () => createChartOfAccounts([]),
+                capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+              },
             ],
           }),
         ]),
       "duplicate-entity-type-id",
+    );
+    expectCode(
+      () => createCountryPackRegistry([makePack({ taxSystem: "gst" as never })]),
+      "invalid-tax-system",
+    );
+    expectCode(
+      () =>
+        createCountryPackRegistry([
+          makePack({
+            entityTypes: [
+              {
+                id: "ltd",
+                label: "A",
+                defaultChartOfAccounts: () => createChartOfAccounts([]),
+                capabilities: { directorLoan: true, dividends: "yes" as never, ownerEquity: false },
+              },
+            ],
+          }),
+        ]),
+      "invalid-entity-capabilities",
+    );
+    // Rejects wrong country namespace, malformed format, and duplicates across pack & entity modules.
+    expectCode(
+      () =>
+        createCountryPackRegistry([makePack({ countryCode: "NL", modules: ["gb:vat-return"] })]),
+      "invalid-module-id",
+    );
+    expectCode(
+      () => createCountryPackRegistry([makePack({ modules: ["gb:Bad_Id"] })]),
+      "invalid-module-id",
+    );
+    expectCode(
+      () => createCountryPackRegistry([makePack({ modules: ["gb:vat-return", "gb:vat-return"] })]),
+      "duplicate-module-id",
+    );
+    expectCode(
+      () =>
+        createCountryPackRegistry([
+          makePack({
+            modules: ["gb:vat-return"],
+            entityTypes: [
+              {
+                id: "ltd",
+                label: "Ltd",
+                defaultChartOfAccounts: () => createChartOfAccounts([]),
+                capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+                modules: ["gb:vat-return"],
+              },
+            ],
+          }),
+        ]),
+      "duplicate-module-id",
     );
     expectCode(
       () => createCountryPackRegistry([makePack({ name: "   " })]),
@@ -168,7 +235,14 @@ describe("createCountryPackRegistry", () => {
       () =>
         createCountryPackRegistry([
           makePack({
-            entityTypes: [{ id: "", label: "Bad", defaultChartOfAccounts: null as never }],
+            entityTypes: [
+              {
+                id: "",
+                label: "Bad",
+                defaultChartOfAccounts: null as never,
+                capabilities: { directorLoan: false, dividends: false, ownerEquity: false },
+              },
+            ],
           }),
         ]),
       "invalid-country-pack",
@@ -231,5 +305,44 @@ describe("createCountryPackRegistry", () => {
     });
     expect(registry.getFields("GB").map((f) => f.id)).toEqual(["postcode"]);
     expect(Object.isFrozen(registry.getFields("GB"))).toBe(true);
+  });
+
+  it("resolves country-scoped and entity-scoped modules independently across countries", () => {
+    const nl = makePack({
+      countryCode: "NL",
+      name: "Netherlands",
+      defaultCurrency: "EUR",
+      modules: ["nl:btw-return", "nl:kor"],
+      entityTypes: [
+        {
+          id: "nl-bv",
+          label: "BV",
+          defaultChartOfAccounts: () => createChartOfAccounts([]),
+          capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+        },
+        {
+          id: "nl-eenmanszaak",
+          label: "Eenmanszaak",
+          defaultChartOfAccounts: () => createChartOfAccounts([]),
+          capabilities: { directorLoan: false, dividends: false, ownerEquity: true },
+          modules: ["nl:urencriterium"],
+        },
+      ],
+    });
+    const gb = makePack({ countryCode: "GB", modules: ["gb:vat-return"] });
+    const registry = createCountryPackRegistry([nl, gb]);
+
+    expect(registry.getModules("NL")).toEqual(["nl:btw-return", "nl:kor"]);
+    expect(registry.getModules("NL", "nl-bv")).toEqual(["nl:btw-return", "nl:kor"]);
+    expect(registry.getModules("NL", "nl-eenmanszaak")).toEqual([
+      "nl:btw-return",
+      "nl:kor",
+      "nl:urencriterium",
+    ]);
+    expect(registry.hasModule("NL", "nl:urencriterium", "nl-eenmanszaak")).toBe(true);
+    expect(registry.hasModule("NL", "nl:urencriterium", "nl-bv")).toBe(false);
+    expect(registry.hasModule("GB", "nl:kor")).toBe(false);
+    expect(registry.hasModule("GB", "gb:vat-return")).toBe(true);
+    expect(registry.getModules("US")).toEqual([]);
   });
 });

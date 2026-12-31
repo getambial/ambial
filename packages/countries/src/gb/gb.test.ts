@@ -54,6 +54,20 @@ describe("gbCountryPack and default UK charts of accounts", () => {
     const registry = createCountryPackRegistry([gbCountryPack]);
     expect(registry.get("GB")?.defaultCurrency).toBe("GBP");
     expect(registry.get("GB")?.defaultFiscalYearEnd).toEqual({ month: 3, day: 31 });
+    expect(registry.get("GB")?.taxSystem).toBe("vat");
+    expect(registry.hasModule("GB", "gb:vat-return")).toBe(true);
+    expect(registry.get("GB")?.entityTypes.find((e) => e.id === "uk-ltd")?.capabilities).toEqual({
+      directorLoan: true,
+      dividends: true,
+      ownerEquity: false,
+    });
+    expect(
+      registry.get("GB")?.entityTypes.find((e) => e.id === "uk-sole-trader")?.capabilities,
+    ).toEqual({
+      directorLoan: false,
+      dividends: false,
+      ownerEquity: true,
+    });
     expect(allCountryPacks.map((p) => p.countryCode)).toEqual(["GB"]);
     expect(createDefaultCountryPackRegistry().get("GB")?.countryCode).toBe("GB");
     expect(registry.getFields("GB", "company").map((f) => f.id)).toEqual([

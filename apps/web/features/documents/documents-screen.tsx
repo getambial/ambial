@@ -28,7 +28,7 @@ import { PersonalExpenseDialog } from "@/features/personal-expenses/personal-exp
 import { CompanyPage } from "@/features/shell/company-page";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
-import { supportsDirectorLoan } from "@/lib/business-profile";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense } from "@/lib/personal-expenses";
@@ -64,8 +64,8 @@ export function DocumentsScreen({
   fxRates?: FxRateInput[];
 }) {
   const { companyId, companyName } = useCompany();
-  const { company } = useShell();
-  const canRecordPersonalExpense = supportsDirectorLoan(company.businessProfile);
+  const { capabilities } = useShell();
+  const canRecordPersonalExpense = isActionAllowed(capabilities.personalExpenses.create);
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();

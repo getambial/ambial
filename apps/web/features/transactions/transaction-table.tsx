@@ -19,7 +19,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import type { BankRuleMatch } from "@/lib/bank-rules";
-import { supportsDirectorLoan } from "@/lib/business-profile";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { isDateLocked } from "@/lib/period-locks";
 import { type CategorySuggestion, suggestCategoryForSelection } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
@@ -66,11 +66,11 @@ export function TransactionTable({
   const [checked, setChecked] = useState(new Set<string>());
   const lastToggledRef = useRef<string | null>(null);
   const shiftKeyRef = useRef(false);
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const unlocked = (row: ImportedStatementRow) =>
     !isDateLocked(row.completedDate, company.lockDate);
   const expenses = review ? rows.filter((row) => unlocked(row) && canReviewExpense(row)) : [];
-  const deposits = supportsDirectorLoan(company.businessProfile)
+  const deposits = isActionAllowed(capabilities.directorLoans.create)
     ? rows.filter((row) => unlocked(row) && canReviewDeposit(row))
     : [];
   const approvedExpenses = review

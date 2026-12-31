@@ -414,7 +414,16 @@ const registry = createCountryPackRegistry([
     defaultCurrency: "GBP",
     defaultLocale: "en-GB",
     defaultFiscalYearEnd: { month: 12, day: 31 },
-    entityTypes: [{ id: "std", label: "Standard", defaultChartOfAccounts: () => chart }],
+    taxSystem: "vat",
+    entityTypes: [
+      {
+        id: "std",
+        label: "Standard",
+        defaultChartOfAccounts: () => chart,
+        capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+        modules: ["xx:entity-tool"],
+      },
+    ],
     taxSchedule: schedule,
     fields: [
       {
@@ -425,6 +434,13 @@ const registry = createCountryPackRegistry([
         validate: (v) => ({ valid: true, normalized: v.trim().toUpperCase() }),
       },
     ],
+    modules: ["xx:vat-return"],
   },
 ]);
-if (!registry.has("XX")) throw new Error("Expected XX country pack in registry.");
+if (
+  !registry.has("XX") ||
+  !registry.hasModule("XX", "xx:vat-return") ||
+  !registry.hasModule("XX", "xx:entity-tool", "std")
+) {
+  throw new Error("Expected XX country pack and modules in registry.");
+}

@@ -12,8 +12,12 @@ import { ukPostcodeField, validateUkUtr, validateUkVatNumber } from "@ambial/cou
 import { calculateUkVatReturn, ukVatRates } from "@ambial/countries/gb/vat";
 
 const defaultRegistry = createDefaultCountryPackRegistry();
-if (defaultRegistry.get("GB")?.defaultCurrency !== "GBP") {
-  throw new Error("Expected GB pack in default registry.");
+if (
+  defaultRegistry.get("GB")?.defaultCurrency !== "GBP" ||
+  defaultRegistry.get("GB")?.taxSystem !== "vat" ||
+  !defaultRegistry.hasModule("GB", "gb:vat-return")
+) {
+  throw new Error("Expected GB pack, VAT system, and gb:vat-return module in default registry.");
 }
 if (allCountryPacks.length !== 1) {
   throw new Error("Expected 1 country pack.");

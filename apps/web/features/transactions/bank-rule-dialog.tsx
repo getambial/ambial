@@ -28,6 +28,7 @@ import {
   parseRuleAmountBound,
   previewBankRuleDraft,
 } from "@/lib/bank-rules";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { appCurrencies } from "@/lib/currencies";
 import { type ExpenseCategoryChoice, MAX_EXPENSE_DESCRIPTION_LENGTH } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
@@ -68,8 +69,8 @@ export function BankRuleDialog({
   onSaved: (saved: BankRule, mode: "create" | "update") => void;
 }) {
   const id = useId();
-  const { company } = useShell();
-  const vatRates = company.vatSettings?.registered
+  const { company, capabilities } = useShell();
+  const vatRates = isActionAllowed(capabilities.vat.record)
     ? getCountryVatRates(company.businessProfile?.countryCode)
     : [];
 

@@ -20,7 +20,7 @@ import { CompanyPage } from "@/features/shell/company-page";
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { type BankRule, planBankRuleMatches } from "@/lib/bank-rules";
-import { supportsDirectorLoan } from "@/lib/business-profile";
+import { isActionAllowed, isFeatureAccessible } from "@/lib/company-capabilities";
 import {
   buildMerchantCategoryHistory,
   suggestCategoryForTransaction,
@@ -73,9 +73,11 @@ export function TransactionsScreen({
   const periodPersonalExpenses = personalExpenses.filter((expense) =>
     matchesTransactionPeriod(expense.date, period),
   );
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const companyName = company.name;
-  const eligible = supportsDirectorLoan(company.businessProfile);
+  const canRecordPersonalExpense = isActionAllowed(capabilities.personalExpenses.create);
+  const showPersonalExpenses =
+    isFeatureAccessible(capabilities.personalExpenses.view) || personalExpenses.length > 0;
   const router = useRouter();
   const [recording, setRecording] = useState(false);
   const [ruleDialog, setRuleDialog] = useState<
@@ -87,8 +89,7 @@ export function TransactionsScreen({
     null,
   );
   const view =
-    (eligible || personalExpenses.length > 0) &&
-    (params.get("personalExpense") || params.get("view") === "personal")
+    showPersonalExpenses && (params.get("personalExpense") || params.get("view") === "personal")
       ? "personal"
       : params.get("view") === "review"
         ? "review"
@@ -224,7 +225,7 @@ export function TransactionsScreen({
         title={t("transactions.transactions")}
         actions={
           <>
-            {eligible && (
+            {canRecordPersonalExpense && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -279,7 +280,7 @@ export function TransactionsScreen({
         items={[
           { id: "review", label: t("transactions.reviewTab", { count: pendingCount }) },
           { id: "all", label: t("transactions.allTab", { count: periodTransactions.length }) },
-          ...(eligible || personalExpenses.length
+          ...(showPersonalExpenses
             ? [
                 {
                   id: "personal",

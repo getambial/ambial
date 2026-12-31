@@ -14,6 +14,7 @@ import {
   type BankRuleMatch,
   isVatApplicableForDate,
 } from "@/lib/bank-rules";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import { suggestExpenseHintsFromReceipts } from "@/lib/receipt-matching";
 import type { Receipt } from "@/lib/receipts";
@@ -40,13 +41,13 @@ export function BankRuleBatchDialog({
 }) {
   const consentId = useId();
   const router = useRouter();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const vatRates = useMemo(
     () =>
-      company.vatSettings?.registered
+      isActionAllowed(capabilities.vat.record)
         ? getCountryVatRates(company.businessProfile?.countryCode)
         : [],
-    [company.vatSettings?.registered, company.businessProfile?.countryCode],
+    [capabilities.vat.record, company.businessProfile?.countryCode],
   );
 
   const [uncheckedIds, setUncheckedIds] = useState<ReadonlySet<string>>(() => new Set());

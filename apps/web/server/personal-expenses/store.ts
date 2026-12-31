@@ -127,6 +127,7 @@ export function personalExpenseStore(database: Pool) {
           companyId,
           deserializeMoney(details.amount),
           details.vatRateId,
+          details.date,
         );
         const id = randomUUID();
         await client.query(

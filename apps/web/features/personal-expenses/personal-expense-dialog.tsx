@@ -10,6 +10,7 @@ import { ReceiptPreview } from "@/features/documents/receipt-preview";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -34,9 +35,10 @@ export function PersonalExpenseDialog({
 }) {
   const id = useId();
   const shell = useOptionalShell();
-  const vatRates = shell?.company.vatSettings?.registered
-    ? getCountryVatRates(shell.company.businessProfile?.countryCode)
-    : [];
+  const vatRates =
+    shell && isActionAllowed(shell.capabilities.vat.record)
+      ? getCountryVatRates(shell.company.businessProfile?.countryCode)
+      : [];
   const lockDate = shell?.company.lockDate ?? null;
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
