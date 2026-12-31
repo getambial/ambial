@@ -151,6 +151,8 @@ export function DocumentsScreen({
   }
   function update(changes: Record<string, string | undefined>) {
     setDialog(null);
+    setNotice("");
+    setError("");
     router.replace(href(changes), { scroll: false });
   }
   function changed(receipt: Receipt) {
@@ -463,7 +465,10 @@ export function DocumentsScreen({
                 onQuickLinkSuggested={(suggestedTx) => quickLinkSuggested(selected, suggestedTx)}
                 onDismissSuggested={(suggestedTxId) => dismissSuggested(selected, suggestedTxId)}
                 onUnlink={() => setDialog("unlink")}
-                onMetadataChanged={(message) => setNotice(message)}
+                onMetadataChanged={(message) => {
+                  setError("");
+                  setNotice(message);
+                }}
               />
             </div>
           )}
@@ -481,19 +486,22 @@ export function DocumentsScreen({
             onChanged={changed}
           />
         )}
-        {dialog === "batch" && matchPlan.matches.length > 0 && (
+        {dialog === "batch" && (
           <ReceiptBatchMatchDialog
-            key={matchPlan.matches.map((m) => `${m.receipt.id}:${m.transaction.id}`).join(",")}
             companyId={companyId}
             companyName={companyName}
             matches={matchPlan.matches}
             onClose={() => setDialog(null)}
             onLinked={(linkedCount) => {
               setDialog(null);
-              setNotice(t("documents.batchMatchLinked", { count: linkedCount }));
+              if (linkedCount > 0) {
+                setError("");
+                setNotice(t("documents.batchMatchLinked", { count: linkedCount }));
+              }
               router.refresh();
             }}
             onDismissed={() => {
+              setError("");
               setNotice(t("documents.suggestionDismissed"));
               router.refresh();
             }}

@@ -160,10 +160,52 @@ describe("parseReceiptMetadata", () => {
     const parsed = parseReceiptMetadata(text, "stationery.pdf");
     expect(parsed?.total).toEqual({ currency: "GBP", minorUnits: "1700" });
   });
+
+  it("handles trailing numbers on the same line, French space grouping, CNY/JPY yen, and ambiguous 3-decimal commas", () => {
+    // Trailing numbers after spaces must not corrupt the parsed total.
+    expect(parseReceiptMetadata("Acme Ltd\nTotal: £120.00 20% VAT", "acme.pdf")?.total).toEqual({
+      currency: "GBP",
+      minorUnits: "12000",
+    });
+    expect(parseReceiptMetadata("Acme Ltd\nTotal: £10.00 12.00", "acme2.pdf")?.total).toEqual({
+      currency: "GBP",
+      minorUnits: "1000",
+    });
+    expect(parseReceiptMetadata("Tokyo Co\nTotal: JPY 15000 2026", "jp.pdf")?.total).toEqual({
+      currency: "JPY",
+      minorUnits: "15000",
+    });
+
+    // French space thousands + comma decimal.
+    expect(parseReceiptMetadata("Paris Studio\nTotal 1 250,50 €", "paris.pdf")?.total).toEqual({
+      currency: "EUR",
+      minorUnits: "125050",
+    });
+
+    // `¥` distinguishes 2-decimal CNY from 0-decimal JPY.
+    expect(parseReceiptMetadata("Shanghai Supply\nTotal ¥120.00", "cn.pdf")?.total).toEqual({
+      currency: "CNY",
+      minorUnits: "12000",
+    });
+    expect(parseReceiptMetadata("Osaka Supply\nTotal ¥15,000", "jp2.pdf")?.total).toEqual({
+      currency: "JPY",
+      minorUnits: "15000",
+    });
+
+    // Ambiguous `KWD 1,250` must not silently scale by 1/1000 into 1.250 KWD.
+    expect(parseReceiptMetadata("Gulf Co\nTotal KWD 1,250", "kwd.pdf")?.total).toBeUndefined();
+
+    // Mentioning "Refund policy" must not misclassify a purchase invoice as a refund.
+    const policyInvoice = parseReceiptMetadata(
+      "Acme Ltd\nInvoice Date: 2026-04-10\nRefund policy: 30 days\nTotal £50.00",
+      "policy.pdf",
+    );
+    expect(policyInvoice?.documentKind).toBeUndefined();
+  });
 });
 
 describe("normalizeManualReceiptMetadata", () => {
-  it("normalises manual edits with exact minor units and rejects invalid VAT/dates/totals", () => {
+  it("normalises manual edits with exact minor units and rejects invalid types, standalone VAT, dates, and totals", () => {
     expect(
       normalizeManualReceiptMetadata({
         supplier: "  Hetzner Online GmbH  ",
@@ -191,5 +233,14 @@ describe("normalizeManualReceiptMetadata", () => {
     expect(() =>
       normalizeManualReceiptMetadata({ currency: "GBP", totalAmount: "10.00", vatAmount: "10.00" }),
     ).toThrow(/smaller than the receipt total/i);
+    expect(() => normalizeManualReceiptMetadata({ currency: "GBP", vatAmount: "5.00" })).toThrow(
+      /receipt total before setting a VAT amount/i,
+    );
+    expect(() => normalizeManualReceiptMetadata({ supplier: 123 as unknown as string })).toThrow(
+      /must be text/i,
+    );
+    expect(() =>
+      normalizeManualReceiptMetadata({ totalAmount: 45 as unknown as string, currency: "GBP" }),
+    ).toThrow(/must be text/i);
   });
 });

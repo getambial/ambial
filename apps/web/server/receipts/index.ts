@@ -48,9 +48,6 @@ export function dismissReceiptMatch(
 ) {
   return store().dismissReceiptMatch(userId, companyId, receiptId, transactionId);
 }
-export function clearReceiptMatchDismissals(userId: string, companyId: string, receiptId: string) {
-  return store().clearReceiptMatchDismissals(userId, companyId, receiptId);
-}
 export function updateReceiptMetadata(
   userId: string,
   companyId: string,

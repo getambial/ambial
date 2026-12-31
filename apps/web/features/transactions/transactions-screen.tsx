@@ -361,7 +361,7 @@ export function TransactionsScreen({
                       companyName={companyName}
                       categories={categories}
                       receipts={receipts}
-                      receiptSuggestions={receiptMatchPlan.byTransactionId.get(selected.id)}
+                      receiptSuggestions={receiptMatchPlan.byTransactionId.get(selected.id) ?? []}
                       row={selected}
                       suggestedCategory={selectedCategorySuggestion}
                       onClose={() => update({ item: undefined })}

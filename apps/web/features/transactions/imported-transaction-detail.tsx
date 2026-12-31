@@ -389,24 +389,33 @@ function ImportedOtherTransactionDetail({
             !reviewingDividend &&
             !reviewingOwnerDrawings &&
             !reviewingTaxPayment && (
-              <ExpenseReviewFields
-                categories={categories}
-                category={category}
-                onCategoryChange={setCategory}
-                suggestionHint={
-                  suggestedCategory && category === suggestedCategory.categoryId
-                    ? t("transactions.suggestedFromHistory", {
-                        count: suggestedCategory.matchCount,
-                      })
-                    : undefined
-                }
-                description={expenseDescription}
-                onDescriptionChange={setExpenseDescription}
-                vatRates={vatRates}
-                vatRateId={vatRateId}
-                onVatRateChange={setVatRateId}
-                amount={expense}
-              />
+              <div className="grid gap-2">
+                <ExpenseReviewFields
+                  categories={categories}
+                  category={category}
+                  onCategoryChange={setCategory}
+                  suggestionHint={
+                    suggestedCategory && category === suggestedCategory.categoryId
+                      ? t("transactions.suggestedFromHistory", {
+                          count: suggestedCategory.matchCount,
+                        })
+                      : undefined
+                  }
+                  description={expenseDescription}
+                  onDescriptionChange={setExpenseDescription}
+                  vatRates={vatRates}
+                  vatRateId={vatRateId}
+                  onVatRateChange={setVatRateId}
+                  amount={expense}
+                />
+                {((receiptHints.vatRateId && vatRateId === receiptHints.vatRateId) ||
+                  (receiptHints.description &&
+                    expenseDescription === receiptHints.description)) && (
+                  <p className="text-caption text-muted-foreground">
+                    {t("transactions.receiptPrefilledHint")}
+                  </p>
+                )}
+              </div>
             )}
           {row.expenseCategory ? (
             <SummaryList

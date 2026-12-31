@@ -106,6 +106,24 @@ describe.skipIf(!databaseUrl)("Smart receipt matching persistence and concurrenc
     );
     await store.setReceiptLink(user, companyId, rAlreadyLinked.id, null, tx3);
 
+    // Malformed non-object entry rejected with validation error (never 500 TypeError).
+    await expect(
+      store.linkReceiptBatch(user, companyId, [
+        null as unknown as {
+          receiptId: string;
+          expectedTransactionId: null;
+          transactionId: string;
+        },
+      ]),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Non-member rejected on batch link.
+    await expect(
+      store.linkReceiptBatch(outsider, companyId, [
+        { receiptId: rGood.id, expectedTransactionId: null, transactionId: tx1 },
+      ]),
+    ).rejects.toMatchObject({ code: "not-found" });
+
     // Duplicate transactionId rejected before writes.
     await expect(
       store.linkReceiptBatch(user, companyId, [
@@ -160,8 +178,17 @@ describe.skipIf(!databaseUrl)("Smart receipt matching persistence and concurrenc
     const r = await store.uploadReceipt(user, companyId, pdfFile("editable.pdf", "ed1"));
     expect(r.extracted?.extractorId).toBe("fake-local");
 
-    // Non-member rejected.
+    // Non-member rejected across all matching & metadata operations.
     await expect(store.dismissReceiptMatch(outsider, companyId, r.id, tx1)).rejects.toMatchObject({
+      code: "not-found",
+    });
+    await expect(store.listReceiptMatchDismissals(outsider, companyId)).rejects.toMatchObject({
+      code: "not-found",
+    });
+    await expect(
+      store.updateReceiptMetadata(outsider, companyId, r.id, { supplier: "Blocked" }),
+    ).rejects.toMatchObject({ code: "not-found" });
+    await expect(store.rescanReceiptMetadata(outsider, companyId, r.id)).rejects.toMatchObject({
       code: "not-found",
     });
 
@@ -177,6 +204,16 @@ describe.skipIf(!databaseUrl)("Smart receipt matching persistence and concurrenc
         (d) => d.receiptId === r.id && d.transactionId === tx1,
       ),
     ).toBe(true);
+
+    // Direct single-link via setReceiptLink also clears the matching dismissal.
+    await store.setReceiptLink(user, companyId, r.id, null, tx1);
+    expect(
+      (await store.listReceiptMatchDismissals(user, companyId)).some(
+        (d) => d.receiptId === r.id && d.transactionId === tx1,
+      ),
+    ).toBe(false);
+    await store.setReceiptLink(user, companyId, r.id, tx1, null);
+    await store.dismissReceiptMatch(user, companyId, r.id, tx1);
 
     // Updating metadata validates inputs, persists source: "manual", and clears stale dismissals.
     await expect(

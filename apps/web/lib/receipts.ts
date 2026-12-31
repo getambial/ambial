@@ -55,53 +55,69 @@ function isValidIsoCalendarDate(value: string): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function optionalTrimmedString(value: unknown, fieldName: string): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") {
+    throw new Error(`${fieldName} must be text.`);
+  }
+  return value.trim();
+}
+
 /**
  * Validates and normalises user-edited receipt metadata using exact `bigint` minor units.
- * Returns `null` when all fields are cleared, or throws an Error with a clear validation message.
+ * Rejects malformed non-string field types instead of silently clearing data.
+ * Returns `null` when all fields are explicitly cleared.
  */
 export function normalizeManualReceiptMetadata(
   input: ReceiptMetadataUpdateInput,
 ): ReceiptExtractedMetadata | null {
-  const supplier = typeof input.supplier === "string" ? input.supplier.trim() : "";
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Receipt details must be an object.");
+  }
+
+  const supplier = optionalTrimmedString(input.supplier, "Supplier");
   if (supplier.length > 120) {
     throw new Error("Supplier name must be 120 characters or fewer.");
   }
 
-  const date = typeof input.date === "string" ? input.date.trim() : "";
+  const date = optionalTrimmedString(input.date, "Date");
   if (date && !isValidIsoCalendarDate(date)) {
     throw new Error("Receipt date must be a valid YYYY-MM-DD calendar date.");
   }
 
-  const reference = typeof input.reference === "string" ? input.reference.trim() : "";
+  const reference = optionalTrimmedString(input.reference, "Reference");
   if (reference.length > 64) {
     throw new Error("Reference must be 64 characters or fewer.");
   }
 
-  const rawTotal = typeof input.totalAmount === "string" ? input.totalAmount.trim() : "";
-  const rawVat = typeof input.vatAmount === "string" ? input.vatAmount.trim() : "";
-  const rawCurrency = typeof input.currency === "string" ? input.currency.trim().toUpperCase() : "";
+  const rawTotal = optionalTrimmedString(input.totalAmount, "Total amount");
+  const rawVat = optionalTrimmedString(input.vatAmount, "VAT amount");
+  const rawCurrency = optionalTrimmedString(input.currency, "Currency").toUpperCase();
 
   let total: SerializedMoney | undefined;
   let vat: SerializedMoney | undefined;
 
-  if (rawTotal || rawVat) {
+  if (rawVat && !rawTotal) {
+    throw new Error("Enter the receipt total before setting a VAT amount.");
+  }
+
+  if (rawTotal) {
     if (!rawCurrency || !isCurrency(rawCurrency)) {
       throw new Error("Choose a supported ISO currency for the receipt amount.");
     }
     const currency: Currency = rawCurrency;
-    if (rawTotal) {
-      const parsedTotal = parseMoney(rawTotal, currency);
-      if (parsedTotal.minorUnits <= 0n) {
-        throw new Error("Receipt total must be greater than zero.");
-      }
-      total = serializeMoney(parsedTotal);
+    const parsedTotal = parseMoney(rawTotal, currency);
+    if (parsedTotal.minorUnits <= 0n) {
+      throw new Error("Receipt total must be greater than zero.");
     }
+    total = serializeMoney(parsedTotal);
+
     if (rawVat) {
       const parsedVat = parseMoney(rawVat, currency);
       if (parsedVat.minorUnits < 0n) {
         throw new Error("VAT amount cannot be negative.");
       }
-      if (total && parsedVat.minorUnits >= BigInt(total.minorUnits)) {
+      if (parsedVat.minorUnits >= BigInt(total.minorUnits)) {
         throw new Error("VAT amount must be smaller than the receipt total.");
       }
       if (parsedVat.minorUnits > 0n) {
@@ -113,7 +129,9 @@ export function normalizeManualReceiptMetadata(
   const documentKind: ReceiptDocumentKind | undefined =
     input.documentKind === "refund"
       ? "refund"
-      : input.documentKind === "purchase" || !input.documentKind
+      : input.documentKind === "purchase" ||
+          input.documentKind === undefined ||
+          input.documentKind === null
         ? undefined
         : (() => {
             throw new Error("Invalid receipt document kind.");

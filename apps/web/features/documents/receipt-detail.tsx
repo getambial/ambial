@@ -1,6 +1,12 @@
 "use client";
 
-import { currencies, deserializeMoney, moneyDecimal } from "@ambial/core/money";
+import {
+  currencies,
+  currencyDecimals,
+  deserializeMoney,
+  isCurrency,
+  moneyDecimal,
+} from "@ambial/core/money";
 import { ArrowRight } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
@@ -87,7 +93,10 @@ export function ReceiptDetail({
   const [supplier, setSupplier] = useState(receipt.extracted?.supplier ?? "");
   const [receiptDate, setReceiptDate] = useState(receipt.extracted?.date ?? "");
   const [currency, setCurrency] = useState<string>(
-    receipt.extracted?.total?.currency ?? company.reportingCurrency ?? "GBP",
+    receipt.extracted?.total?.currency ??
+      receipt.extracted?.vat?.currency ??
+      company.reportingCurrency ??
+      "GBP",
   );
   const [totalAmount, setTotalAmount] = useState(
     receipt.extracted?.total ? moneyDecimal(deserializeMoney(receipt.extracted.total)) : "",
@@ -157,7 +166,12 @@ export function ReceiptDetail({
     setDocumentKind(receipt.extracted?.documentKind ?? "purchase");
     setSupplier(receipt.extracted?.supplier ?? "");
     setReceiptDate(receipt.extracted?.date ?? "");
-    setCurrency(receipt.extracted?.total?.currency ?? company.reportingCurrency ?? "GBP");
+    setCurrency(
+      receipt.extracted?.total?.currency ??
+        receipt.extracted?.vat?.currency ??
+        company.reportingCurrency ??
+        "GBP",
+    );
     setTotalAmount(
       receipt.extracted?.total ? moneyDecimal(deserializeMoney(receipt.extracted.total)) : "",
     );
@@ -489,7 +503,13 @@ export function ReceiptDetail({
                 <TextField
                   id={`${id}-total`}
                   label={t("documents.extractedTotal")}
-                  placeholder={t("documents.totalAmountPlaceholder")}
+                  placeholder={
+                    isCurrency(currency) && currencyDecimals(currency) === 0
+                      ? "e.g. 1500"
+                      : isCurrency(currency) && currencyDecimals(currency) === 3
+                        ? "e.g. 12.500"
+                        : t("documents.totalAmountPlaceholder")
+                  }
                   value={totalAmount}
                   onChange={(event) => setTotalAmount(event.currentTarget.value)}
                 />

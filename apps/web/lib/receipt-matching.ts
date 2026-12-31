@@ -105,6 +105,27 @@ const MATCH_STOP_WORDS = new Set([
   "usd",
   "com",
   "www",
+  "paypal",
+  "stripe",
+  "apple",
+  "google",
+  "london",
+  "online",
+  "purchase",
+  "faster",
+  "bacs",
+  "pos",
+  "visa",
+  "mastercard",
+  "contactless",
+  "revolut",
+  "starling",
+  "wise",
+  "monzo",
+  "bank",
+  "fee",
+  "charge",
+  "gbr",
 ]);
 
 const INELIGIBLE_TREATMENTS = new Set([
@@ -122,7 +143,7 @@ const HIGH_CONFIDENCE_SCORE = 70;
 const CLEAR_MARGIN = 15;
 
 export function dismissalKey(receiptId: string, transactionId: string): string {
-  return `${receiptId}:${transactionId}`;
+  return JSON.stringify([receiptId, transactionId]);
 }
 
 export function buildDismissalSet(dismissals: readonly ReceiptMatchDismissal[]): Set<string> {
@@ -150,14 +171,17 @@ function normalizeSupplierKey(supplier: string | undefined): string | null {
 /**
  * Learns deterministic supplier -> bank-description token aliases from this company's previously
  * linked receipts so recurring vendors with cryptic bank statements (e.g. "AMZN MKTP") match
- * reliably without any external AI service.
+ * reliably without any external AI service. Tokens shared across multiple distinct suppliers are
+ * excluded so generic payment-rail or city words never poison unrelated matches.
  */
 export function buildSupplierHistoryAliases(
   receipts: readonly Receipt[],
   transactions: readonly ImportedStatementRow[],
 ): Map<string, Set<string>> {
   const txById = new Map(transactions.map((tx) => [tx.id, tx]));
-  const aliases = new Map<string, Set<string>>();
+  const rawAliases = new Map<string, Set<string>>();
+  const tokenSuppliers = new Map<string, Set<string>>();
+
   for (const receipt of receipts) {
     if (!receipt.transactionId) continue;
     const tx = txById.get(receipt.transactionId);
@@ -166,12 +190,31 @@ export function buildSupplierHistoryAliases(
     if (!supplierKey) continue;
     const txTokens = meaningfulTokens(`${tx.description} ${tx.reference}`);
     if (!txTokens.size) continue;
-    let known = aliases.get(supplierKey);
+    let known = rawAliases.get(supplierKey);
     if (!known) {
       known = new Set<string>();
-      aliases.set(supplierKey, known);
+      rawAliases.set(supplierKey, known);
     }
-    for (const token of txTokens) known.add(token);
+    for (const token of txTokens) {
+      known.add(token);
+      let owners = tokenSuppliers.get(token);
+      if (!owners) {
+        owners = new Set<string>();
+        tokenSuppliers.set(token, owners);
+      }
+      owners.add(supplierKey);
+    }
+  }
+
+  const aliases = new Map<string, Set<string>>();
+  for (const [supplierKey, tokens] of rawAliases) {
+    const distinct = new Set<string>();
+    for (const token of tokens) {
+      if ((tokenSuppliers.get(token)?.size ?? 0) === 1) {
+        distinct.add(token);
+      }
+    }
+    if (distinct.size > 0) aliases.set(supplierKey, distinct);
   }
   return aliases;
 }
@@ -786,30 +829,48 @@ export function suggestExpenseHintsFromReceipts(
   linkedReceipts: readonly Receipt[],
   vatRates: readonly TaxRate[],
 ): { vatRateId?: string; description?: string } {
-  const primary = linkedReceipts.find((item) => item.extracted?.vat || item.extracted?.supplier);
-  if (!primary?.extracted) return {};
+  const supplierReceipt = linkedReceipts.find((item) => item.extracted?.supplier);
+  const vatReceipt = linkedReceipts.find((item) => item.extracted?.vat);
 
-  const extracted = primary.extracted;
   let vatRateId: string | undefined;
 
-  if (extracted.vat && vatRates.length > 0 && row.expenseAmount) {
+  if (vatReceipt?.extracted?.vat && vatRates.length > 0 && row.expenseAmount) {
     const expenseMoney = deserializeMoney(row.expenseAmount);
-    if (extracted.vat.currency === expenseMoney.currency) {
-      const extractedVatMinor = absBigInt(BigInt(extracted.vat.minorUnits));
+    const extractedVat = vatReceipt.extracted.vat;
+    const extractedTotal = vatReceipt.extracted.total;
+    const totalMatchesExpense =
+      !extractedTotal ||
+      (extractedTotal.currency === expenseMoney.currency &&
+        absBigInt(
+          absBigInt(BigInt(extractedTotal.minorUnits)) - absBigInt(expenseMoney.minorUnits),
+        ) <= 1n);
+
+    if (extractedVat.currency === expenseMoney.currency && totalMatchesExpense) {
+      const extractedVatMinor = absBigInt(BigInt(extractedVat.minorUnits));
+      let bestRateId: string | undefined;
+      let bestDiff: bigint | null = null;
+
       for (const rate of vatRates) {
         if (rate.treatment === "reverse-charge" || rate.treatment === "outside-scope") continue;
         const computed = computeExpenseVat(expenseMoney, rate);
         const computedVatMinor = BigInt(computed.vatMinorUnits);
-        if (absBigInt(computedVatMinor - extractedVatMinor) <= 1n) {
-          vatRateId = rate.id;
-          break;
+        // Never suggest a 0% rate when the receipt explicitly shows non-zero VAT.
+        if (extractedVatMinor > 0n && computedVatMinor === 0n) continue;
+        const diff = absBigInt(computedVatMinor - extractedVatMinor);
+        if (diff <= 1n && (bestDiff === null || diff < bestDiff)) {
+          bestDiff = diff;
+          bestRateId = rate.id;
+          if (diff === 0n) break;
         }
       }
+      vatRateId = bestRateId;
     }
   }
 
   return {
     ...(vatRateId ? { vatRateId } : {}),
-    ...(extracted.supplier ? { description: extracted.supplier } : {}),
+    ...(supplierReceipt?.extracted?.supplier
+      ? { description: supplierReceipt.extracted.supplier }
+      : {}),
   };
 }

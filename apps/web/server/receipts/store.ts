@@ -297,6 +297,9 @@ export function receiptStore(
       const seenReceipts = new Set<string>();
       const seenTransactions = new Set<string>();
       for (const pair of pairs) {
+        if (!pair || typeof pair !== "object" || Array.isArray(pair)) {
+          throw new ReceiptError("validation", t("server.receiptLinkSelectionRequired"));
+        }
         if (!validId(pair.receiptId) || !validId(pair.transactionId)) {
           throw new ReceiptError("validation", t("server.receiptLinkSelectionRequired"));
         }
@@ -408,24 +411,6 @@ export function receiptStore(
         );
       });
     },
-    async clearReceiptMatchDismissals(
-      userId: string,
-      companyId: string,
-      receiptId: string,
-    ): Promise<void> {
-      if (!validId(receiptId)) throw unavailable();
-      return scoped(userId, companyId, async (client) => {
-        const foundReceipt = await client.query(
-          "SELECT id FROM receipt WHERE company_id = $1 AND id = $2 FOR UPDATE",
-          [companyId, receiptId],
-        );
-        if (!foundReceipt.rowCount) throw unavailable();
-        await client.query(
-          "DELETE FROM receipt_match_dismissal WHERE company_id = $1 AND receipt_id = $2",
-          [companyId, receiptId],
-        );
-      });
-    },
     async updateReceiptMetadata(
       userId: string,
       companyId: string,
@@ -474,21 +459,37 @@ export function receiptStore(
         existing.fileName,
         extractor,
       );
+      if (!extracted) {
+        return existing;
+      }
       return scoped(userId, companyId, async (client) => {
+        const current = await client.query<ReceiptRow>(
+          `SELECT ${columns} FROM receipt WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+          [companyId, receiptId],
+        );
+        const row = current.rows[0];
+        if (!row) throw unavailable();
+        // If a concurrent manual edit landed while extraction was running, do not overwrite it.
+        if (
+          row.extracted_metadata?.source === "manual" &&
+          existing.extracted?.source !== "manual"
+        ) {
+          return receipt(row);
+        }
         const updated = await client.query<ReceiptRow>(
           `UPDATE receipt
            SET extracted_metadata = $3::jsonb
            WHERE company_id = $1 AND id = $2
            RETURNING ${columns}`,
-          [companyId, receiptId, extracted ? JSON.stringify(extracted) : null],
+          [companyId, receiptId, JSON.stringify(extracted)],
         );
-        const row = updated.rows[0];
-        if (!row) throw unavailable();
+        const updatedRow = updated.rows[0];
+        if (!updatedRow) throw unavailable();
         await client.query(
           "DELETE FROM receipt_match_dismissal WHERE company_id = $1 AND receipt_id = $2",
           [companyId, receiptId],
         );
-        return receipt(row);
+        return receipt(updatedRow);
       });
     },
   };

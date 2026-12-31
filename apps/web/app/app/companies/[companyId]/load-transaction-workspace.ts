@@ -29,31 +29,45 @@ export async function loadTransactionWorkspace(companyId: string) {
       .filter((category) => !category.archived)
       .map(({ id, name }) => ({ id, name }));
 
-    // Only read cached FX rates when there are unmatched foreign-currency receipts.
+    // Only read cached FX rates when there are unmatched foreign-currency receipts,
+    // bounded to the unmatched foreign receipts' date span (plus settlement/staleness padding).
     let fxRates: FxRateInput[] = [];
-    const unmatchedCurrencies = new Set<string>();
+    const txCurrencies = new Set<string>(transactions.map((tx) => tx.amount.currency));
+    const foreignReceiptDates: string[] = [];
+    let hasCrossCurrencyCandidate = false;
+    let hasUndatedForeignReceipt = false;
+
     for (const item of receipts) {
-      if (!item.transactionId && !item.personalExpenseId && item.extracted?.total) {
-        unmatchedCurrencies.add(item.extracted.total.currency);
+      if (item.transactionId || item.personalExpenseId || !item.extracted?.total) continue;
+      const currency = item.extracted.total.currency;
+      if (txCurrencies.size > 0 && (txCurrencies.size > 1 || !txCurrencies.has(currency))) {
+        hasCrossCurrencyCandidate = true;
+        if (item.extracted.date) foreignReceiptDates.push(item.extracted.date);
+        else hasUndatedForeignReceipt = true;
       }
     }
-    const txCurrencies = new Set<string>(transactions.map((tx) => tx.amount.currency));
-    const hasCrossCurrencyCandidate = [...unmatchedCurrencies].some(
-      (currency) => txCurrencies.size > 0 && (txCurrencies.size > 1 || !txCurrencies.has(currency)),
-    );
 
     const firstTx = transactions[0];
     if (hasCrossCurrencyCandidate && firstTx) {
       let minDate = firstTx.completedDate;
       let maxDate = firstTx.completedDate;
-      for (const tx of transactions) {
-        if (tx.completedDate < minDate) minDate = tx.completedDate;
-        if (tx.completedDate > maxDate) maxDate = tx.completedDate;
+      if (!hasUndatedForeignReceipt && foreignReceiptDates.length > 0) {
+        minDate = foreignReceiptDates[0] ?? firstTx.completedDate;
+        maxDate = foreignReceiptDates[0] ?? firstTx.completedDate;
+        for (const date of foreignReceiptDates) {
+          if (date < minDate) minDate = date;
+          if (date > maxDate) maxDate = date;
+        }
+      } else {
+        for (const tx of transactions) {
+          if (tx.completedDate < minDate) minDate = tx.completedDate;
+          if (tx.completedDate > maxDate) maxDate = tx.completedDate;
+        }
       }
       fxRates = await loadCachedFxObservations(
         getDatabase(),
         shiftIsoDate(minDate, -10),
-        shiftIsoDate(maxDate, 7),
+        shiftIsoDate(maxDate, 10),
       );
     }
 

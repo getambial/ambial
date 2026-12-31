@@ -329,7 +329,36 @@ describe("direction guards, FX matching, supplier memory, and global 1-to-1 plan
         approvedAt: "2026-04-14T12:00:00Z",
       },
     });
-    expect(suggestTransactionsForReceipt(receipt, [dividendTx, taxTx])).toEqual([]);
+    const matchedInvoiceTx = makeTx({
+      id: "tx-inv",
+      matchedInvoice: { id: "inv-1", number: "INV-001" },
+    });
+    expect(suggestTransactionsForReceipt(receipt, [dividendTx, taxTx, matchedInvoiceTx])).toEqual(
+      [],
+    );
+  });
+
+  it("scores settlement shortly after receipt date higher than before and penalises far-negative deltas", () => {
+    const receipt = makeReceipt({
+      extracted: {
+        source: "pdf-text",
+        supplier: "Acme Hosting",
+        date: "2026-04-12",
+        total: { currency: "GBP", minorUnits: "12000" },
+      },
+    });
+    const after2d = makeTx({ id: "tx-after", completedDate: "2026-04-14" });
+    const before2d = makeTx({ id: "tx-before", completedDate: "2026-04-10" });
+    const before20d = makeTx({ id: "tx-way-before", completedDate: "2026-03-23" });
+
+    const ranked = suggestTransactionsForReceipt(receipt, [before20d, before2d, after2d]);
+    expect(ranked.map((item) => item.transaction.id)).toEqual([
+      "tx-after",
+      "tx-before",
+      "tx-way-before",
+    ]);
+    expect((ranked[0]?.score ?? 0) > (ranked[1]?.score ?? 0)).toBe(true);
+    expect((ranked[1]?.score ?? 0) - (ranked[2]?.score ?? 0)).toBeGreaterThanOrEqual(40);
   });
 
   it("matches foreign-currency receipts against settled home-currency debits within 3% FX spread only with corroboration", () => {
@@ -380,6 +409,63 @@ describe("direction guards, FX matching, supplier memory, and global 1-to-1 plan
     expect(matches.find((m) => m.transaction.id === "tx-wide-spread")?.reasons ?? []).not.toContain(
       "fx-amount-estimate",
     );
+
+    // Exact 300 bps boundary (3.00% = £103.00 on £100.00 expected) passes; 301 bps (£103.01) does not.
+    const boundaryRates: FxRateInput[] = [
+      { date: "2026-05-04", from: "JPY", to: "GBP", rate: "0.005" }, // JPY 20,000 -> GBP 100.00
+    ];
+    const jpyReceipt = makeReceipt({
+      id: "rcpt-jpy",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Tokyo Cloud",
+        date: "2026-05-04",
+        total: { currency: "JPY", minorUnits: "20000" },
+      },
+    });
+    const at300Bps = makeTx({
+      id: "tx-300bps",
+      completedDate: "2026-05-04",
+      description: "Tokyo Cloud",
+      amount: { currency: "GBP", minorUnits: "-10300" },
+      originalAmount: { currency: "GBP", minorUnits: "-10300" },
+    });
+    const at301Bps = makeTx({
+      id: "tx-301bps",
+      completedDate: "2026-05-04",
+      description: "Tokyo Cloud",
+      amount: { currency: "GBP", minorUnits: "-10301" },
+      originalAmount: { currency: "GBP", minorUnits: "-10301" },
+    });
+    const boundaryMatches = suggestTransactionsForReceipt(jpyReceipt, [at301Bps, at300Bps], {
+      fxRates: boundaryRates,
+    });
+    expect(boundaryMatches.find((m) => m.transaction.id === "tx-300bps")?.reasons).toContain(
+      "fx-amount-estimate",
+    );
+    expect(
+      boundaryMatches.find((m) => m.transaction.id === "tx-301bps")?.reasons ?? [],
+    ).not.toContain("fx-amount-estimate");
+  });
+
+  it("ignores payment-rail words and tokens shared across distinct suppliers when learning aliases", () => {
+    const txA = makeTx({ id: "tx-a", description: "PAYPAL LONDON SHAREDHUB ALPHA99" });
+    const txB = makeTx({ id: "tx-b", description: "PAYPAL LONDON SHAREDHUB BETA88" });
+    const rA = makeReceipt({
+      id: "r-a",
+      transactionId: "tx-a",
+      extracted: { source: "pdf-text", supplier: "Alpha Corp" },
+    });
+    const rB = makeReceipt({
+      id: "r-b",
+      transactionId: "tx-b",
+      extracted: { source: "pdf-text", supplier: "Beta Corp" },
+    });
+    const aliases = buildSupplierHistoryAliases([rA, rB], [txA, txB]);
+    expect(aliases.get("alpha")?.has("alpha99")).toBe(true);
+    expect(aliases.get("alpha")?.has("sharedhub")).toBe(false);
+    expect(aliases.get("alpha")?.has("paypal")).toBe(false);
+    expect(aliases.get("alpha")?.has("london")).toBe(false);
   });
 
   it("learns historical supplier aliases from previously linked receipts", () => {
@@ -419,7 +505,7 @@ describe("direction guards, FX matching, supplier memory, and global 1-to-1 plan
     });
 
     const aliases = buildSupplierHistoryAliases([oldReceipt, newReceipt], [oldTx, newTx]);
-    expect(aliases.get("hetzner online")?.has("htzde991")).toBe(true);
+    expect(aliases.get("hetzner")?.has("htzde991")).toBe(true);
 
     const plan = planReceiptAutoMatches([oldReceipt, newReceipt], [oldTx, newTx]);
     expect(plan.clearMatches).toHaveLength(1);
@@ -490,6 +576,53 @@ describe("direction guards, FX matching, supplier memory, and global 1-to-1 plan
     expect(tiePlan.matches).toHaveLength(1);
     expect(tiePlan.matches[0]?.clear).toBe(false);
     expect(tiePlan.clearMatches).toHaveLength(0);
+
+    // Global 1-to-1 optimality outperforms greedy: rFlex fits txPrimary (same day) and txSecondary (+2d),
+    // while rStrict only fits txPrimary (reference match). Optimal assigns rStrict->txPrimary and rFlex->txSecondary.
+    const rFlex = makeReceipt({
+      id: "rcpt-flex",
+      fileName: "flex.pdf",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Cloud Host",
+        date: "2026-06-10",
+        total: { currency: "GBP", minorUnits: "5000" },
+      },
+    });
+    const rStrict = makeReceipt({
+      id: "rcpt-strict",
+      fileName: "strict.pdf",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Design Tools",
+        date: "2026-06-10",
+        total: { currency: "GBP", minorUnits: "5000" },
+        reference: "REF-STRICT-1",
+      },
+    });
+    const txPrimary = makeTx({
+      id: "tx-primary",
+      completedDate: "2026-06-10",
+      description: "Cloud Host",
+      reference: "REF-STRICT-1",
+      amount: { currency: "GBP", minorUnits: "-5000" },
+      originalAmount: { currency: "GBP", minorUnits: "-5000" },
+    });
+    const txSecondary = makeTx({
+      id: "tx-secondary",
+      completedDate: "2026-06-12",
+      description: "Cloud Host",
+      reference: "",
+      amount: { currency: "GBP", minorUnits: "-5000" },
+      originalAmount: { currency: "GBP", minorUnits: "-5000" },
+    });
+    const globalPlan = planReceiptAutoMatches([rFlex, rStrict], [txPrimary, txSecondary]);
+    expect(new Map(globalPlan.matches.map((m) => [m.receipt.id, m.transaction.id]))).toEqual(
+      new Map([
+        ["rcpt-flex", "tx-secondary"],
+        ["rcpt-strict", "tx-primary"],
+      ]),
+    );
   });
 
   it("suggests matching unlinked personal expenses and ignores reversed ones", () => {
@@ -538,7 +671,14 @@ describe("direction guards, FX matching, supplier memory, and global 1-to-1 plan
     );
   });
 
-  it("suggests VAT rate and supplier description hints from linked receipts", () => {
+  it("suggests VAT rate and supplier description hints accurately, skipping 0% rates when receipt VAT is non-zero", () => {
+    const zero0 = createTaxRate({
+      id: "uk-zero-0",
+      code: "ZERO0",
+      name: "Zero 0%",
+      percentage: "0",
+      treatment: "zero",
+    });
     const std20 = createTaxRate({
       id: "uk-std-20",
       code: "STD20",
@@ -568,10 +708,45 @@ describe("direction guards, FX matching, supplier memory, and global 1-to-1 plan
         vat: { currency: "GBP", minorUnits: "2000" },
       },
     });
-
-    expect(suggestExpenseHintsFromReceipts(tx, [linkedReceipt], [red5, std20])).toEqual({
+    expect(suggestExpenseHintsFromReceipts(tx, [linkedReceipt], [zero0, red5, std20])).toEqual({
       vatRateId: "uk-std-20",
       description: "Acme Hosting Ltd",
+    });
+
+    // Small £0.06 expense with 1p VAT must pick STD20 (1p), not ZERO0 (0p within ±1p).
+    const smallTx = makeTx({
+      id: "tx-small",
+      amount: { currency: "GBP", minorUnits: "-6" },
+      expenseAmount: { currency: "GBP", minorUnits: "6" },
+    });
+    const smallReceipt = makeReceipt({
+      id: "rcpt-small",
+      transactionId: "tx-small",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Tiny Vendor",
+        total: { currency: "GBP", minorUnits: "6" },
+        vat: { currency: "GBP", minorUnits: "1" },
+      },
+    });
+    expect(suggestExpenseHintsFromReceipts(smallTx, [smallReceipt], [zero0, std20])).toEqual({
+      vatRateId: "uk-std-20",
+      description: "Tiny Vendor",
+    });
+
+    // Receipt whose total disagrees with expense amount must not prefill a misleading VAT rate.
+    const mismatchedReceipt = makeReceipt({
+      id: "rcpt-mismatch",
+      transactionId: "tx-vat",
+      extracted: {
+        source: "pdf-text",
+        supplier: "Other Vendor",
+        total: { currency: "GBP", minorUnits: "6000" },
+        vat: { currency: "GBP", minorUnits: "1000" },
+      },
+    });
+    expect(suggestExpenseHintsFromReceipts(tx, [mismatchedReceipt], [std20])).toEqual({
+      description: "Other Vendor",
     });
   });
 });

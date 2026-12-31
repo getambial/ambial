@@ -38,17 +38,24 @@ const MONTHS: Readonly<Record<string, string>> = Object.freeze({
 
 const ISO_CODES_PATTERN = [...currencies].sort((a, b) => b.length - a.length).join("|");
 
+// Matches strictly formatted numbers without consuming unrelated trailing tokens after spaces:
+// - Fractional numbers with optional consistent thousands groups (1,250.50 | 1.250,50 | 1 250,50 | 12.500)
+// - Or whole numbers with optional thousands groups (15,000 | 15000) for zero-decimal currencies.
+const NUMBER_TOKEN =
+  "(?:\\d{1,3}(?:[,\\u00a0 ]\\d{3})+\\.\\d{2,3}|\\d{1,3}(?:[.\\u00a0 ]\\d{3})+,\\d{2,3}|\\d+[.,]\\d{2,3}|\\d{1,3}(?:[,\\u00a0 ]\\d{3})+|\\d+)";
+
 const PREFIX_CURRENCY_RE = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}])(-)?[ \\t]*(US\\$|CA\\$|A\\$|NZ\\$|HK\\$|S\\$|£|€|\\$|¥|\\b(?:${ISO_CODES_PATTERN})\\b)[ \\t]*(-)?[ \\t]*(\\d+(?:[,.\\u00a0 ]\\d+)*)(?![\\p{N}])`,
+  `(?:^|[^\\p{L}\\p{N}])(-)?[ \\t]*(US\\$|CA\\$|A\\$|NZ\\$|HK\\$|S\\$|£|€|\\$|¥|\\b(?:${ISO_CODES_PATTERN})\\b)[ \\t]*(-)?[ \\t]*(${NUMBER_TOKEN})(?![\\p{N}])`,
   "gu",
 );
 
 const SUFFIX_CURRENCY_RE = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}])(-)?[ \\t]*(\\d+(?:[,.\\u00a0 ]\\d+)*)[ \\t]*(£|€|\\$|¥|\\b(?:${ISO_CODES_PATTERN})\\b)(?![\\p{L}\\p{N}])`,
+  `(?:^|[^\\p{L}\\p{N}])(-)?[ \\t]*(${NUMBER_TOKEN})[ \\t]*(£|€|\\$|¥|\\b(?:${ISO_CODES_PATTERN})\\b)(?![\\p{L}\\p{N}])`,
   "gu",
 );
 
-const BARE_DECIMAL_RE = /(?:^|[^\p{L}\p{N}])(-)?(\d+(?:[.,\u00a0 ]\d+)*[.,]\d{2,3})(?![\p{N}%])/gu;
+const BARE_DECIMAL_RE =
+  /(?:^|[^\p{L}\p{N}])(-)?(\d{1,3}(?:[,\u00a0 ]\d{3})+\.\d{2,3}|\d{1,3}(?:[.\u00a0 ]\d{3})+,\d{2,3}|\d+[.,]\d{2,3})(?![\p{N}%])/gu;
 
 function validIsoDate(year: number, month: number, day: number): string | null {
   if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return null;
@@ -93,7 +100,7 @@ function extractDatesFromLine(line: string): string[] {
   return results;
 }
 
-function symbolToCurrency(raw: string): Currency | null {
+function symbolToCurrency(raw: string, rawNumber: string): Currency | null {
   const token = raw.trim().toUpperCase();
   if (token === "£") return "GBP";
   if (token === "€") return "EUR";
@@ -103,7 +110,8 @@ function symbolToCurrency(raw: string): Currency | null {
   if (token === "NZ$") return "NZD";
   if (token === "HK$") return "HKD";
   if (token === "S$") return "SGD";
-  if (token === "¥") return "JPY";
+  // `¥` is used for both zero-decimal JPY (¥15,000) and 2-decimal CNY (¥120.00).
+  if (token === "¥") return /[.,]\d{2}$/.test(rawNumber.trim()) ? "CNY" : "JPY";
   if (isCurrency(token)) return token;
   return null;
 }
@@ -148,6 +156,13 @@ function parseExactCurrencyAmount(
   const fracPart = fracMatch[3];
   if (!wholePart || !decimalSep || !fracPart) return null;
 
+  // For 3-decimal currencies (e.g. KWD, BHD), bare `\d{1,3},\d{3}` like `KWD 1,250` is
+  // ambiguous with an English thousands separator (1250 vs 1.250); only accept comma decimal
+  // when dot-thousands grouping is also present (e.g. `1.250,500`).
+  if (expectedDecimals === 3 && decimalSep === "," && !wholePart.includes(".")) {
+    return null;
+  }
+
   // Validate thousands grouping in the whole part is consistent with the decimal separator.
   if (decimalSep === ".") {
     if (wholePart.includes(".") || !/^(?:\d+|\d{1,3}(?:[, \u00a0]\d{3})+)$/.test(wholePart))
@@ -173,18 +188,20 @@ function extractMoneyFromLine(line: string, fallbackCurrency?: Currency): Parsed
   const matches: ParsedLineAmount[] = [];
 
   for (const m of line.matchAll(PREFIX_CURRENCY_RE)) {
-    const currency = symbolToCurrency(m[2] ?? "");
+    const rawNumber = m[4] ?? "";
+    const currency = symbolToCurrency(m[2] ?? "", rawNumber);
     if (!currency) continue;
     const negative = Boolean(m[1] || m[3]);
-    const parsed = parseExactCurrencyAmount(m[4] ?? "", currency, negative);
+    const parsed = parseExactCurrencyAmount(rawNumber, currency, negative);
     if (parsed) matches.push(parsed);
   }
 
   for (const m of line.matchAll(SUFFIX_CURRENCY_RE)) {
-    const currency = symbolToCurrency(m[3] ?? "");
+    const rawNumber = m[2] ?? "";
+    const currency = symbolToCurrency(m[3] ?? "", rawNumber);
     if (!currency) continue;
     const negative = Boolean(m[1]);
-    const parsed = parseExactCurrencyAmount(m[2] ?? "", currency, negative);
+    const parsed = parseExactCurrencyAmount(rawNumber, currency, negative);
     if (parsed) matches.push(parsed);
   }
 

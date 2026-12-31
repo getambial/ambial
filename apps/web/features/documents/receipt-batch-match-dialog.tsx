@@ -28,12 +28,13 @@ export function ReceiptBatchMatchDialog({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(matches.filter((match) => match.clear).map((match) => match.receipt.id)),
   );
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
-  const [dismissingId, setDismissingId] = useState<string | null>(null);
+  const [dismissedPairs, setDismissedPairs] = useState<Set<string>>(() => new Set());
+  const [dismissingKey, setDismissingKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const visibleMatches = matches.filter((match) => !dismissedIds.has(match.receipt.id));
+  const pairKey = (match: PlannedReceiptMatch) => `${match.receipt.id}:${match.transaction.id}`;
+  const visibleMatches = matches.filter((match) => !dismissedPairs.has(pairKey(match)));
   const selectedMatches = visibleMatches.filter((match) => selectedIds.has(match.receipt.id));
 
   function toggleMatch(receiptId: string, checked: boolean) {
@@ -46,12 +47,13 @@ export function ReceiptBatchMatchDialog({
   }
 
   async function handleDismiss(match: PlannedReceiptMatch) {
-    if (busy || dismissingId) return;
-    setDismissingId(match.receipt.id);
+    if (busy || dismissingKey) return;
+    const key = pairKey(match);
+    setDismissingKey(key);
     setError("");
     try {
       await dismissReceiptMatch(companyId, match.receipt.id, match.transaction.id);
-      setDismissedIds((current) => new Set(current).add(match.receipt.id));
+      setDismissedPairs((current) => new Set(current).add(key));
       setSelectedIds((current) => {
         const next = new Set(current);
         next.delete(match.receipt.id);
@@ -61,7 +63,7 @@ export function ReceiptBatchMatchDialog({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("documents.theRequestFailedTryAgain"));
     } finally {
-      setDismissingId(null);
+      setDismissingKey(null);
     }
   }
 
@@ -107,10 +109,11 @@ export function ReceiptBatchMatchDialog({
           <ul className="m-0 grid max-h-[55vh] list-none gap-2.5 overflow-y-auto p-0 pr-1">
             {visibleMatches.map((match) => {
               const checked = selectedIds.has(match.receipt.id);
-              const isDismissing = dismissingId === match.receipt.id;
+              const key = pairKey(match);
+              const isDismissing = dismissingKey === key;
               return (
                 <li
-                  key={match.receipt.id}
+                  key={key}
                   className="grid gap-2.5 rounded-md border border-border bg-subtle/30 p-3.5"
                 >
                   <div className="flex items-start gap-3">
@@ -159,8 +162,8 @@ export function ReceiptBatchMatchDialog({
                       </div>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pl-7">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2 pl-7">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <Badge tone={match.clear ? "accent" : "warning"}>
                         {match.clear
                           ? t("documents.batchMatchHighConfidence")
@@ -173,8 +176,9 @@ export function ReceiptBatchMatchDialog({
                     <Button
                       size="xs"
                       variant="ghost"
+                      className="shrink-0"
                       loading={isDismissing}
-                      disabled={busy || Boolean(dismissingId)}
+                      disabled={busy || Boolean(dismissingKey)}
                       onClick={() => void handleDismiss(match)}
                     >
                       {t("documents.dismissSuggestion")}
@@ -193,7 +197,7 @@ export function ReceiptBatchMatchDialog({
             <Button
               variant="primary"
               loading={busy}
-              disabled={selectedMatches.length === 0 || Boolean(dismissingId)}
+              disabled={selectedMatches.length === 0 || Boolean(dismissingKey)}
               onClick={() => void handleConfirm()}
             >
               {t("documents.batchMatchConfirm", { count: selectedMatches.length })}
