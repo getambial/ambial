@@ -10,6 +10,8 @@ const boundary = vi.hoisted(() => ({
   preview: vi.fn(),
   record: vi.fn(),
   expense: vi.fn(),
+  reverseLoan: vi.fn(),
+  reverseRepayment: vi.fn(),
   refresh: vi.fn(),
 }));
 vi.mock("@/app/app/companies/[companyId]/transactions/personal-expense-actions", () => ({
@@ -19,6 +21,8 @@ vi.mock("@/app/app/companies/[companyId]/transactions/personal-expense-actions",
 vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
   previewDirectorLoanRepaymentAction: boundary.preview,
   recordDirectorLoanRepaymentAction: boundary.record,
+  reverseDirectorLoanAction: boundary.reverseLoan,
+  reverseDirectorLoanRepaymentAction: boundary.reverseRepayment,
   approveExpenseAction: boundary.expense,
   approveExpensesAction: vi.fn(),
 }));
@@ -106,6 +110,8 @@ beforeEach(() => {
   }));
   boundary.preview.mockResolvedValue({ data: preview });
   boundary.record.mockResolvedValue({ success: true });
+  boundary.reverseLoan.mockResolvedValue({ success: true });
+  boundary.reverseRepayment.mockResolvedValue({ success: true });
 });
 afterEach(() => {
   cleanup();
@@ -430,5 +436,118 @@ it("does not silently default to another director when the actor is linked to an
   const dialog = within(await screen.findByRole("dialog"));
   // Picker MUST be shown and empty (not auto-previewing Director Beta!)
   expect((dialog.getByLabelText("Director") as HTMLSelectElement).value).toBe("");
+  expect(boundary.preview).not.toHaveBeenCalled();
+});
+
+it("invalidates an open reversal dialog when the underlying director loan or repayment record is replaced", async () => {
+  const advanceRow: ImportedStatementRow = {
+    ...outgoing,
+    id: "advance-1",
+    transactionId: "bank-advance-1",
+    amount: { currency: "GBP", minorUnits: "5000" },
+    paymentAmount: { currency: "GBP", minorUnits: "5000" },
+    originalAmount: { currency: "GBP", minorUnits: "5000" },
+    repaymentEligible: false,
+    paymentEligible: false,
+    directorLoan: true,
+    directorLoanId: "dla-r1",
+  };
+  const repaymentRow: ImportedStatementRow = {
+    ...outgoing,
+    repaymentEligible: false,
+    directorLoanRepayment: true,
+    directorLoanRepaymentId: "dlr-r1",
+  };
+
+  // 1) Advance reversal dialog: open for R1, rerender with replacement R2 -> invalidated, never submits R2!
+  window.history.replaceState(null, "", "/app/companies/studio/transactions?item=advance-1");
+  const advRender = render(ui(advanceRow));
+  fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
+  const advDialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(advDialog.getByLabelText("Reason for reversal"), {
+    target: { value: "Wrong director on R1" },
+  });
+  advRender.rerender(ui({ ...advanceRow, directorLoanId: "dla-r2" }));
+  expect(advDialog.queryByRole("button", { name: "Confirm reversal" })).toBeNull();
+  expect(advDialog.getByText(/classification changed while the dialog was open/i)).toBeTruthy();
+  expect(boundary.reverseLoan).not.toHaveBeenCalled();
+  advRender.unmount();
+
+  // 2) Repayment reversal dialog: open for R1, rerender with replacement R2 -> invalidated, never submits R2!
+  window.history.replaceState(null, "", "/app/companies/studio/transactions?item=repayment");
+  const repRender = render(ui(repaymentRow));
+  fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
+  const repDialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(repDialog.getByLabelText("Reason for reversal"), {
+    target: { value: "Wrong director on repayment R1" },
+  });
+  repRender.rerender(ui({ ...repaymentRow, directorLoanRepaymentId: "dlr-r2" }));
+  expect(repDialog.queryByRole("button", { name: "Confirm reversal" })).toBeNull();
+  expect(repDialog.getByText(/classification changed while the dialog was open/i)).toBeTruthy();
+  expect(boundary.reverseRepayment).not.toHaveBeenCalled();
+});
+
+it("hides reversal controls for viewers, uses neutral delegated copy, and explains zero-director states", async () => {
+  // 1) Viewer cannot open reversal dialog on a classified repayment
+  const classifiedRepayment: ImportedStatementRow = {
+    ...outgoing,
+    repaymentEligible: false,
+    directorLoanRepayment: true,
+    directorLoanRepaymentId: "dlr-r1",
+  };
+  const viewerRender = render(
+    <ShellProvider
+      value={{
+        company: {
+          ...company,
+          businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
+          role: "viewer",
+        },
+        companies: [company],
+        email: "viewer@example.test",
+        currentUserId: "user-viewer",
+        parties: [],
+      }}
+    >
+      <TransactionsScreen
+        companyId={company.id}
+        transactions={[classifiedRepayment]}
+        categories={[{ id: "software", name: "Software" }]}
+      />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("button", { name: "Reverse classification" })).toBeNull();
+  viewerRender.unmount();
+
+  // 2) Bookkeeper with zero eligible directors sees neutral option label and clear explanation in dialog
+  render(
+    <ShellProvider
+      value={{
+        company: {
+          ...company,
+          businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
+          role: "bookkeeper",
+        },
+        companies: [company],
+        email: "bookkeeper@example.test",
+        currentUserId: "user-bookkeeper",
+        parties: [],
+      }}
+    >
+      <TransactionsScreen
+        companyId={company.id}
+        transactions={[outgoing]}
+        categories={[{ id: "software", name: "Software" }]}
+      />
+    </ShellProvider>,
+  );
+  const purposeSelect = screen.getByLabelText("What was this payment for?") as HTMLSelectElement;
+  expect(within(purposeSelect).queryByText("The company paid me back")).toBeNull();
+  expect(within(purposeSelect).getByText("Director’s loan repayment")).toBeTruthy();
+
+  chooseRepayment();
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText(/no active director available/i)).toBeTruthy();
+  expect(dialog.queryByText(/money it owes you/i)).toBeNull();
   expect(boundary.preview).not.toHaveBeenCalled();
 });

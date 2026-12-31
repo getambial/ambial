@@ -37,6 +37,7 @@ export function DirectorLoanRepaymentDialog({
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const [selectedPartyId, setSelectedPartyId] = useState(defaultParty?.id ?? "");
   const partiesLoaded = Boolean(shell?.partiesLoaded);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const awaitingPartySelection = (partiesLoaded || directorParties.length > 0) && !selectedPartyId;
@@ -124,6 +125,11 @@ export function DirectorLoanRepaymentDialog({
               })
             : t("transactions.recordRepaymentEffect", { companyName })}
         </p>
+        {noEligibleParties && (
+          <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
+            <p>{t("transactions.noEligibleDirectorsHelp")}</p>
+          </Feedback>
+        )}
         {showPartyPicker && (
           <label htmlFor={`${id}-party`} className="grid gap-2 text-body font-medium">
             {t("transactions.director")}

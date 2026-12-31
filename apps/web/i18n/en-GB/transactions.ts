@@ -83,6 +83,7 @@ export default {
   anExpense: "An expense",
   chooseAPurpose: "Choose a purpose",
   theCompanyPaidMeBack: "The company paid me back",
+  directorLoanRepaymentOption: "Director’s loan repayment",
   loanRepaymentRecorded: "Loan repayment recorded",
   repaymentReviewHelp:
     "Review the loan balance before recording this payment as a director’s loan repayment.",
@@ -154,11 +155,11 @@ export default {
   repaymentLoadFailed: "The repayment could not be loaded. Please try again.",
   repaymentConfirmationUncertain:
     "The repayment result could not be confirmed. Retry this confirmation to check its result.",
-  owedToYouBefore: "Owed to you before",
+  owedToYouBefore: "Loan balance before",
   owedToPartyBefore: "Owed to {partyName} before",
   owedToPartyAfter: "Owed to {partyName} after",
   repayment: "Repayment",
-  owedToYouAfter: "Owed to you after",
+  owedToYouAfter: "Loan balance after",
   loadingRepaymentBalance: "Loading repayment balance…",
   repaymentCannotBeRecorded: "Repayment cannot be recorded",
   repaymentBalanceInsufficient:
@@ -251,22 +252,27 @@ export default {
     "I have reviewed these details and approve this expense for {companyName}.",
   recordLoanTitle: "Record director’s loan for {companyName}?",
   recordLoanEffect:
-    "Record this {amount} payment as your own advance to {companyName}. The company will owe you this amount. This is not income.",
+    "Record this {amount} payment as a director’s loan advance to {companyName}. The company will owe this amount to the selected director. This is not income.",
   recordLoanEffectForParty:
     "Record this {amount} payment as {partyName}’s advance to {companyName}. The company will owe {partyName} this amount. This is not income.",
   recordLoanConsent:
-    "I confirm this payment was my own advance to {companyName} and approve recording it as a director’s loan owed to me.",
+    "I confirm this payment was a director’s loan advance to {companyName} and approve recording it.",
   recordLoanConsentForParty:
     "I confirm this payment was {partyName}’s advance to {companyName} and approve recording it as a director’s loan owed to {partyName}.",
   recordRepaymentTitle: "Record repayment for {companyName}?",
   recordRepaymentEffect:
-    "Record this payment as {companyName} paying back money it owes you. This reduces your director’s loan balance. It is not an expense.",
+    "Record this payment as {companyName} paying back a director’s loan. This reduces the selected director’s loan balance. It is not an expense.",
   recordRepaymentEffectForParty:
     "Record this payment as {companyName} paying back money it owes {partyName}. This reduces {partyName}’s director’s loan balance. It is not an expense.",
   recordRepaymentConsent:
-    "I confirm this payment repaid money {companyName} owed me and approve the repayment and balances shown above.",
+    "I confirm this payment repaid a director’s loan owed by {companyName} and approve the repayment and balances shown above.",
   recordRepaymentConsentForParty:
     "I confirm this payment repaid money {companyName} owed {partyName} and approve the repayment and balances shown above.",
+  noEligibleDirectorsTitle: "No active director available",
+  noEligibleDirectorsHelp:
+    "No active director or owner counterparty is available for this company. Ask a company owner to add or restore one before recording a director’s loan or repayment.",
+  reversalTargetChanged:
+    "This classification changed while the dialog was open. Close and review the updated transaction before reversing.",
   matchPaymentTitle: "Match payment for {companyName}?",
   matchPaymentEffect:
     "Match this {amount} payment to invoice {number} for {companyName}. This marks the invoice as paid.",

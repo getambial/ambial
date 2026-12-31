@@ -123,8 +123,8 @@ it("gates bulk deposit recording on source and consent and submits exact evidenc
   fireEvent.click(submit);
   await waitFor(() => expect(recorded).toHaveBeenCalledWith(2));
   expect(record).toHaveBeenCalledWith(company.id, [
-    { transactionId: "one", evidenceHash: "hash-one" },
-    { transactionId: "two", evidenceHash: "hash-two" },
+    { transactionId: "one", evidenceHash: "hash-one", approvalId: expect.any(String) },
+    { transactionId: "two", evidenceHash: "hash-two", approvalId: expect.any(String) },
   ]);
 });
 

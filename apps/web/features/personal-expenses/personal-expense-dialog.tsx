@@ -48,6 +48,7 @@ export function PersonalExpenseDialog({
   const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const partiesLoaded = Boolean(shell?.partiesLoaded);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const today = new Date().toISOString().slice(0, 10);
@@ -256,6 +257,11 @@ export function PersonalExpenseDialog({
           </>
         ) : (
           <form onSubmit={review} className="grid gap-4">
+            {noEligibleParties && (
+              <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
+                <p>{t("transactions.noEligibleDirectorsHelp")}</p>
+              </Feedback>
+            )}
             {hasPrefill && extracted && (
               <p className="rounded-md border border-border bg-subtle/60 px-3 py-2 text-caption text-muted-foreground">
                 {extracted.source === "pdf-text"

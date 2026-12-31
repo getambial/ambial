@@ -18,10 +18,16 @@ import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
 import { type BankRule, type BankRuleMatch, suggestRuleMatchValue } from "@/lib/bank-rules";
-import { canRecordVatOn, isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
+import {
+  canRecordVatOn,
+  hasCompanyPermission,
+  isActionAllowed,
+  isActionVisible,
+} from "@/lib/company-capabilities";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
 import {
@@ -38,6 +44,8 @@ import {
   BankTreatmentDialog,
   ReversalHistorySection,
   ReverseClassificationDialog,
+  type ReverseClassificationTarget,
+  sameReverseTarget,
   treatmentLabel,
 } from "./bank-treatment-dialog";
 import {
@@ -132,13 +140,22 @@ function ImportedOtherTransactionDetail({
     null,
   );
   const id = useId();
-  const { company, capabilities } = useShell();
+  const { company, capabilities, parties, partiesLoaded, currentUserId } = useShell();
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
+  const directorParties = eligibleDirectorLoanParties(parties);
+  const defaultDirector = defaultCounterpartyForActor(parties, currentUserId);
+  const repaymentOptionLabel =
+    !partiesLoaded ||
+    (directorParties.length === 1 &&
+      Boolean(defaultDirector && currentUserId && defaultDirector.linkedUserId === currentUserId))
+      ? t("transactions.theCompanyPaidMeBack")
+      : t("transactions.directorLoanRepaymentOption");
   const [treatment, setTreatment] = useState("expense");
   const [treatmentNote, setTreatmentNote] = useState("");
   const [treatmentConfirmation, setTreatmentConfirmation] = useState<
     "dividend" | "owner-drawings" | "tax-payment" | null
   >(null);
-  const [reversing, setReversing] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<ReverseClassificationTarget | null>(null);
   const [repaymentConfirmation, setRepaymentConfirmation] = useState(false);
   const [localRepayment, setLocalRepayment] = useState(false);
   const repayment = row.directorLoanRepayment || localRepayment;
@@ -152,7 +169,8 @@ function ImportedOtherTransactionDetail({
       !activeTreatment,
   );
   const canDividend = Boolean(
-    isActionVisible(capabilities.dividends.create) &&
+    canWriteBooks &&
+      isActionVisible(capabilities.dividends.create) &&
       !activeTreatment &&
       !repayment &&
       row.eligibleTreatments?.includes("dividend"),
@@ -164,7 +182,10 @@ function ImportedOtherTransactionDetail({
       row.eligibleTreatments?.includes("owner-drawings"),
   );
   const canTaxPayment = Boolean(
-    !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
+    canWriteBooks &&
+      !activeTreatment &&
+      !repayment &&
+      row.eligibleTreatments?.includes("tax-payment"),
   );
   const vatEligibleForDate = canRecordVatOn(company, row.completedDate, capabilities.role);
   const vatUnavailableBeforeRegistration =
@@ -200,12 +221,41 @@ function ImportedOtherTransactionDetail({
   const lockDate = company.lockDate ?? null;
   const locked = isDateLocked(row.completedDate, lockDate);
   const canApprove =
+    canWriteBooks &&
     !locked &&
     row.reviewable &&
     !row.expenseCategory &&
     !repayment &&
     !activeTreatment &&
     expense !== null;
+  const liveReverseTarget: ReverseClassificationTarget | null = activeTreatment
+    ? {
+        transactionId: row.id,
+        evidenceHash: row.evidenceHash,
+        completedDate: row.completedDate,
+        description: row.description,
+        row,
+        mode: { kind: "treatment", treatmentId: activeTreatment.id },
+      }
+    : repayment && row.directorLoanRepaymentId
+      ? {
+          transactionId: row.id,
+          evidenceHash: row.evidenceHash,
+          completedDate: row.completedDate,
+          description: row.description,
+          row,
+          mode: { kind: "loan-repayment", recordId: row.directorLoanRepaymentId },
+        }
+      : row.expenseCategory
+        ? {
+            transactionId: row.id,
+            evidenceHash: row.evidenceHash,
+            completedDate: row.completedDate,
+            description: row.description,
+            row,
+            mode: { kind: "expense" },
+          }
+        : null;
   const hasMultiplePurposes =
     !locked &&
     !activeTreatment &&
@@ -243,8 +293,13 @@ function ImportedOtherTransactionDetail({
           </div>
         }
         footer={
-          locked ? undefined : activeTreatment || (repayment && row.directorLoanRepaymentId) ? (
-            <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
+          locked || !canWriteBooks ? undefined : activeTreatment ||
+            (repayment && row.directorLoanRepaymentId) ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => liveReverseTarget && setReverseTarget(liveReverseTarget)}
+            >
               {t("transactions.reverseClassification")}
             </Button>
           ) : canChangeCategory(row) ? (
@@ -261,7 +316,11 @@ function ImportedOtherTransactionDetail({
                 <Button onClick={() => setChangingCategory(true)}>
                   {t("transactions.changeCategory")}
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => liveReverseTarget && setReverseTarget(liveReverseTarget)}
+                >
                   {t("transactions.reverseClassification")}
                 </Button>
               </>
@@ -322,9 +381,7 @@ function ImportedOtherTransactionDetail({
                 <option value="expense">
                   {canApprove ? t("transactions.anExpense") : t("transactions.chooseAPurpose")}
                 </option>
-                {canRepay && (
-                  <option value="repayment">{t("transactions.theCompanyPaidMeBack")}</option>
-                )}
+                {canRepay && <option value="repayment">{repaymentOptionLabel}</option>}
                 {canDividend && <option value="dividend">{t("transactions.aDividend")}</option>}
                 {canOwnerDrawings && (
                   <option value="owner-drawings">{t("transactions.anOwnerDrawing")}</option>
@@ -650,22 +707,15 @@ function ImportedOtherTransactionDetail({
           }}
         />
       ) : null}
-      {reversing &&
-      (activeTreatment || row.expenseCategory || (repayment && row.directorLoanRepaymentId)) ? (
+      {reverseTarget ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
-          row={row}
-          mode={
-            activeTreatment
-              ? { kind: "treatment", treatmentId: activeTreatment.id }
-              : repayment && row.directorLoanRepaymentId
-                ? { kind: "loan-repayment", recordId: row.directorLoanRepaymentId }
-                : { kind: "expense" }
-          }
-          onClose={() => setReversing(false)}
+          target={reverseTarget}
+          stale={!sameReverseTarget(reverseTarget, liveReverseTarget)}
+          onClose={() => setReverseTarget(null)}
           onReversed={() => {
-            setReversing(false);
+            setReverseTarget(null);
             setLocalRepayment(false);
             router.refresh();
             onClose();

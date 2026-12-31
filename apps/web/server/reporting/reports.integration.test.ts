@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ReportPeriod } from "../../lib/reports";
 import { balanceSheetTestFixture } from "../balance-sheet/testFixture";
@@ -100,6 +101,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     await loans.recordDirectorLoan(user, companyId, {
       transactionId: advance.id,
       evidenceHash: advance.evidenceHash,
+      approvalId: randomUUID(),
     });
     await expenses.recordExpense(
       user,

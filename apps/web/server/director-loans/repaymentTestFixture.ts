@@ -92,7 +92,7 @@ export function repaymentTestFixture() {
     currency = "GBP",
   ) {
     const receipt = await payment(companyId, amount, date, currency, "TOPUP");
-    await loans.recordDirectorLoan(lender, companyId, receipt);
+    await loans.recordDirectorLoan(lender, companyId, { ...receipt, approvalId: randomUUID() });
     return receipt;
   }
   async function setup() {

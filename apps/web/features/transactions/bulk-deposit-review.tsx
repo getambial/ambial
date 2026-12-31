@@ -13,7 +13,7 @@ import { formatDate } from "@/lib/format";
 import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 
-type Review = { rows: ImportedStatementRow[]; totals: Money[] };
+type Review = { rows: ImportedStatementRow[]; totals: Money[]; approvalId: string };
 
 export function BulkDepositReview({
   rows,
@@ -36,6 +36,7 @@ export function BulkDepositReview({
   const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const actorIsSelectedParty = Boolean(
     selectedParty && currentUserId && selectedParty.linkedUserId === currentUserId,
@@ -54,7 +55,7 @@ export function BulkDepositReview({
     setConfirmed(false);
     setError("");
     setStale(false);
-    setReview({ rows: [...rows], totals });
+    setReview({ rows: [...rows], totals, approvalId: crypto.randomUUID() });
   }
   async function record() {
     if (!review || !confirmed || pending || stale || !eligible || missingParty) return;
@@ -66,6 +67,7 @@ export function BulkDepositReview({
         review.rows.map((row) => ({
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
+          approvalId: review.approvalId,
           ...(selectedParty ? { partyId: selectedParty.id } : {}),
         })),
       );
@@ -139,6 +141,11 @@ export function BulkDepositReview({
               </option>
             </NativeSelect>
           </div>
+          {source === "personal" && noEligibleParties && (
+            <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
+              <p>{t("transactions.noEligibleDirectorsHelp")}</p>
+            </Feedback>
+          )}
           {source === "personal" && showPartyPicker && (
             <div className="grid gap-2">
               <label htmlFor={`${id}-party`} className="text-body">

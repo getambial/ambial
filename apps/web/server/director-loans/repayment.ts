@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { t } from "@/i18n/server";
 import "server-only";
 import type { CountryPackRegistry } from "@ambial/core/country";
@@ -19,16 +19,22 @@ import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store
 import { lockLoanAccount, requireLoanBusinessProfile } from "./account";
 import { DirectorLoanError } from "./error";
 
-function previewSigningSecret(): string {
-  const configured =
-    process.env.AMBIAL_AUTH_SECRET?.trim() ||
-    process.env.AMBIAL_ENCRYPTION_KEY?.trim() ||
-    process.env.AMBIAL_TEST_DATABASE_URL?.trim();
-  if (configured) return configured;
+const PREVIEW_KEY_SALT = "ambial-repayment-preview-salt-v1";
+const PREVIEW_KEY_INFO = "ambial-director-loan-repayment-preview-v1";
+const DEV_FALLBACK_SECRET = "ambial-dev-repayment-preview-key-not-for-production";
+
+function previewSigningKey(): Buffer {
+  const configured = process.env.AMBIAL_SECRET?.trim();
   if (process.env.NODE_ENV === "production") {
-    throw new Error("AMBIAL_AUTH_SECRET must be configured to sign repayment previews.");
+    if (!configured || configured.length < 32) {
+      throw new Error(
+        "AMBIAL_SECRET must contain at least 32 characters to sign repayment previews.",
+      );
+    }
+    return Buffer.from(hkdfSync("sha256", configured, PREVIEW_KEY_SALT, PREVIEW_KEY_INFO, 32));
   }
-  return "ambial-local-repayment-preview-key";
+  const source = configured && configured.length >= 32 ? configured : DEV_FALLBACK_SECRET;
+  return Buffer.from(hkdfSync("sha256", source, PREVIEW_KEY_SALT, PREVIEW_KEY_INFO, 32));
 }
 
 function signRepaymentPreview(params: {
@@ -39,11 +45,12 @@ function signRepaymentPreview(params: {
   partyId: string;
   currency: Currency;
   beforeMinorUnits: string;
+  reversalCount: number;
 }): string {
-  return createHmac("sha256", previewSigningSecret())
+  return createHmac("sha256", previewSigningKey())
     .update(
       JSON.stringify([
-        "director-loan-repayment-preview-v1",
+        "director-loan-repayment-preview-v2",
         params.companyId,
         params.userId,
         params.transactionId,
@@ -51,9 +58,24 @@ function signRepaymentPreview(params: {
         params.partyId,
         params.currency,
         params.beforeMinorUnits,
+        params.reversalCount,
       ]),
     )
     .digest("hex");
+}
+
+async function readRepaymentReversalCount(
+  client: PoolClient,
+  companyId: string,
+  transactionId: string,
+): Promise<number> {
+  const { rows } = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count
+     FROM director_loan_repayment_reversal
+     WHERE company_id = $1 AND transaction_id = $2`,
+    [companyId, transactionId],
+  );
+  return rows[0]?.count ?? 0;
 }
 
 function verifyRepaymentPreview(
@@ -171,6 +193,7 @@ async function computeRepaymentPreview(
     lowestBalanceFromDate: createMoney(BigInt(balance.minimum), amount.currency),
     withdrawal: deserializeMoney(amount),
   });
+  const reversalCount = await readRepaymentReversalCount(client, companyId, input.transactionId);
   return {
     ...computed,
     partyId: party.id,
@@ -183,6 +206,7 @@ async function computeRepaymentPreview(
       partyId: party.id,
       currency: computed.before.currency,
       beforeMinorUnits: computed.before.minorUnits,
+      reversalCount,
     }),
   };
 }
@@ -241,6 +265,7 @@ export async function recordDirectorLoanRepayment(
   }
   const lockDate = await readCompanyLockDate(client, companyId);
   const transaction = await repaymentTransaction(client, companyId, input, false);
+  const reversalCount = await readRepaymentReversalCount(client, companyId, input.transactionId);
   const previewToken = typeof input.previewToken === "string" ? input.previewToken.trim() : "";
   if (
     !verifyRepaymentPreview(previewToken, {
@@ -251,6 +276,7 @@ export async function recordDirectorLoanRepayment(
       partyId: requestedPartyId,
       currency: expectedBefore.currency,
       beforeMinorUnits: expectedBefore.minorUnits.toString(),
+      reversalCount,
     })
   ) {
     throw new DirectorLoanError("conflict", t("server.loanBalanceChanged"));

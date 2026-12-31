@@ -241,7 +241,11 @@ it("requires renewed review for stale matches and keeps unexpected matching erro
   expect(boundary.revalidatePath).not.toHaveBeenCalled();
 });
 
-const loanInput = { transactionId: "incoming-one", evidenceHash: "incoming-evidence" };
+const loanInput = {
+  transactionId: "incoming-one",
+  evidenceHash: "incoming-evidence",
+  approvalId: "loan-approval-one",
+};
 
 it("records loans only for the signed-in person and refreshes the affected company figures", async () => {
   boundary.getUser.mockResolvedValueOnce(null);
@@ -273,7 +277,14 @@ it("requires renewed loan review for conflicts and keeps unexpected storage erro
 });
 
 it("authenticates the batch loan confirmation and refreshes figures only after the whole selection succeeds", async () => {
-  const items = [loanInput, { transactionId: "incoming-two", evidenceHash: "second-evidence" }];
+  const items = [
+    loanInput,
+    {
+      transactionId: "incoming-two",
+      evidenceHash: "second-evidence",
+      approvalId: "loan-approval-two",
+    },
+  ];
   boundary.getUser.mockResolvedValueOnce(null);
   expect(await recordDirectorLoansAction("company-one", items)).toHaveProperty("error");
   expect(boundary.recordDirectorLoans).not.toHaveBeenCalled();

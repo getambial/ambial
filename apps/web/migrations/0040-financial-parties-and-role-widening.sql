@@ -43,9 +43,10 @@ JOIN "user" u ON u.id = src.user_id
 ON CONFLICT (company_id, linked_user_id) WHERE linked_user_id IS NOT NULL DO NOTHING;
 
 -- 2. Director loan advances: link every advance to a company_party while keeping lender_user_id nullable
--- for non-user counterparties.
+-- for non-user counterparties, and store durable approval identity to prevent replay after reversal.
 ALTER TABLE director_loan_advance
   ADD COLUMN IF NOT EXISTS party_id text NULL,
+  ADD COLUMN IF NOT EXISTS approval_id text NULL,
   ALTER COLUMN lender_user_id DROP NOT NULL;
 
 ALTER TABLE director_loan_advance DISABLE TRIGGER director_loan_advance_immutable;
@@ -67,6 +68,10 @@ ALTER TABLE director_loan_advance
 CREATE INDEX director_loan_advance_party_idx
   ON director_loan_advance(company_id, party_id, currency);
 
+CREATE UNIQUE INDEX director_loan_advance_approval_idx
+  ON director_loan_advance(company_id, approved_by, approval_id, transaction_id)
+  WHERE approval_id IS NOT NULL;
+
 CREATE OR REPLACE FUNCTION prevent_director_loan_advance_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -80,6 +85,7 @@ BEGIN
     OR OLD.minor_units IS DISTINCT FROM NEW.minor_units
     OR OLD.lender_user_id IS DISTINCT FROM NEW.lender_user_id
     OR OLD.party_id IS DISTINCT FROM NEW.party_id
+    OR OLD.approval_id IS DISTINCT FROM NEW.approval_id
     OR OLD.approved_by IS DISTINCT FROM NEW.approved_by
     OR OLD.approved_at IS DISTINCT FROM NEW.approved_at
     OR (NOT OLD.active AND NEW.active)
@@ -201,10 +207,14 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- 5. Company opening balances: link director-loan opening balances to company_party and add revision tracking.
+-- 5. Company opening balances: link director-loan opening balances to company_party and add revision/idempotency tracking.
 ALTER TABLE company_opening_balance
   ADD COLUMN IF NOT EXISTS party_id text NULL,
-  ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1);
+  ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  ADD COLUMN IF NOT EXISTS last_operation_id text NULL CHECK (
+    last_operation_id IS NULL OR length(btrim(last_operation_id)) BETWEEN 1 AND 120
+  ),
+  ADD COLUMN IF NOT EXISTS last_operation_by text NULL REFERENCES "user"(id);
 
 UPDATE company_opening_balance o
 SET party_id = p.id

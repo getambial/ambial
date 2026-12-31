@@ -45,8 +45,12 @@ export type SaveOpeningBalanceInput =
       currency: Currency;
       amount: string;
       asOfDate: string;
+      /** Immutable ID of the existing opening balance being updated, or `null` when creating one. */
+      expectedId?: string | null;
       /** Current revision when replacing an existing opening balance, or `null` when creating one. */
       expectedRevision?: number | null;
+      /** Durable per-attempt operation ID so identical retries succeed idempotently. */
+      operationId?: string;
     }
   | {
       accountKind: "director-loan";
@@ -54,6 +58,10 @@ export type SaveOpeningBalanceInput =
       amount: string;
       asOfDate: string;
       partyId?: string;
+      /** Immutable ID of the existing opening balance being updated, or `null` when creating one. */
+      expectedId?: string | null;
       /** Current revision when replacing an existing opening balance, or `null` when creating one. */
       expectedRevision?: number | null;
+      /** Durable per-attempt operation ID so identical retries succeed idempotently. */
+      operationId?: string;
     };

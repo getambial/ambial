@@ -199,4 +199,7 @@ export default {
   openingBalanceChanged:
     "This opening balance changed while you were reviewing it. Refresh and try again.",
   loanReversalRecordRequired: "Reload the transaction before reversing this director’s loan entry.",
+  loanApprovalRequired: "Review and confirm the director’s loan before saving.",
+  loanApprovalAlreadyReversed:
+    "This director’s loan approval has already been reversed. Reload and review the transaction again.",
 } as const;

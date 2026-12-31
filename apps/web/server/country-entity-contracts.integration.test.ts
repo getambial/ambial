@@ -329,6 +329,7 @@ describe.skipIf(!databaseUrl)(
       await loans.recordDirectorLoan(owner, loanOnly.id, {
         transactionId: loanIn.id,
         evidenceHash: loanIn.evidenceHash,
+        approvalId: randomUUID(),
       });
       await expect(
         treatments.recordTreatment(owner, loanOnly.id, {
@@ -349,6 +350,7 @@ describe.skipIf(!databaseUrl)(
         loans.recordDirectorLoan(owner, divOnly.id, {
           transactionId: divIn.id,
           evidenceHash: divIn.evidenceHash,
+          approvalId: randomUUID(),
         }),
       ).rejects.toMatchObject({ code: "validation" });
 
@@ -1275,6 +1277,7 @@ describe.skipIf(!databaseUrl)(
           roleLoans.recordDirectorLoan(roleViewer, co.id, {
             transactionId: txIn.id,
             evidenceHash: txIn.evidenceHash,
+            approvalId: randomUUID(),
           }),
         ).rejects.toMatchObject({ code: "validation" });
       } finally {

@@ -181,7 +181,7 @@ export async function matchPaymentAction(
 
 export async function recordDirectorLoanAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; partyId?: string },
+  input: { transactionId: string; evidenceHash: string; approvalId: string; partyId?: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };
@@ -201,7 +201,7 @@ export async function recordDirectorLoanAction(
 
 export async function recordDirectorLoansAction(
   companyId: string,
-  items: { transactionId: string; evidenceHash: string; partyId?: string }[],
+  items: { transactionId: string; evidenceHash: string; approvalId: string; partyId?: string }[],
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };

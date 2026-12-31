@@ -226,6 +226,7 @@ describe.skipIf(!databaseUrl)(
       await loans.recordDirectorLoan(userId, companyId, {
         transactionId: adv.id,
         evidenceHash: adv.evidenceHash,
+        approvalId: randomUUID(),
       });
       const preview = await loans.previewDirectorLoanRepayment(userId, companyId, {
         transactionId: rep.id,

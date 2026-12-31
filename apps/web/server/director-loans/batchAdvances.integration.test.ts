@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { InvoiceTerms } from "@ambial/core/invoices";
 import { describe, expect, it, vi } from "vitest";
 import { invoiceStore } from "../invoice-store";
@@ -10,8 +11,10 @@ const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
 describe.skipIf(!databaseUrl)("Persistent batch director loan advances", () => {
   const { database, loans, statements, user, other, outsider, company, payment } =
     repaymentTestFixture();
-  const deposit = (companyId: string, amount = "100.00", currency = "GBP") =>
-    payment(companyId, amount, "2026-11-10", currency, "TOPUP");
+  const deposit = async (companyId: string, amount = "100.00", currency = "GBP") => ({
+    ...(await payment(companyId, amount, "2026-11-10", currency, "TOPUP")),
+    approvalId: randomUUID(),
+  });
   const saved = async (companyId: string) =>
     (
       await database.query(
@@ -86,11 +89,14 @@ describe.skipIf(!databaseUrl)("Persistent batch director loan advances", () => {
     await expect(
       loans.recordDirectorLoans(user, companyId, [first, { ...second, evidenceHash: "stale" }]),
     ).rejects.toMatchObject({ code: "conflict" });
-    const withdrawal = await payment(companyId);
+    const withdrawal = { ...(await payment(companyId)), approvalId: randomUUID() };
     await expect(
       loans.recordDirectorLoans(user, companyId, [first, withdrawal]),
     ).rejects.toMatchObject({ code: "validation" });
-    const exchange = await payment(companyId, "100.00", "2026-11-10", "GBP", "EXCHANGE");
+    const exchange = {
+      ...(await payment(companyId, "100.00", "2026-11-10", "GBP", "EXCHANGE")),
+      approvalId: randomUUID(),
+    };
     await expect(
       loans.recordDirectorLoans(user, companyId, [first, exchange]),
     ).rejects.toMatchObject({ code: "validation" });

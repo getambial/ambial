@@ -777,6 +777,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     await loans.recordDirectorLoan(owner, company.id, {
       transactionId: advTx.id,
       evidenceHash: advTx.evidenceHash,
+      approvalId: randomUUID(),
     });
     const repayPreview = await loans.previewDirectorLoanRepayment(owner, company.id, {
       transactionId: repayTx.id,

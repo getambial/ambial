@@ -25,11 +25,7 @@ import type { InvoiceActionResult } from "@/features/invoices/invoice-actions";
 import { CompanyPage } from "@/features/shell/company-page";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { type BusinessProfile, isBusinessProfile } from "@/lib/business-profile";
-import {
-  getCompanyCapabilities,
-  isActionAllowed,
-  resolvePackEntity,
-} from "@/lib/company-capabilities";
+import { getCompanyCapabilities, resolvePackEntity } from "@/lib/company-capabilities";
 import type { CategoryList, CompanySettingsInput } from "@/lib/categories";
 import type { AppCurrency } from "@/lib/currencies";
 import {
@@ -500,7 +496,7 @@ export function CompanySettings({
         {openingBalances && (
           <OpeningBalancesSettings
             data={openingBalances}
-            supportsDirectorLoan={isActionAllowed(savedCapabilities.directorLoans.create)}
+            supportsDirectorLoan={savedCapabilities.directorLoans.report.status === "active"}
           />
         )}
         {periodLock && <LockDateSettings initial={periodLock} />}

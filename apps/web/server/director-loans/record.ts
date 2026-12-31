@@ -14,8 +14,11 @@ import { DirectorLoanError } from "./error";
 export type RecordDirectorLoanInput = {
   transactionId: string;
   evidenceHash: string;
+  approvalId: string;
   partyId?: string;
 };
+
+const DEFAULT_PARTY_KEY = Symbol("default-party");
 
 export async function recordDirectorLoans(
   client: PoolClient,
@@ -34,14 +37,24 @@ export async function recordDirectorLoans(
         !item.transactionId.trim() ||
         typeof item.evidenceHash !== "string" ||
         !item.evidenceHash.trim() ||
+        typeof item.approvalId !== "string" ||
+        !item.approvalId.trim() ||
+        item.approvalId.trim().length > 120 ||
         (item.partyId !== undefined && (typeof item.partyId !== "string" || !item.partyId.trim())),
     ) ||
     new Set(items.map((item) => item.transactionId)).size !== items.length
   )
     throw new DirectorLoanError("validation", t("server.loanTransactionsRequired"));
 
+  const normalizedItems = items.map((item) => ({
+    transactionId: item.transactionId,
+    evidenceHash: item.evidenceHash,
+    approvalId: item.approvalId.trim(),
+    partyId: item.partyId === undefined ? undefined : item.partyId.trim(),
+  }));
+
   const lockDate = await readCompanyLockDate(client, companyId);
-  const transactionIds = items.map((item) => item.transactionId);
+  const transactionIds = normalizedItems.map((item) => item.transactionId);
   const receipts = await client.query<{
     id: string;
     evidence: SerializedStatementRow;
@@ -51,9 +64,9 @@ export async function recordDirectorLoans(
     "SELECT id, evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = ANY($2::text[]) ORDER BY id FOR UPDATE",
     [companyId, transactionIds],
   );
-  if (receipts.rows.length !== items.length)
+  if (receipts.rows.length !== normalizedItems.length)
     throw new DirectorLoanError("not-found", t("server.transactionUnavailable"));
-  const reviewedByTx = new Map(items.map((item) => [item.transactionId, item]));
+  const reviewedByTx = new Map(normalizedItems.map((item) => [item.transactionId, item]));
   for (const receipt of receipts.rows) {
     const reviewed = reviewedByTx.get(receipt.id);
     if (!reviewed || receipt.evidence_hash !== reviewed.evidenceHash)
@@ -63,13 +76,67 @@ export async function recordDirectorLoans(
       throw new DirectorLoanError("validation", t("server.loanPaymentIneligible"));
   }
 
+  // Check durable approval identity across both active and reversed advances so retrying an
+  // already-reversed approval never recreates the loan.
+  const approvalIds = [...new Set(normalizedItems.map((item) => item.approvalId))];
+  const priorApprovals = await client.query<{
+    transaction_id: string;
+    party_id: string;
+    evidence_hash: string;
+    approval_id: string;
+    active: boolean;
+  }>(
+    `SELECT transaction_id, party_id, evidence_hash, approval_id, active
+     FROM director_loan_advance
+     WHERE company_id = $1 AND approved_by = $2 AND approval_id = ANY($3::text[])`,
+    [companyId, userId, approvalIds],
+  );
+
+  const priorByApproval = new Map<string, typeof priorApprovals.rows>();
+  for (const row of priorApprovals.rows) {
+    if (!row.active) {
+      throw new DirectorLoanError("conflict", t("server.loanApprovalAlreadyReversed"));
+    }
+    const bucket = priorByApproval.get(row.approval_id) ?? [];
+    bucket.push(row);
+    priorByApproval.set(row.approval_id, bucket);
+  }
+
+  const requestedByApproval = new Map<string, typeof normalizedItems>();
+  for (const item of normalizedItems) {
+    const bucket = requestedByApproval.get(item.approvalId) ?? [];
+    bucket.push(item);
+    requestedByApproval.set(item.approvalId, bucket);
+  }
+
+  for (const [approvalId, priorRows] of priorByApproval.entries()) {
+    const requestedRows = requestedByApproval.get(approvalId) ?? [];
+    if (priorRows.length !== requestedRows.length) {
+      throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
+    }
+    const priorByTx = new Map(priorRows.map((row) => [row.transaction_id, row]));
+    for (const item of requestedRows) {
+      const prior = priorByTx.get(item.transactionId);
+      if (
+        !prior ||
+        prior.evidence_hash !== item.evidenceHash ||
+        (item.partyId !== undefined && prior.party_id !== item.partyId)
+      ) {
+        throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
+      }
+    }
+  }
+
   const existing = await client.query<{
     transaction_id: string;
     party_id: string;
     approved_by: string;
     evidence_hash: string;
+    approval_id: string | null;
   }>(
-    "SELECT transaction_id, party_id, approved_by, evidence_hash FROM active_director_loan_advance WHERE company_id = $1 AND transaction_id = ANY($2::text[])",
+    `SELECT transaction_id, party_id, approved_by, evidence_hash, approval_id
+     FROM director_loan_advance
+     WHERE company_id = $1 AND transaction_id = ANY($2::text[]) AND active`,
     [companyId, transactionIds],
   );
   for (const loan of existing.rows) {
@@ -77,8 +144,9 @@ export async function recordDirectorLoans(
     if (
       !reviewed ||
       loan.approved_by !== userId ||
+      (loan.approval_id !== null && loan.approval_id !== reviewed.approvalId) ||
       loan.evidence_hash !== reviewed.evidenceHash ||
-      (reviewed.partyId !== undefined && loan.party_id !== reviewed.partyId.trim())
+      (reviewed.partyId !== undefined && loan.party_id !== reviewed.partyId)
     ) {
       throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
     }
@@ -94,19 +162,25 @@ export async function recordDirectorLoans(
   );
   await requireLoanBusinessProfile(client, companyId, registry);
 
-  // Resolve target counterparty per pending item; cache by requested partyId within the transaction.
-  const partyByKey = new Map<string, Awaited<ReturnType<typeof resolveCompanyParty>>>();
+  // Resolve target counterparty per pending item; use a non-string Symbol key for omitted partyId
+  // so an explicit string partyId can never collide with the default-party cache slot.
+  const partyByKey = new Map<
+    string | typeof DEFAULT_PARTY_KEY,
+    Awaited<ReturnType<typeof resolveCompanyParty>>
+  >();
   const resolvedPending: Array<{
     receipt: (typeof pending)[number];
+    item: (typeof normalizedItems)[number];
     party: Awaited<ReturnType<typeof resolveCompanyParty>>;
   }> = [];
   for (const receipt of pending) {
-    const requestedPartyId = reviewedByTx.get(receipt.id)?.partyId;
-    const cacheKey = requestedPartyId === undefined ? "__default__" : requestedPartyId.trim();
+    const item = reviewedByTx.get(receipt.id);
+    if (!item) continue;
+    const cacheKey = item.partyId === undefined ? DEFAULT_PARTY_KEY : item.partyId;
     let party = partyByKey.get(cacheKey);
     if (!party) {
       try {
-        party = await resolveCompanyParty(client, companyId, userId, requestedPartyId);
+        party = await resolveCompanyParty(client, companyId, userId, item.partyId);
       } catch (error) {
         if (error instanceof PartyStoreError) {
           throw new DirectorLoanError(error.code, error.message);
@@ -115,7 +189,7 @@ export async function recordDirectorLoans(
       }
       partyByKey.set(cacheKey, party);
     }
-    resolvedPending.push({ receipt, party });
+    resolvedPending.push({ receipt, item, party });
   }
 
   // Acquire per-(party, currency) advisory locks in deterministic sorted order.
@@ -147,12 +221,12 @@ export async function recordDirectorLoans(
         : t("server.treatmentAlreadyClassified"),
     );
 
-  for (const { receipt, party } of resolvedPending) {
+  for (const { receipt, item, party } of resolvedPending) {
     await client.query(
       `INSERT INTO director_loan_advance (
          company_id, transaction_id, evidence_hash, currency, minor_units,
-         lender_user_id, party_id, approved_by
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+         lender_user_id, party_id, approved_by, approval_id
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
       [
         companyId,
         receipt.id,
@@ -162,6 +236,7 @@ export async function recordDirectorLoans(
         party.linkedUserId,
         party.id,
         userId,
+        item.approvalId,
       ],
     );
   }

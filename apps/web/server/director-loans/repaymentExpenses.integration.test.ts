@@ -39,7 +39,7 @@ describe.skipIf(!databaseUrl)("Director loan repayment expense exclusion", () =>
     );
     const reviewed = await report();
     expect(reviewed.pendingCount).toBe(1);
-    await loans.recordDirectorLoan(user, companyId, deposit);
+    await loans.recordDirectorLoan(user, companyId, { ...deposit, approvalId: randomUUID() });
     expect(await report()).toEqual({ ...reviewed, pendingCount: 0 });
   });
 

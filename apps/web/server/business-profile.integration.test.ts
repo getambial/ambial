@@ -113,6 +113,7 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
     await loans.recordDirectorLoan(user, legacyCompany, {
       transactionId: legacyTransaction.id,
       evidenceHash: legacyTransaction.evidenceHash,
+      approvalId: randomUUID(),
     });
     expect(
       (
@@ -129,6 +130,7 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
       loans.recordDirectorLoan(user, legacyCompany, {
         transactionId: receipt.id,
         evidenceHash: receipt.evidenceHash,
+        approvalId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "validation" });
   });
@@ -143,7 +145,11 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
     ).rejects.toMatchObject({ code: "not-found" });
     expect(await companies.getCompany(outsider, company.id)).toBeNull();
     const receipt = await payment(company.id);
-    const input = { transactionId: receipt.id, evidenceHash: receipt.evidenceHash };
+    const input = {
+      transactionId: receipt.id,
+      evidenceHash: receipt.evidenceHash,
+      approvalId: randomUUID(),
+    };
     await expect(loans.recordDirectorLoan(user, company.id, input)).rejects.toMatchObject({
       code: "validation",
     });

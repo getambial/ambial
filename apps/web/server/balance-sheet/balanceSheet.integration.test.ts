@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { money } from "../director-loans/repaymentTestFixture";
 import { balanceSheetStore } from "./store";
@@ -42,6 +43,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
     await loans.recordDirectorLoan(user, companyId, {
       transactionId: earlier.id,
       evidenceHash: earlier.evidenceHash,
+      approvalId: randomUUID(),
     });
     await expenses.recordExpense(
       user,
@@ -230,6 +232,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
     await loans.recordDirectorLoan(user, companyId, {
       transactionId: advance.id,
       evidenceHash: advance.evidenceHash,
+      approvalId: randomUUID(),
     });
     await expenses.recordExpense(
       user,
@@ -284,6 +287,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
     await loans.recordDirectorLoan(user, companyId, {
       transactionId: advance.id,
       evidenceHash: advance.evidenceHash,
+      approvalId: randomUUID(),
     });
     await movements(companyId, [
       { date: "2026-11-02", amount: "-20.00", balance: "90.00", type: "CARD_PAYMENT" },
@@ -348,6 +352,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
       await loans.recordDirectorLoan(user, companyId, {
         transactionId: row.id,
         evidenceHash: row.evidenceHash,
+        approvalId: randomUUID(),
       });
     expect(await balances(companyId)).toEqual({
       cash: "900719925474099302",

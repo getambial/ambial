@@ -217,24 +217,57 @@ export function BankTreatmentDialog({
   );
 }
 
+export type ReverseClassificationMode =
+  | { kind: "expense" }
+  | { kind: "treatment"; treatmentId: string }
+  | { kind: "stripe-payout"; matchId: string }
+  | { kind: "invoice-payment" }
+  | { kind: "director-loan"; recordId: string }
+  | { kind: "loan-repayment"; recordId: string };
+
+export type ReverseClassificationTarget = {
+  transactionId: string;
+  evidenceHash: string;
+  completedDate: string;
+  description: string;
+  row: ImportedStatementRow;
+  mode: ReverseClassificationMode;
+};
+
+export function sameReverseTarget(
+  a: ReverseClassificationTarget | null,
+  b: ReverseClassificationTarget | null,
+): boolean {
+  if (!a || !b) return false;
+  if (a.transactionId !== b.transactionId || a.evidenceHash !== b.evidenceHash) return false;
+  if (a.mode.kind !== b.mode.kind) return false;
+  if (a.mode.kind === "treatment" && b.mode.kind === "treatment") {
+    return a.mode.treatmentId === b.mode.treatmentId;
+  }
+  if (a.mode.kind === "stripe-payout" && b.mode.kind === "stripe-payout") {
+    return a.mode.matchId === b.mode.matchId;
+  }
+  if (a.mode.kind === "director-loan" && b.mode.kind === "director-loan") {
+    return a.mode.recordId === b.mode.recordId;
+  }
+  if (a.mode.kind === "loan-repayment" && b.mode.kind === "loan-repayment") {
+    return a.mode.recordId === b.mode.recordId;
+  }
+  return true;
+}
+
 export function ReverseClassificationDialog({
   companyId,
   companyName,
-  row,
-  mode,
+  target,
+  stale = false,
   onClose,
   onReversed,
 }: {
   companyId: string;
   companyName: string;
-  row: ImportedStatementRow;
-  mode:
-    | { kind: "expense" }
-    | { kind: "treatment"; treatmentId: string }
-    | { kind: "stripe-payout"; matchId: string }
-    | { kind: "invoice-payment" }
-    | { kind: "director-loan"; recordId: string }
-    | { kind: "loan-repayment"; recordId: string };
+  target: ReverseClassificationTarget;
+  stale?: boolean;
   onClose: () => void;
   onReversed: () => void;
 }) {
@@ -245,15 +278,16 @@ export function ReverseClassificationDialog({
   const trimmed = reason.trim();
 
   async function submit() {
-    if (pending || !trimmed) return;
+    if (pending || stale || !trimmed) return;
     setPending(true);
     setError(null);
     try {
       const base = {
-        transactionId: row.id,
-        evidenceHash: row.evidenceHash,
+        transactionId: target.transactionId,
+        evidenceHash: target.evidenceHash,
         reason: trimmed,
       };
+      const { mode } = target;
       const result =
         mode.kind === "expense"
           ? await reverseBankExpenseAction(companyId, base)
@@ -298,11 +332,15 @@ export function ReverseClassificationDialog({
         </p>
         <SummaryList
           items={[
-            { label: t("transactions.date"), value: formatDate(row.completedDate) },
-            { label: t("transactions.bankDescription"), value: row.description },
-            { label: t("transactions.amount"), value: <MoneyAmount value={magnitude(row)} /> },
+            { label: t("transactions.date"), value: formatDate(target.completedDate) },
+            { label: t("transactions.bankDescription"), value: target.description },
+            {
+              label: t("transactions.amount"),
+              value: <MoneyAmount value={magnitude(target.row)} />,
+            },
           ]}
         />
+        {stale ? <Feedback tone="warning" title={t("transactions.reversalTargetChanged")} /> : null}
         <div className="grid gap-1.5">
           <label htmlFor={id} className="text-body font-medium">
             {t("transactions.reversalReason")}
@@ -313,7 +351,7 @@ export function ReverseClassificationDialog({
             maxLength={MAX_REVERSAL_REASON_LENGTH}
             placeholder={t("transactions.reversalReasonPlaceholder")}
             value={reason}
-            disabled={pending}
+            disabled={pending || stale}
             onChange={(event) => setReason(event.currentTarget.value)}
           />
         </div>
@@ -326,15 +364,17 @@ export function ReverseClassificationDialog({
           <Button onClick={onClose} disabled={pending}>
             {t("transactions.keepReviewing")}
           </Button>
-          <Button
-            variant="danger"
-            leadingIcon={<RotateCcw />}
-            loading={pending}
-            disabled={!trimmed}
-            onClick={submit}
-          >
-            {t("transactions.confirmReversal")}
-          </Button>
+          {!stale ? (
+            <Button
+              variant="danger"
+              leadingIcon={<RotateCcw />}
+              loading={pending}
+              disabled={!trimmed}
+              onClick={submit}
+            >
+              {t("transactions.confirmReversal")}
+            </Button>
+          ) : null}
         </div>
       </div>
     </Dialog>

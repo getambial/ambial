@@ -35,9 +35,11 @@ export function DirectorLoanDialog({
   const [partyId, setPartyId] = useState(defaultParty?.id ?? "");
   const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
   const partiesLoaded = Boolean(shell?.partiesLoaded);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
+  const [approvalId] = useState(() => crypto.randomUUID());
   const [confirmed, setConfirmed] = useState(false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");
@@ -51,6 +53,7 @@ export function DirectorLoanDialog({
         const result = await recordDirectorLoanAction(companyId, {
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
+          approvalId,
           ...(selectedParty ? { partyId: selectedParty.id } : {}),
         });
         if ("error" in result) {
@@ -83,6 +86,11 @@ export function DirectorLoanDialog({
                 companyName,
               })}
         </p>
+        {noEligibleParties && (
+          <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
+            <p>{t("transactions.noEligibleDirectorsHelp")}</p>
+          </Feedback>
+        )}
         {showPartyPicker && (
           <label htmlFor={`${id}-party`} className="grid gap-2 text-body font-medium">
             {t("transactions.director")}

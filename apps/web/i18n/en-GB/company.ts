@@ -159,6 +159,11 @@ export default {
   directorLoanOpeningHint:
     "Positive if the company owed the director money on the opening date. Negative if the director owed the company.",
   asAtOpeningDate: "As at {date}",
+  openingBalanceStaleWarning:
+    "This opening balance changed elsewhere. Load the latest saved balance before saving.",
+  loadLatestOpeningBalance: "Load latest balance",
+  noEligibleDirectorsOpeningHelp:
+    "No active director or owner counterparty is available for this company. Add or restore one before setting a director’s loan opening balance.",
   lockDateTitle: "Lock date",
   lockDateHelp:
     "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",

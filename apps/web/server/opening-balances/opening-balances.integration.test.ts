@@ -231,6 +231,7 @@ describe.skipIf(!databaseUrl)(
         currency: "GBP",
         amount: "4000.00",
         asOfDate: "2026-03-31",
+        expectedId: savedWallet.id,
         expectedRevision: savedWallet.revision,
       });
       const mismatched = await balanceSheets.loadBalanceSheet(userId, companyId, "2026-04-30");
@@ -253,6 +254,7 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           amount: "400.00",
           asOfDate: "2026-03-31",
+          expectedId: savedLoan.id,
           expectedRevision: savedLoan.revision,
         }),
       ).rejects.toThrow();
@@ -262,6 +264,7 @@ describe.skipIf(!databaseUrl)(
         currency: "GBP",
         amount: "600.00",
         asOfDate: "2026-03-31",
+        expectedId: savedLoan.id,
         expectedRevision: savedLoan.revision,
       });
       expect(updatedLoan.amount.minorUnits).toBe("60000");

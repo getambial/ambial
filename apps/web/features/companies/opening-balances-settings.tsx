@@ -2,7 +2,7 @@
 
 import { createMoney, type Currency, deserializeMoney, moneyDecimal } from "@ambial/core/money";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   deleteOpeningBalanceAction,
   saveOpeningBalanceAction,
@@ -22,6 +22,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { nativeCurrencies } from "@/lib/currencies";
 import { formatDate } from "@/lib/format";
 import type {
@@ -38,31 +39,98 @@ function previousDay(isoDate: string): string {
   return date.toISOString().slice(0, 10);
 }
 
+type OpeningSnapshot = {
+  id: string | null;
+  revision: number | null;
+  asOfDate: string;
+  amount: string;
+};
+
+function walletSnapshotFromSaved(
+  wallet: SuggestedWalletOpening,
+  saved?: Extract<OpeningBalance, { accountKind: "wallet" }>,
+): OpeningSnapshot {
+  return {
+    id: saved?.id ?? null,
+    revision: saved?.revision ?? null,
+    asOfDate: saved?.asOfDate ?? previousDay(wallet.earliestDate),
+    amount: saved ? moneyDecimal(deserializeMoney(saved.amount)) : "",
+  };
+}
+
 function WalletOpeningRow({
   companyId,
   wallet,
   saved,
   lockDate,
+  canEdit,
   onChanged,
 }: {
   companyId: string;
   wallet: SuggestedWalletOpening;
   saved?: Extract<OpeningBalance, { accountKind: "wallet" }>;
   lockDate: string | null;
+  canEdit: boolean;
   onChanged: (message: string) => void;
 }) {
   const id = useId();
   const router = useRouter();
-  const [date, setDate] = useState(saved?.asOfDate ?? previousDay(wallet.earliestDate));
-  const [amount, setAmount] = useState(saved ? moneyDecimal(deserializeMoney(saved.amount)) : "");
+  const [baseSnapshot, setBaseSnapshot] = useState<OpeningSnapshot>(() =>
+    walletSnapshotFromSaved(wallet, saved),
+  );
+  const [date, setDate] = useState(baseSnapshot.asOfDate);
+  const [amount, setAmount] = useState(baseSnapshot.amount);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const operationRef = useRef<{ key: string; id: string } | null>(null);
+  const latestSnapshot = walletSnapshotFromSaved(wallet, saved);
+  const serverChanged =
+    latestSnapshot.id !== baseSnapshot.id || latestSnapshot.revision !== baseSnapshot.revision;
+  const isDirty = date !== baseSnapshot.asOfDate || amount !== baseSnapshot.amount;
+  const draftStale = serverChanged && isDirty;
   const locked = Boolean(saved && isDateLocked(saved.asOfDate, lockDate));
+  const readOnly = !canEdit || locked;
+
+  const latestId = latestSnapshot.id;
+  const latestRevision = latestSnapshot.revision;
+  const latestAsOfDate = latestSnapshot.asOfDate;
+  const latestAmount = latestSnapshot.amount;
+
+  // Automatically adopt newer server state only when the user has no unsaved edits.
+  useEffect(() => {
+    if (!serverChanged || isDirty) return;
+    setBaseSnapshot({
+      id: latestId,
+      revision: latestRevision,
+      asOfDate: latestAsOfDate,
+      amount: latestAmount,
+    });
+    setDate(latestAsOfDate);
+    setAmount(latestAmount);
+    setError("");
+    operationRef.current = null;
+  }, [serverChanged, isDirty, latestId, latestRevision, latestAsOfDate, latestAmount]);
+
+  function adoptLatest() {
+    setBaseSnapshot(latestSnapshot);
+    setDate(latestSnapshot.asOfDate);
+    setAmount(latestSnapshot.amount);
+    setError("");
+    operationRef.current = null;
+  }
+
+  function operationIdFor(draftKey: string): string {
+    if (operationRef.current?.key === draftKey) return operationRef.current.id;
+    const next = { key: draftKey, id: crypto.randomUUID() };
+    operationRef.current = next;
+    return next.id;
+  }
 
   async function save() {
-    if (pending) return;
+    if (pending || readOnly || draftStale) return;
     setPending(true);
     setError("");
+    const draftKey = JSON.stringify([baseSnapshot.id, baseSnapshot.revision, date, amount.trim()]);
     const result = await saveOpeningBalanceAction(companyId, {
       accountKind: "wallet",
       provider: wallet.provider,
@@ -70,25 +138,50 @@ function WalletOpeningRow({
       currency: wallet.currency,
       amount,
       asOfDate: date,
-      expectedRevision: saved?.revision ?? null,
+      expectedId: baseSnapshot.id,
+      expectedRevision: baseSnapshot.revision,
+      operationId: operationIdFor(draftKey),
     });
     setPending(false);
     if ("error" in result) setError(result.error);
     else {
+      const next: OpeningSnapshot = {
+        id: result.data.id,
+        revision: result.data.revision,
+        asOfDate: result.data.asOfDate,
+        amount: moneyDecimal(deserializeMoney(result.data.amount)),
+      };
+      setBaseSnapshot(next);
+      setDate(next.asOfDate);
+      setAmount(next.amount);
+      operationRef.current = null;
       onChanged(t("company.openingSaved"));
       router.refresh();
     }
   }
 
   async function remove() {
-    if (!saved || pending) return;
+    if (!saved || pending || readOnly || draftStale || baseSnapshot.id !== saved.id) return;
     setPending(true);
     setError("");
-    const result = await deleteOpeningBalanceAction(companyId, saved.id, saved.revision);
+    const result = await deleteOpeningBalanceAction(
+      companyId,
+      baseSnapshot.id,
+      baseSnapshot.revision ?? saved.revision,
+    );
     setPending(false);
     if ("error" in result) setError(result.error);
     else {
+      const cleared: OpeningSnapshot = {
+        id: null,
+        revision: null,
+        asOfDate: previousDay(wallet.earliestDate),
+        amount: "",
+      };
+      setBaseSnapshot(cleared);
+      setDate(cleared.asOfDate);
       setAmount("");
+      operationRef.current = null;
       onChanged(t("company.openingRemoved"));
       router.refresh();
     }
@@ -116,12 +209,12 @@ function WalletOpeningRow({
               {t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
             </Badge>
           )}
-          {!locked && wallet.impliedOpening && (
+          {!readOnly && wallet.impliedOpening && (
             <Button
               type="button"
               size="xs"
               variant="secondary"
-              disabled={pending}
+              disabled={pending || draftStale}
               onClick={() => {
                 setDate(previousDay(wallet.earliestDate));
                 if (wallet.impliedOpening) {
@@ -134,6 +227,13 @@ function WalletOpeningRow({
           )}
         </div>
       </div>
+      {draftStale && (
+        <Feedback tone="warning" title={t("company.openingBalanceStaleWarning")}>
+          <Button type="button" size="xs" variant="secondary" onClick={adoptLatest}>
+            {t("company.loadLatestOpeningBalance")}
+          </Button>
+        </Feedback>
+      )}
       <div className="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)_auto] sm:items-end">
         <div className="grid gap-1">
           <label htmlFor={`${id}-date`} className="text-caption font-medium">
@@ -143,7 +243,7 @@ function WalletOpeningRow({
             id={`${id}-date`}
             type="date"
             value={date}
-            disabled={pending || locked}
+            disabled={pending || readOnly || draftStale}
             onChange={(event) => setDate(event.currentTarget.value)}
           />
         </div>
@@ -156,33 +256,35 @@ function WalletOpeningRow({
             inputMode="decimal"
             placeholder={moneyDecimal(createMoney(0n, wallet.currency))}
             value={amount}
-            disabled={pending || locked}
+            disabled={pending || readOnly || draftStale}
             onChange={(event) => setAmount(event.currentTarget.value)}
           />
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="primary"
-            loading={pending}
-            disabled={locked || !amount.trim() || !date}
-            onClick={() => void save()}
-          >
-            {t("company.saveOpeningBalance")}
-          </Button>
-          {saved && (
+        {canEdit && (
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               size="sm"
-              variant="ghost"
-              disabled={pending || locked}
-              onClick={() => void remove()}
+              variant="primary"
+              loading={pending}
+              disabled={locked || draftStale || !amount.trim() || !date}
+              onClick={() => void save()}
             >
-              {t("company.removeOpeningBalance")}
+              {t("company.saveOpeningBalance")}
             </Button>
-          )}
-        </div>
+            {saved && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={pending || locked || draftStale}
+                onClick={() => void remove()}
+              >
+                {t("company.removeOpeningBalance")}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
       {error && <Feedback tone="danger" title={error} />}
     </div>
@@ -196,13 +298,16 @@ export function OpeningBalancesSettings({
   data: OpeningBalancesData;
   supportsDirectorLoan: boolean;
 }) {
-  const { company, parties, partiesLoaded, currentUserId } = useShell();
+  const { company, capabilities, parties, partiesLoaded, currentUserId } = useShell();
   const companyId = company.id;
   const lockDate = company.lockDate ?? null;
+  const canManageOpeningBalances = isActionAllowed(capabilities.settings.edit);
+  const canEditDirectorLoan = supportsDirectorLoan && canManageOpeningBalances;
   const router = useRouter();
   const id = useId();
   const directorParties = eligibleDirectorLoanParties(parties);
   const defaultParty = defaultCounterpartyForActor(parties, currentUserId);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const [dlPartyId, setDlPartyId] = useState(defaultParty?.id ?? "");
@@ -218,6 +323,7 @@ export function OpeningBalancesSettings({
   const [dlAmount, setDlAmount] = useState("");
   const [dlPending, setDlPending] = useState(false);
   const [dlError, setDlError] = useState("");
+  const dlOperationRef = useRef<{ key: string; id: string } | null>(null);
 
   const walletBalances = data.balances.filter(
     (item): item is Extract<OpeningBalance, { accountKind: "wallet" }> =>
@@ -228,39 +334,124 @@ export function OpeningBalancesSettings({
       item.accountKind === "director-loan",
   );
 
+  const currentDirectorTarget = directorBalances.find(
+    (item) =>
+      item.currency === dlCurrency && (selectedParty ? item.partyId === selectedParty.id : true),
+  );
+  const [dlReviewedTarget, setDlReviewedTarget] = useState<{
+    partyKey: string;
+    currency: Currency;
+    id: string | null;
+    revision: number | null;
+  }>(() => ({
+    partyKey: selectedParty?.id ?? "",
+    currency: dlCurrency,
+    id: currentDirectorTarget?.id ?? null,
+    revision: currentDirectorTarget?.revision ?? null,
+  }));
+
+  const currentPartyKey = selectedParty?.id ?? "";
+  const targetSelectionChanged =
+    dlReviewedTarget.partyKey !== currentPartyKey || dlReviewedTarget.currency !== dlCurrency;
+  const dlServerChanged =
+    !targetSelectionChanged &&
+    ((currentDirectorTarget?.id ?? null) !== dlReviewedTarget.id ||
+      (currentDirectorTarget?.revision ?? null) !== dlReviewedTarget.revision);
+  const dlDraftStale = dlServerChanged && dlAmount.trim().length > 0;
+
+  useEffect(() => {
+    if (!targetSelectionChanged && (!dlServerChanged || dlAmount.trim().length > 0)) return;
+    setDlReviewedTarget({
+      partyKey: currentPartyKey,
+      currency: dlCurrency,
+      id: currentDirectorTarget?.id ?? null,
+      revision: currentDirectorTarget?.revision ?? null,
+    });
+    dlOperationRef.current = null;
+  }, [
+    targetSelectionChanged,
+    dlServerChanged,
+    dlAmount,
+    currentPartyKey,
+    dlCurrency,
+    currentDirectorTarget?.id,
+    currentDirectorTarget?.revision,
+  ]);
+
+  function adoptLatestDirectorTarget() {
+    setDlReviewedTarget({
+      partyKey: currentPartyKey,
+      currency: dlCurrency,
+      id: currentDirectorTarget?.id ?? null,
+      revision: currentDirectorTarget?.revision ?? null,
+    });
+    setDlAmount("");
+    setDlError("");
+    dlOperationRef.current = null;
+  }
+
+  function dlOperationIdFor(draftKey: string): string {
+    if (dlOperationRef.current?.key === draftKey) return dlOperationRef.current.id;
+    const next = { key: draftKey, id: crypto.randomUUID() };
+    dlOperationRef.current = next;
+    return next.id;
+  }
+
   async function saveDirectorLoan() {
-    if (dlPending || missingParty) return;
+    if (dlPending || missingParty || !canEditDirectorLoan || dlDraftStale) return;
     setDlPending(true);
     setDlError("");
-    const existingForTarget = directorBalances.find(
-      (item) =>
-        item.currency === dlCurrency && (selectedParty ? item.partyId === selectedParty.id : true),
-    );
+    const draftKey = JSON.stringify([
+      selectedParty?.id ?? null,
+      dlCurrency,
+      dlReviewedTarget.id,
+      dlReviewedTarget.revision,
+      dlDate,
+      dlAmount.trim(),
+    ]);
     const result = await saveOpeningBalanceAction(companyId, {
       accountKind: "director-loan",
       currency: dlCurrency,
       amount: dlAmount,
       asOfDate: dlDate,
       ...(selectedParty ? { partyId: selectedParty.id } : {}),
-      expectedRevision: existingForTarget?.revision ?? null,
+      expectedId: dlReviewedTarget.id,
+      expectedRevision: dlReviewedTarget.revision,
+      operationId: dlOperationIdFor(draftKey),
     });
     setDlPending(false);
     if ("error" in result) setDlError(result.error);
     else {
+      setDlReviewedTarget({
+        partyKey: currentPartyKey,
+        currency: dlCurrency,
+        id: result.data.id,
+        revision: result.data.revision,
+      });
       setDlAmount("");
+      dlOperationRef.current = null;
       setNotice(t("company.openingSaved"));
       router.refresh();
     }
   }
 
   async function removeDirectorLoan(balanceId: string, revision: number) {
-    if (dlPending) return;
+    if (dlPending || !canEditDirectorLoan) return;
     setDlPending(true);
     setDlError("");
     const result = await deleteOpeningBalanceAction(companyId, balanceId, revision);
     setDlPending(false);
     if ("error" in result) setDlError(result.error);
     else {
+      if (dlReviewedTarget.id === balanceId) {
+        setDlReviewedTarget({
+          partyKey: currentPartyKey,
+          currency: dlCurrency,
+          id: null,
+          revision: null,
+        });
+      }
+      dlOperationRef.current = null;
       setNotice(t("company.openingRemoved"));
       router.refresh();
     }
@@ -290,11 +481,12 @@ export function OpeningBalancesSettings({
               );
               return (
                 <WalletOpeningRow
-                  key={`${wallet.provider}:${wallet.account}:${wallet.currency}:${saved?.id ?? "new"}`}
+                  key={`${wallet.provider}:${wallet.account}:${wallet.currency}`}
                   companyId={companyId}
                   wallet={wallet}
                   saved={saved}
                   lockDate={lockDate}
+                  canEdit={canManageOpeningBalances}
                   onChanged={setNotice}
                 />
               );
@@ -335,7 +527,7 @@ export function OpeningBalancesSettings({
                             {t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
                           </Badge>
                         )}
-                        {supportsDirectorLoan && (
+                        {canEditDirectorLoan && (
                           <Button
                             type="button"
                             size="xs"
@@ -352,7 +544,22 @@ export function OpeningBalancesSettings({
                 })}
               </ul>
             )}
-            {supportsDirectorLoan && (
+            {canEditDirectorLoan && noEligibleParties && (
+              <Feedback tone="warning" title={t("company.noEligibleDirectorsOpeningHelp")} />
+            )}
+            {canEditDirectorLoan && dlDraftStale && (
+              <Feedback tone="warning" title={t("company.openingBalanceStaleWarning")}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  onClick={adoptLatestDirectorTarget}
+                >
+                  {t("company.loadLatestOpeningBalance")}
+                </Button>
+              </Feedback>
+            )}
+            {canEditDirectorLoan && !noEligibleParties && (
               <div className="grid gap-3 sm:flex sm:flex-wrap sm:items-end">
                 {showPartyPicker && (
                   <div className="grid gap-1 sm:min-w-[180px]">
@@ -399,7 +606,7 @@ export function OpeningBalancesSettings({
                     id={`${id}-dl-date`}
                     type="date"
                     value={dlDate}
-                    disabled={dlPending}
+                    disabled={dlPending || dlDraftStale}
                     onChange={(event) => setDlDate(event.currentTarget.value)}
                   />
                 </div>
@@ -412,7 +619,7 @@ export function OpeningBalancesSettings({
                     inputMode="decimal"
                     placeholder={moneyDecimal(createMoney(0n, dlCurrency))}
                     value={dlAmount}
-                    disabled={dlPending}
+                    disabled={dlPending || dlDraftStale}
                     onChange={(event) => setDlAmount(event.currentTarget.value)}
                   />
                 </div>
@@ -421,7 +628,7 @@ export function OpeningBalancesSettings({
                   size="sm"
                   variant="primary"
                   loading={dlPending}
-                  disabled={!dlAmount.trim() || !dlDate || missingParty}
+                  disabled={!dlAmount.trim() || !dlDate || missingParty || dlDraftStale}
                   onClick={() => void saveDirectorLoan()}
                 >
                   {t("company.saveOpeningBalance")}
