@@ -101,32 +101,36 @@ export function ProfitAndLoss({
             {t("reports.issuedSalesAndRecordedExpensesForThisPeriod")}
           </p>
         ) : null}
-        <Table aria-label={t("reports.profitAndLoss")}>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t("reports.currency")}</TableHead>
-              <TableHead align="end">{t("reports.income")}</TableHead>
-              <TableHead align="end">{t("reports.expenses")}</TableHead>
-              <TableHead align="end">{t("reports.profitLoss")}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {totals.map((row) => (
-              <TableRow key={row.currency}>
-                <TableCell>{row.currency}</TableCell>
-                <TableCell align="end">
-                  <ReportAmount value={row.income} />
-                </TableCell>
-                <TableCell align="end">
-                  <ReportAmount value={row.expenses} />
-                </TableCell>
-                <TableCell align="end" className="font-medium">
-                  <ReportAmount value={row.profit} />
-                </TableCell>
+        {totals.length ? (
+          <Table aria-label={t("reports.profitAndLoss")}>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t("reports.currency")}</TableHead>
+                <TableHead align="end">{t("reports.income")}</TableHead>
+                <TableHead align="end">{t("reports.expenses")}</TableHead>
+                <TableHead align="end">{t("reports.profitLoss")}</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {totals.map((row) => (
+                <TableRow key={row.currency}>
+                  <TableCell>{row.currency}</TableCell>
+                  <TableCell align="end">
+                    <ReportAmount value={row.income} />
+                  </TableCell>
+                  <TableCell align="end">
+                    <ReportAmount value={row.expenses} />
+                  </TableCell>
+                  <TableCell align="end" className="font-medium">
+                    <ReportAmount value={row.profit} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        ) : (
+          <p className="text-body text-muted-foreground">{t("reports.noActivityInPeriod")}</p>
+        )}
       </section>
       <section className="grid gap-3">
         <h2>{t("reportDetails.issuedInvoices")}</h2>

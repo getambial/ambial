@@ -12,6 +12,7 @@ export default {
   overviewDetails: "Detailed reports",
   overviewBankAccounts: "Bank accounts",
   notAvailable: "Not available",
+  noActivityInPeriod: "No activity in this period",
   reports: "Reports",
   profitAndLoss: "Profit and loss",
   issuedSalesAndRecordedExpensesForThisPeriod:

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
 import { t } from "@/i18n";
-import { isBusinessProfile } from "@/lib/business-profile";
+import { businessCountries, isBusinessProfile } from "@/lib/business-profile";
 import type { AppCurrency } from "@/lib/currencies";
 import {
   CALENDAR_YEAR_END,
@@ -18,13 +18,15 @@ import { BusinessProfileFields, type BusinessProfileDraft } from "./business-pro
 
 type CompanyFormState = { error: string };
 
+const defaultCountryCode = businessCountries.length === 1 ? (businessCountries[0]?.code ?? "") : "";
+
 export function CompanyForm({
   action,
 }: {
   action: (state: CompanyFormState, data: FormData) => Promise<CompanyFormState>;
 }) {
   const [profile, setProfile] = useState<BusinessProfileDraft>({
-    countryCode: "",
+    countryCode: defaultCountryCode,
     businessType: "",
   });
   const [reportingCurrency, setReportingCurrency] = useState<AppCurrency>("GBP");

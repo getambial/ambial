@@ -49,7 +49,8 @@ export default {
   unclassified: "Unclassified",
   allAccounts: "All accounts",
   noTransactionsImported: "No transactions imported",
-  importStatementHelp: "Import a Revolut Business CSV to see your transactions here.",
+  importStatementHelp:
+    "Connect a live bank feed or import a statement CSV to see your transactions here.",
   noTransactionsToReview: "No transactions to review",
   reviewQueueHelp:
     "Incoming payments and eligible expenses appear here after you import a statement.",

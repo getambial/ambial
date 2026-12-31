@@ -128,22 +128,22 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
             <section key={field} className="min-w-0 p-6">
               <CardTitle className="mb-2 text-muted-foreground">{t(label)}</CardTitle>
               <div className="min-w-0 overflow-x-auto">
-                <Link
-                  href={profitAndLoss}
-                  className={
-                    field === "profit"
-                      ? "text-display font-medium hover:underline xl:text-hero"
-                      : "text-section font-medium hover:underline"
-                  }
-                >
-                  {performance ? (
+                {performance ? (
+                  <Link
+                    href={profitAndLoss}
+                    className={
+                      field === "profit"
+                        ? "text-display font-medium hover:underline xl:text-hero"
+                        : "text-section font-medium hover:underline"
+                    }
+                  >
                     <MoneyAmount value={deserializeMoney(performance[field])} />
-                  ) : (
-                    <span className="text-body text-muted-foreground">
-                      {t("reports.notAvailable")}
-                    </span>
-                  )}
-                </Link>
+                  </Link>
+                ) : (
+                  <span className="text-body text-muted-foreground">
+                    {t("reports.noActivityInPeriod")}
+                  </span>
+                )}
               </div>
             </section>
           ))}

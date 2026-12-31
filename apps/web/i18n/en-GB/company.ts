@@ -23,7 +23,8 @@ export default {
     "PNG or JPEG, up to 10 MB. Your logo is resized for invoices and saved with your company details.",
   overview: "Overview",
   noStatementsImported: "No statements imported",
-  statementImportHint: "Import a Revolut Business CSV to see your bank transactions.",
+  statementImportHint:
+    "Connect a bank feed or import a statement CSV to see your bank transactions.",
   viewTransactions: "View transactions",
   importStatement: "Import statement",
   moneyAvailable: "Money available",
@@ -82,7 +83,7 @@ export default {
   viewProfitAndLoss: "View profit and loss",
   measure: "Measure",
   profitLoss: "Profit / loss",
-  performanceEmpty: "No issued sales or imported wallets for this company.",
+  performanceEmpty: "No issued sales or recorded expenses this month.",
   performanceScopeHint: "Issued sales and recorded expenses this month.",
   outstandingInvoices: "Outstanding invoices",
   noIssuedInvoices: "No issued invoices.",

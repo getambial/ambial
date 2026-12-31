@@ -332,15 +332,6 @@ export function InvoiceDetail({
               vatRates={vatRates}
               onChange={(sections) => update({ sections })}
             />
-
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button disabled={pending} onClick={cancelEdits}>
-                {t("invoices.cancelEdits")}
-              </Button>
-              <Button type="submit" variant="secondary" loading={pending}>
-                {t("invoices.saveDraft")}
-              </Button>
-            </div>
           </fieldset>
 
           <fieldset disabled={pending} className="m-0 grid min-w-0 gap-4 border-0 p-0">
