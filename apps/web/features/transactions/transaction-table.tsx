@@ -41,6 +41,7 @@ export function TransactionTable({
   dismissDetail,
   categories,
   categoryHistory,
+  receiptReadyIds,
   onRecorded,
   onDepositsRecorded,
   onCategoriesChanged,
@@ -53,6 +54,7 @@ export function TransactionTable({
   dismissDetail: () => void;
   categories: ExpenseCategoryChoice[];
   categoryHistory?: ReadonlyMap<string, CategorySuggestion>;
+  receiptReadyIds?: ReadonlySet<string>;
   onRecorded: (count: number) => void;
   onDepositsRecorded?: (count: number) => void;
   onCategoriesChanged?: (count: number) => void;
@@ -293,13 +295,15 @@ export function TransactionTable({
                         {row.description}
                       </TableRowLink>
                     )}
-                    <div className="text-caption text-muted-foreground">
-                      {statementTypeLabels[row.type] ?? row.type}
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-muted-foreground">
+                      <span>{statementTypeLabels[row.type] ?? row.type}</span>
                       <span className={cn("md:hidden", hasPanel && "lg:max-2xl:inline")}>
-                        {" "}
                         · {row.amount.currency}
                       </span>
-                      <span className="sm:hidden"> · {transactionStatusLabel(row)}</span>
+                      <span className="sm:hidden">· {transactionStatusLabel(row)}</span>
+                      {receiptReadyIds?.has(row.id) && (
+                        <Badge tone="accent">{t("transactions.receiptReadyBadge")}</Badge>
+                      )}
                     </div>
                   </TableCell>
                   <TableCell

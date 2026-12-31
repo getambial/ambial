@@ -1,9 +1,8 @@
 "use client";
 
-import { t } from "@/i18n";
-
+import type { FxRateInput } from "@ambial/core/fx";
 import { deserializeMoney } from "@ambial/core/money";
-import { FileText, Upload } from "lucide-react";
+import { FileText, Sparkles, Upload } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { MoneyAmount } from "@/components/money/money-amount";
@@ -25,23 +24,26 @@ import {
   TableRowLink,
   useDetailPanelReveal,
 } from "@/components/ui";
-import { CompanyPage } from "@/features/shell/company-page";
-import { supportsDirectorLoan } from "@/lib/business-profile";
-import { useShell, useCompany } from "@/features/shell/shell-context";
 import { PersonalExpenseDialog } from "@/features/personal-expenses/personal-expense-dialog";
+import { CompanyPage } from "@/features/shell/company-page";
+import { useCompany, useShell } from "@/features/shell/shell-context";
+import { t } from "@/i18n";
+import { supportsDirectorLoan } from "@/lib/business-profile";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
-import type { PersonalExpense } from "@/lib/personal-expenses";
-import type { Receipt } from "@/lib/receipts";
-import { suggestTransactionsForReceipt } from "@/lib/receipt-matching";
-import type { ImportedStatementRow } from "@/lib/statement-import";
 import { formatDate } from "@/lib/format";
+import type { PersonalExpense } from "@/lib/personal-expenses";
+import { planReceiptAutoMatches, suggestPersonalExpensesForReceipt } from "@/lib/receipt-matching";
+import type { Receipt, ReceiptMatchDismissal } from "@/lib/receipts";
+import type { ImportedStatementRow } from "@/lib/statement-import";
 import { cn } from "@/lib/utils";
-import { uploadReceipt } from "./receipt-client";
-import { ReceiptLinkDialog } from "./receipt-link-dialog";
+import { ReceiptBatchMatchDialog } from "./receipt-batch-match-dialog";
+import { dismissReceiptMatch, setReceiptLink, uploadReceipt } from "./receipt-client";
 import { ReceiptDetail } from "./receipt-detail";
+import { ReceiptLinkDialog } from "./receipt-link-dialog";
 
 const filters = [
   { id: "all", label: t("documents.allDocuments") },
+  { id: "suggested", label: t("documents.matchSuggested") },
   { id: "linked", label: t("documents.linked") },
   { id: "unmatched", label: t("documents.unmatched") },
 ] as const;
@@ -51,11 +53,15 @@ export function DocumentsScreen({
   transactions,
   categories = [],
   personalExpenses = [],
+  dismissals = [],
+  fxRates = [],
 }: {
   receipts: Receipt[];
   transactions: ImportedStatementRow[];
   categories?: ExpenseCategoryChoice[];
   personalExpenses?: PersonalExpense[];
+  dismissals?: ReceiptMatchDismissal[];
+  fxRates?: FxRateInput[];
 }) {
   const { companyId, companyName } = useCompany();
   const { company } = useShell();
@@ -69,19 +75,37 @@ export function DocumentsScreen({
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [dialog, setDialog] = useState<"link" | "unlink" | "personal" | null>(null);
-  const [preselectedTransaction, setPreselectedTransaction] = useState<
-    ImportedStatementRow | undefined
-  >(undefined);
+  const [dialog, setDialog] = useState<"link" | "unlink" | "personal" | "batch" | null>(null);
   const query = params.get("q") ?? "";
   const filterParam = params.get("filter");
   const filter = filters.some((option) => option.id === filterParam) ? filterParam : "all";
   const selectedId = params.get("document");
+
+  const matchPlan = useMemo(
+    () => planReceiptAutoMatches(receipts, transactions, { dismissals, fxRates }),
+    [receipts, transactions, dismissals, fxRates],
+  );
+  const linkedPersonalExpenseIds = useMemo(
+    () =>
+      new Set(
+        receipts.flatMap((receipt) =>
+          receipt.personalExpenseId ? [receipt.personalExpenseId] : [],
+        ),
+      ),
+    [receipts],
+  );
+  const activePersonalExpenses = useMemo(
+    () => personalExpenses.filter((expense) => !expense.reversal),
+    [personalExpenses],
+  );
+
   const merged = [...receipts].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
   const rows = merged.filter((receipt) => {
-    if (filter === "linked" && !receipt.transactionId && !receipt.personalExpenseId) return false;
-    if (filter === "unmatched" && (receipt.transactionId || receipt.personalExpenseId))
-      return false;
+    const isLinked = Boolean(receipt.transactionId || receipt.personalExpenseId);
+    const hasSuggested = !isLinked && matchPlan.byReceiptId.has(receipt.id);
+    if (filter === "linked" && !isLinked) return false;
+    if (filter === "unmatched" && isLinked) return false;
+    if (filter === "suggested" && !hasSuggested) return false;
     const transaction = transactions.find((row) => row.id === receipt.transactionId);
     const personal = personalExpenses.find((expense) => expense.id === receipt.personalExpenseId);
     return [
@@ -102,23 +126,18 @@ export function DocumentsScreen({
   const personalExpense = personalExpenses.find(
     (expense) => expense.id === selected?.personalExpenseId,
   );
-  const linkedTransactionIds = useMemo(
+  const suggestions = selected ? (matchPlan.byReceiptId.get(selected.id) ?? []) : [];
+  const personalSuggestions = useMemo(
     () =>
-      new Set(
-        receipts.flatMap((receipt) => (receipt.transactionId ? [receipt.transactionId] : [])),
-      ),
-    [receipts],
+      selected && !selected.transactionId && !selected.personalExpenseId
+        ? suggestPersonalExpensesForReceipt(
+            selected,
+            activePersonalExpenses,
+            linkedPersonalExpenseIds,
+          )
+        : [],
+    [selected, activePersonalExpenses, linkedPersonalExpenseIds],
   );
-  const suggestionsByReceiptId = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof suggestTransactionsForReceipt>>();
-    for (const receipt of receipts) {
-      if (receipt.transactionId || receipt.personalExpenseId) continue;
-      const matches = suggestTransactionsForReceipt(receipt, transactions, linkedTransactionIds);
-      if (matches.length > 0) map.set(receipt.id, matches);
-    }
-    return map;
-  }, [receipts, transactions, linkedTransactionIds]);
-  const suggestions = selected ? (suggestionsByReceiptId.get(selected.id) ?? []) : [];
   const { panelRef, rememberListPosition } = useDetailPanelReveal(selected?.id);
 
   function href(changes: Record<string, string | undefined>) {
@@ -132,15 +151,29 @@ export function DocumentsScreen({
   }
   function update(changes: Record<string, string | undefined>) {
     setDialog(null);
-    setPreselectedTransaction(undefined);
+    setNotice("");
+    setError("");
     router.replace(href(changes), { scroll: false });
   }
   function changed(receipt: Receipt) {
     setDialog(null);
-    setPreselectedTransaction(undefined);
     setNotice(
       receipt.transactionId ? t("documents.receiptLinked") : t("documents.receiptUnlinked"),
     );
+    router.refresh();
+  }
+  async function quickLinkSuggested(receipt: Receipt, suggestedTx: ImportedStatementRow) {
+    setNotice("");
+    setError("");
+    await setReceiptLink(companyId, receipt.id, receipt.transactionId, suggestedTx.id);
+    setNotice(t("documents.receiptLinked"));
+    router.refresh();
+  }
+  async function dismissSuggested(receipt: Receipt, suggestedTxId: string) {
+    setNotice("");
+    setError("");
+    await dismissReceiptMatch(companyId, receipt.id, suggestedTxId);
+    setNotice(t("documents.suggestionDismissed"));
     router.refresh();
   }
   async function upload(files: File[]) {
@@ -238,6 +271,32 @@ export function DocumentsScreen({
         )}
         {notice && <Feedback tone="success" title={notice} className="mb-4" />}
         {error && <Feedback tone="danger" title={error} className="mb-4" />}
+        {matchPlan.matches.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-subtle/60 px-4 py-3">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-body font-medium text-foreground">
+                  {t("documents.batchMatchBannerTitle", { count: matchPlan.matches.length })}
+                </p>
+                <p className="text-caption text-muted-foreground">
+                  {matchPlan.clearMatches.length > 0
+                    ? t("documents.batchMatchBannerDescription", {
+                        clearCount: matchPlan.clearMatches.length,
+                      })
+                    : t("documents.batchMatchBannerPossibleDescription")}
+                </p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant={matchPlan.clearMatches.length > 0 ? "primary" : "secondary"}
+              onClick={() => setDialog("batch")}
+            >
+              {t("documents.reviewMatches")}
+            </Button>
+          </div>
+        )}
         {merged.length > 0 && (
           <div className="mb-4 flex flex-wrap gap-2">
             <SearchField
@@ -323,7 +382,7 @@ export function DocumentsScreen({
                       );
                       const current = receipt.id === selectedId;
                       const isLinked = Boolean(receipt.transactionId || receipt.personalExpenseId);
-                      const hasSuggestion = !isLinked && suggestionsByReceiptId.has(receipt.id);
+                      const hasSuggestion = !isLinked && matchPlan.byReceiptId.has(receipt.id);
                       const extractedSummary = [
                         receipt.extracted?.supplier,
                         receipt.extracted?.date ? formatDate(receipt.extracted.date) : null,
@@ -392,29 +451,23 @@ export function DocumentsScreen({
             <div ref={panelRef} className="scroll-mt-4 lg:sticky lg:top-4">
               <ReceiptDetail
                 key={selected.id}
-                personalExpenses={personalExpenses.filter((expense) => !expense.reversal)}
+                personalExpenses={activePersonalExpenses}
                 receipt={selected}
                 transaction={transaction}
                 personalExpense={personalExpense}
                 suggestions={suggestions}
+                personalSuggestions={personalSuggestions}
                 canRecordPersonalExpense={canRecordPersonalExpense}
-                onPaidPersonally={() => {
-                  setPreselectedTransaction(undefined);
-                  setDialog("personal");
-                }}
+                onPaidPersonally={() => setDialog("personal")}
                 hasTransactions={transactions.length > 0}
                 onClose={() => update({ document: undefined })}
-                onLink={() => {
-                  setPreselectedTransaction(undefined);
-                  setDialog("link");
-                }}
-                onLinkSuggested={(suggestedTx) => {
-                  setPreselectedTransaction(suggestedTx);
-                  setDialog("link");
-                }}
-                onUnlink={() => {
-                  setPreselectedTransaction(undefined);
-                  setDialog("unlink");
+                onLink={() => setDialog("link")}
+                onQuickLinkSuggested={(suggestedTx) => quickLinkSuggested(selected, suggestedTx)}
+                onDismissSuggested={(suggestedTxId) => dismissSuggested(selected, suggestedTxId)}
+                onUnlink={() => setDialog("unlink")}
+                onMetadataChanged={(message) => {
+                  setError("");
+                  setNotice(message);
                 }}
               />
             </div>
@@ -422,19 +475,36 @@ export function DocumentsScreen({
         </div>
         {selected && (dialog === "link" || dialog === "unlink") && (
           <ReceiptLinkDialog
-            key={`${selected.id}:${dialog}:${preselectedTransaction?.id ?? ""}`}
+            key={`${selected.id}:${dialog}`}
             receipt={selected}
             companyId={companyId}
             companyName={companyName}
             transactions={transactions}
-            transaction={dialog === "link" ? preselectedTransaction : undefined}
             suggestions={dialog === "link" ? suggestions : []}
             unlink={dialog === "unlink"}
-            onClose={() => {
-              setDialog(null);
-              setPreselectedTransaction(undefined);
-            }}
+            onClose={() => setDialog(null)}
             onChanged={changed}
+          />
+        )}
+        {dialog === "batch" && (
+          <ReceiptBatchMatchDialog
+            companyId={companyId}
+            companyName={companyName}
+            matches={matchPlan.matches}
+            onClose={() => setDialog(null)}
+            onLinked={(linkedCount) => {
+              setDialog(null);
+              if (linkedCount > 0) {
+                setError("");
+                setNotice(t("documents.batchMatchLinked", { count: linkedCount }));
+              }
+              router.refresh();
+            }}
+            onDismissed={() => {
+              setError("");
+              setNotice(t("documents.suggestionDismissed"));
+              router.refresh();
+            }}
           />
         )}
         {selected &&

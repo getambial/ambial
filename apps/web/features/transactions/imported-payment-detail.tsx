@@ -29,6 +29,7 @@ import { formatDate } from "@/lib/format";
 import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PaymentCandidate } from "@/lib/payments";
+import type { TransactionReceiptSuggestion } from "@/lib/receipt-matching";
 import type { Receipt } from "@/lib/receipts";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import type { StripePayoutCandidate } from "@/lib/stripe-payouts";
@@ -64,6 +65,7 @@ export function ImportedPaymentDetail({
   onClose,
   onCompleted,
   receipts = [],
+  receiptSuggestions,
 }: {
   companyId: string;
   companyName: string;
@@ -72,6 +74,7 @@ export function ImportedPaymentDetail({
   onClose: () => void;
   onCompleted?: () => void;
   receipts?: Receipt[];
+  receiptSuggestions?: TransactionReceiptSuggestion[];
 }) {
   const router = useRouter();
   const id = useId();
@@ -550,6 +553,7 @@ export function ImportedPaymentDetail({
           companyName={companyName}
           row={row}
           receipts={receipts}
+          suggestions={receiptSuggestions}
         />
         <DetailSection title={t("transactions.originalStatementLine")}>
           <ImportedStatementEvidence row={row} />

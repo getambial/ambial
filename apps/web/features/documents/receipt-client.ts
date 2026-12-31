@@ -1,5 +1,11 @@
 import { t } from "@/i18n";
-import { RECEIPT_MAX_BYTES, type Receipt } from "@/lib/receipts";
+import { RECEIPT_MAX_BYTES, type Receipt, type ReceiptMetadataUpdateInput } from "@/lib/receipts";
+
+export type ReceiptBatchLinkPairInput = {
+  receiptId: string;
+  expectedTransactionId: string | null;
+  transactionId: string;
+};
 
 function receiptsPath(companyId: string) {
   return `/app/companies/${encodeURIComponent(companyId)}/documents/files`;
@@ -43,4 +49,55 @@ export async function setReceiptLink(
     body: JSON.stringify({ expectedTransactionId, transactionId }),
   });
   await ensureSuccess(response);
+}
+
+export async function linkReceiptBatch(
+  companyId: string,
+  pairs: readonly ReceiptBatchLinkPairInput[],
+): Promise<{ linkedCount: number }> {
+  const response = await fetch(`${receiptsPath(companyId)}/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pairs }),
+  });
+  await ensureSuccess(response);
+  return response.json();
+}
+
+export async function dismissReceiptMatch(
+  companyId: string,
+  receiptId: string,
+  transactionId: string,
+): Promise<void> {
+  const response = await fetch(`${receiptFileUrl(companyId, receiptId)}/dismiss`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transactionId }),
+  });
+  await ensureSuccess(response);
+}
+
+export async function updateReceiptMetadata(
+  companyId: string,
+  receiptId: string,
+  input: ReceiptMetadataUpdateInput,
+): Promise<Receipt> {
+  const response = await fetch(`${receiptFileUrl(companyId, receiptId)}/metadata`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  await ensureSuccess(response);
+  return response.json();
+}
+
+export async function rescanReceiptMetadata(
+  companyId: string,
+  receiptId: string,
+): Promise<Receipt> {
+  const response = await fetch(`${receiptFileUrl(companyId, receiptId)}/metadata`, {
+    method: "POST",
+  });
+  await ensureSuccess(response);
+  return response.json();
 }

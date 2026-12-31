@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { FxRateInput } from "@ambial/core/fx";
 import type { ReportingRate } from "@ambial/core/reporting";
 import type { Pool, PoolClient } from "pg";
 import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
@@ -186,6 +187,35 @@ export function ecbRateStore(database: Pool, fetchRates?: () => Promise<Reportin
           client.release(destroy);
         }
       }
+    },
+    /**
+     * Reads already-cached ECB reference rates without triggering remote fetches or locks.
+     * Used by offline-safe receipt cross-currency matching.
+     */
+    async loadCachedFxObservations(from: string, to: string): Promise<FxRateInput[]> {
+      if (!isRateDate(from) || !isRateDate(to) || from > to) return [];
+      const result = await database.query<{
+        date: string;
+        gbp_per_eur: string;
+        gbp_per_usd: string | null;
+        usd_per_eur: string | null;
+      }>(
+        "SELECT rate_date::text AS date, gbp_per_eur, gbp_per_usd, usd_per_eur FROM ecb_reference_rate WHERE rate_date BETWEEN $1::date AND $2::date ORDER BY rate_date",
+        [from, to],
+      );
+      const observations: FxRateInput[] = [];
+      for (const row of result.rows) {
+        if (row.gbp_per_eur) {
+          observations.push({ date: row.date, from: "EUR", to: "GBP", rate: row.gbp_per_eur });
+        }
+        if (row.gbp_per_usd) {
+          observations.push({ date: row.date, from: "USD", to: "GBP", rate: row.gbp_per_usd });
+        }
+        if (row.usd_per_eur) {
+          observations.push({ date: row.date, from: "EUR", to: "USD", rate: row.usd_per_eur });
+        }
+      }
+      return observations;
     },
   };
 }
