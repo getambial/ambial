@@ -4,15 +4,21 @@ import { revalidatePath } from "next/cache";
 import { t } from "@/i18n";
 import type {
   BankConnectionView,
+  BankConnectorId,
   BankSyncResultView,
   ConnectTokenFeedInput,
+  OAuthInstitutionView,
+  StartOAuthFeedInput,
 } from "@/lib/bank-sync";
 import {
   BankSyncCryptoError,
   BankSyncError,
   connectBankTokenFeed,
   disconnectBankConnection,
+  listBankOAuthInstitutions,
   reconnectBankTokenFeed,
+  startBankOAuthConnection,
+  startBankOAuthReconnect,
   syncBankConnection,
   toggleBankAccountSync,
 } from "@/server/bank-sync";
@@ -32,6 +38,49 @@ function handleError(error: unknown): { error: string } {
     return { error: error.message };
   }
   return { error: t("banking.feedActionFailed") };
+}
+
+export async function listOAuthInstitutionsAction(
+  companyId: string,
+  connectorId: BankConnectorId,
+  countryCode: string,
+): Promise<BankSyncActionResult<OAuthInstitutionView[]>> {
+  const user = await getUser();
+  if (!user) return { error: t("banking.yourSessionHasEndedSignInAgainBefore") };
+  try {
+    const data = await listBankOAuthInstitutions(user.id, companyId, connectorId, countryCode);
+    return { data };
+  } catch (error) {
+    return handleError(error);
+  }
+}
+
+export async function startOAuthFeedAction(
+  companyId: string,
+  input: StartOAuthFeedInput,
+): Promise<BankSyncActionResult<{ authUrl: string }>> {
+  const user = await getUser();
+  if (!user) return { error: t("banking.yourSessionHasEndedSignInAgainBefore") };
+  try {
+    const data = await startBankOAuthConnection(user.id, companyId, input);
+    return { data };
+  } catch (error) {
+    return handleError(error);
+  }
+}
+
+export async function startOAuthReconnectAction(
+  companyId: string,
+  connectionId: string,
+): Promise<BankSyncActionResult<{ authUrl: string }>> {
+  const user = await getUser();
+  if (!user) return { error: t("banking.yourSessionHasEndedSignInAgainBefore") };
+  try {
+    const data = await startBankOAuthReconnect(user.id, companyId, connectionId);
+    return { data };
+  } catch (error) {
+    return handleError(error);
+  }
 }
 
 export async function connectTokenFeedAction(

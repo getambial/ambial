@@ -1,13 +1,16 @@
 "use client";
 
 import { deserializeMoney } from "@ambial/core/money";
-import { ChevronDown, KeyRound, Link2, RefreshCw, Unlink } from "lucide-react";
+import { ChevronDown, ExternalLink, KeyRound, Link2, RefreshCw, Unlink } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useMemo, useState } from "react";
 import {
   connectTokenFeedAction,
   disconnectBankConnectionAction,
+  listOAuthInstitutionsAction,
   reconnectTokenFeedAction,
+  startOAuthFeedAction,
+  startOAuthReconnectAction,
   syncBankConnectionAction,
   toggleBankAccountSyncAction,
 } from "@/app/app/companies/[companyId]/bank-accounts/sync-actions";
@@ -23,17 +26,26 @@ import {
   Dialog,
   Feedback,
   NativeSelect,
+  SearchField,
   TextField,
 } from "@/components/ui";
 import { t } from "@/i18n";
-import type {
-  BankConnectionStatus,
-  BankConnectionView,
-  BankConnectorDescriptor,
-  BankConnectorId,
-  BankSyncRunStatus,
+import {
+  type BankConnectionStatus,
+  type BankConnectionView,
+  type BankConnectorDescriptor,
+  type BankConnectorId,
+  type BankSyncRunStatus,
+  type OAuthInstitutionView,
+  type OAuthPsuType,
+  oauthCountries,
 } from "@/lib/bank-sync";
 import { formatDate } from "@/lib/format";
+
+export type FeedNotice = {
+  tone: "success" | "warning" | "danger";
+  text: string;
+};
 
 function statusMeta(status: BankConnectionStatus): { label: string; tone: BadgeTone } {
   switch (status) {
@@ -65,23 +77,31 @@ function formatUtcTimestamp(iso: string): string {
   return timePart ? `${datePart} ${timePart} UTC` : datePart;
 }
 
+function addDaysToTimestamp(isoTimestamp: string, days: number): number {
+  return Date.parse(isoTimestamp) + days * 86_400_000;
+}
+
 export function ConnectedFeeds({
   companyId,
   connections,
   connectors,
   schedulerDisabled = false,
+  initialNotice = null,
+  nowIso,
 }: {
   companyId: string;
   connections: BankConnectionView[];
   connectors: BankConnectorDescriptor[];
   schedulerDisabled?: boolean;
+  initialNotice?: FeedNotice | null;
+  nowIso?: string;
 }) {
   const router = useRouter();
   const id = useId();
-  const availableTokenConnectors = connectors.filter((c) => c.available && c.authKind === "token");
+  const availableConnectors = connectors.filter((c) => c.available);
   const [connectOpen, setConnectOpen] = useState(false);
   const [selectedConnectorId, setSelectedConnectorId] = useState<BankConnectorId>(
-    availableTokenConnectors[0]?.id ?? "starling",
+    availableConnectors[0]?.id ?? connectors[0]?.id ?? "starling",
   );
   const [token, setToken] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -89,22 +109,80 @@ export function ConnectedFeeds({
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
 
+  // OAuth bank picker state
+  const [countryCode, setCountryCode] = useState("GB");
+  const [institutions, setInstitutions] = useState<OAuthInstitutionView[]>([]);
+  const [loadingInstitutions, setLoadingInstitutions] = useState(false);
+  const [institutionsError, setInstitutionsError] = useState("");
+  const [bankQuery, setBankQuery] = useState("");
+  const [selectedInstitutionId, setSelectedInstitutionId] = useState("");
+  const [psuType, setPsuType] = useState<OAuthPsuType>("business");
+
   const [reconnectTarget, setReconnectTarget] = useState<BankConnectionView | null>(null);
   const [reconnectToken, setReconnectToken] = useState("");
   const [reconnecting, setReconnecting] = useState(false);
   const [reconnectError, setReconnectError] = useState("");
+  const [renewingOAuthId, setRenewingOAuthId] = useState<string | null>(null);
 
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [togglingAccountId, setTogglingAccountId] = useState<string | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<BankConnectionView | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectError, setDisconnectError] = useState("");
-  const [notice, setNotice] = useState<{
-    tone: "success" | "warning" | "danger";
-    text: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<FeedNotice | null>(initialNotice);
 
-  const selectedConnector = availableTokenConnectors.find((c) => c.id === selectedConnectorId);
+  const selectedConnector = availableConnectors.find((c) => c.id === selectedConnectorId);
+  const isOAuthSelected = selectedConnector?.authKind === "oauth";
+
+  useEffect(() => {
+    if (!connectOpen || !isOAuthSelected || !selectedConnector) return;
+    let cancelled = false;
+    setLoadingInstitutions(true);
+    setInstitutionsError("");
+    setInstitutions([]);
+    setSelectedInstitutionId("");
+    setBankQuery("");
+
+    void listOAuthInstitutionsAction(companyId, selectedConnector.id, countryCode)
+      .then((result) => {
+        if (cancelled) return;
+        if ("error" in result) {
+          setInstitutionsError(result.error);
+          return;
+        }
+        setInstitutions(result.data);
+      })
+      .catch(() => {
+        if (!cancelled) setInstitutionsError(t("banking.feedActionFailed"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingInstitutions(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId, connectOpen, countryCode, isOAuthSelected, selectedConnector]);
+
+  const filteredInstitutions = useMemo(() => {
+    const q = bankQuery.trim().toLowerCase();
+    if (!q) return institutions;
+    return institutions.filter((inst) => inst.name.toLowerCase().includes(q));
+  }, [bankQuery, institutions]);
+
+  const selectedInstitution = useMemo(
+    () => institutions.find((inst) => inst.id === selectedInstitutionId) ?? null,
+    [institutions, selectedInstitutionId],
+  );
+
+  function selectInstitution(institution: OAuthInstitutionView) {
+    setSelectedInstitutionId(institution.id);
+    setConnectError("");
+    const fallbackType = institution.psuTypes[0];
+    if (fallbackType && !institution.psuTypes.includes(psuType)) {
+      setPsuType(institution.psuTypes.includes("business") ? "business" : fallbackType);
+    }
+  }
 
   function closeConnectDialog() {
     if (connecting) return;
@@ -112,6 +190,8 @@ export function ConnectedFeeds({
     setToken("");
     setDisplayName("");
     setConnectError("");
+    setBankQuery("");
+    setSelectedInstitutionId("");
   }
 
   function closeReconnectDialog() {
@@ -133,6 +213,28 @@ export function ConnectedFeeds({
     setConnecting(true);
     setConnectError("");
     try {
+      if (selectedConnector.authKind === "oauth") {
+        if (!selectedInstitution) {
+          setConnectError(t("banking.connectFeedBankSearchLabel"));
+          return;
+        }
+        const result = await startOAuthFeedAction(companyId, {
+          connectorId: selectedConnector.id,
+          institutionId: selectedInstitution.id,
+          countryCode: selectedInstitution.countryCode,
+          psuType,
+          displayName: displayName.trim() || undefined,
+          initialSyncDays: Number(initialSyncDays) || 90,
+          maximumConsentValiditySeconds: selectedInstitution.maximumConsentValiditySeconds,
+        });
+        if ("error" in result) {
+          setConnectError(result.error);
+          return;
+        }
+        window.location.assign(result.data.authUrl);
+        return;
+      }
+
       const result = await connectTokenFeedAction(companyId, {
         connectorId: selectedConnector.id,
         token,
@@ -177,6 +279,24 @@ export function ConnectedFeeds({
     }
   }
 
+  async function handleOAuthRenew(connectionId: string) {
+    if (renewingOAuthId || syncingId) return;
+    setRenewingOAuthId(connectionId);
+    setNotice(null);
+    try {
+      const result = await startOAuthReconnectAction(companyId, connectionId);
+      if ("error" in result) {
+        setNotice({ tone: "danger", text: result.error });
+        setRenewingOAuthId(null);
+        return;
+      }
+      window.location.assign(result.data.authUrl);
+    } catch {
+      setNotice({ tone: "danger", text: t("banking.feedActionFailed") });
+      setRenewingOAuthId(null);
+    }
+  }
+
   async function submitReconnect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!reconnectTarget || reconnecting) return;
@@ -213,7 +333,7 @@ export function ConnectedFeeds({
   }
 
   async function handleSync(connectionId: string) {
-    if (syncingId) return;
+    if (syncingId || renewingOAuthId) return;
     setSyncingId(connectionId);
     setNotice(null);
     try {
@@ -281,6 +401,10 @@ export function ConnectedFeeds({
     }
   }
 
+  const nowMs = nowIso ? Date.parse(nowIso) : Number.NaN;
+  const expiringSoonMs = Number.isFinite(nowMs) && nowIso ? addDaysToTimestamp(nowIso, 14) : null;
+  const unconfiguredOAuth = connectors.find((c) => c.authKind === "oauth" && !c.available);
+
   return (
     <section className="mb-6 grid gap-4" aria-label={t("banking.connectedFeeds")}>
       <Card>
@@ -295,15 +419,15 @@ export function ConnectedFeeds({
             size="sm"
             variant="secondary"
             leadingIcon={<Link2 />}
-            disabled={availableTokenConnectors.length === 0}
+            disabled={availableConnectors.length === 0}
             onClick={() => {
               setConnectError("");
               setToken("");
               if (
-                availableTokenConnectors[0] &&
-                !availableTokenConnectors.some((c) => c.id === selectedConnectorId)
+                availableConnectors[0] &&
+                !availableConnectors.some((c) => c.id === selectedConnectorId)
               ) {
-                setSelectedConnectorId(availableTokenConnectors[0].id);
+                setSelectedConnectorId(availableConnectors[0].id);
               }
               setConnectOpen(true);
             }}
@@ -320,9 +444,32 @@ export function ConnectedFeeds({
               {connections.map((conn) => {
                 const badge = statusMeta(conn.status);
                 const isSyncing = syncingId === conn.id;
+                const isRenewing = renewingOAuthId === conn.id;
                 const autoSyncActive =
                   !schedulerDisabled && conn.status === "active" && Boolean(conn.nextSyncAt);
-                const needsAttention = conn.status === "needs-reauth" || conn.status === "error";
+                const consentDate = conn.consentExpiresAt
+                  ? conn.consentExpiresAt.slice(0, 10)
+                  : null;
+                const consentMs = conn.consentExpiresAt
+                  ? Date.parse(conn.consentExpiresAt)
+                  : Number.NaN;
+                const consentExpired = Boolean(
+                  Number.isFinite(nowMs) && Number.isFinite(consentMs) && consentMs <= nowMs,
+                );
+                const consentExpiringSoon = Boolean(
+                  !consentExpired &&
+                    expiringSoonMs !== null &&
+                    Number.isFinite(consentMs) &&
+                    consentMs <= expiringSoonMs,
+                );
+                const needsAttention =
+                  conn.status === "needs-reauth" ||
+                  conn.status === "error" ||
+                  consentExpired ||
+                  consentExpiringSoon;
+                const connectorConfigured =
+                  connectors.find((c) => c.id === conn.connectorId)?.available ?? true;
+
                 return (
                   <div
                     key={conn.id}
@@ -335,6 +482,15 @@ export function ConnectedFeeds({
                             {conn.displayName}
                           </span>
                           <Badge tone={badge.tone}>{badge.label}</Badge>
+                          {consentDate && (consentExpired || consentExpiringSoon) ? (
+                            <Badge tone={consentExpired ? "danger" : "warning"}>
+                              {consentExpired
+                                ? t("banking.feedConsentExpired", { date: formatDate(consentDate) })
+                                : t("banking.feedConsentExpires", {
+                                    date: formatDate(consentDate),
+                                  })}
+                            </Badge>
+                          ) : null}
                         </div>
                         <p className="text-caption text-muted-foreground">
                           {conn.lastSyncedAt
@@ -346,6 +502,9 @@ export function ConnectedFeeds({
                           {autoSyncActive
                             ? t("banking.feedAutoSyncEvery", { minutes: conn.syncIntervalMinutes })
                             : t("banking.feedAutoSyncPaused")}
+                          {consentDate && !consentExpired && !consentExpiringSoon
+                            ? ` · ${t("banking.feedConsentExpires", { date: formatDate(consentDate) })}`
+                            : ""}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
@@ -354,7 +513,7 @@ export function ConnectedFeeds({
                             size="xs"
                             variant={needsAttention ? "primary" : "ghost"}
                             leadingIcon={<KeyRound />}
-                            disabled={Boolean(syncingId)}
+                            disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
                             onClick={() => {
                               setReconnectError("");
                               setReconnectToken("");
@@ -363,13 +522,26 @@ export function ConnectedFeeds({
                           >
                             {t("banking.reconnectFeed")}
                           </Button>
-                        ) : null}
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant={needsAttention ? "primary" : "ghost"}
+                            leadingIcon={<ExternalLink />}
+                            loading={isRenewing}
+                            disabled={
+                              !connectorConfigured || Boolean(syncingId) || Boolean(renewingOAuthId)
+                            }
+                            onClick={() => void handleOAuthRenew(conn.id)}
+                          >
+                            {isRenewing ? t("banking.renewingAccess") : t("banking.renewAccess")}
+                          </Button>
+                        )}
                         <Button
                           size="xs"
                           variant="secondary"
                           leadingIcon={<RefreshCw />}
                           loading={isSyncing}
-                          disabled={Boolean(syncingId)}
+                          disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
                           onClick={() => void handleSync(conn.id)}
                         >
                           {isSyncing ? t("banking.syncing") : t("banking.syncNow")}
@@ -378,7 +550,7 @@ export function ConnectedFeeds({
                           size="xs"
                           variant="ghost"
                           leadingIcon={<Unlink />}
-                          disabled={Boolean(syncingId)}
+                          disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
                           onClick={() => {
                             setDisconnectError("");
                             setDisconnectTarget(conn);
@@ -517,14 +689,21 @@ export function ConnectedFeeds({
                   setSelectedConnectorId(event.currentTarget.value as BankConnectorId);
                   setToken("");
                   setConnectError("");
+                  setSelectedInstitutionId("");
                 }}
               >
                 {connectors.map((connector) => {
-                  const selectable = connector.available && connector.authKind === "token";
+                  const selectable = connector.available;
                   return (
                     <option key={connector.id} value={connector.id} disabled={!selectable}>
                       {connector.name}
-                      {selectable ? "" : ` (${t("banking.connectFeedComingSoon")})`}
+                      {selectable
+                        ? ""
+                        : ` (${
+                            connector.authKind === "oauth"
+                              ? t("banking.connectFeedNotConfigured")
+                              : t("banking.connectFeedComingSoon")
+                          })`}
                     </option>
                   );
                 })}
@@ -545,44 +724,168 @@ export function ConnectedFeeds({
               </p>
             ) : null}
 
-            <TextField
-              id={`${id}-token`}
-              type="password"
-              autoComplete="off"
-              aria-describedby={selectedConnector ? `${id}-hint` : undefined}
-              label={t("banking.connectFeedTokenLabel")}
-              placeholder={selectedConnector?.tokenPlaceholder}
-              required
-              disabled={connecting}
-              value={token}
-              onChange={(event) => setToken(event.currentTarget.value)}
-            />
+            {unconfiguredOAuth && !isOAuthSelected ? (
+              <p className="text-caption text-muted-foreground">
+                {t("banking.connectFeedOAuthEnvHint")}
+              </p>
+            ) : null}
 
-            <TextField
-              id={`${id}-label`}
-              label={t("banking.connectFeedDisplayNameOptional")}
-              placeholder={selectedConnector?.name}
-              maxLength={120}
-              disabled={connecting}
-              value={displayName}
-              onChange={(event) => setDisplayName(event.currentTarget.value)}
-            />
+            {isOAuthSelected ? (
+              <div className="grid gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <label htmlFor={`${id}-country`} className="text-body font-medium">
+                      {t("banking.connectFeedCountryLabel")}
+                    </label>
+                    <NativeSelect
+                      id={`${id}-country`}
+                      value={countryCode}
+                      disabled={connecting}
+                      onChange={(event) => setCountryCode(event.currentTarget.value)}
+                    >
+                      {oauthCountries.map((country) => (
+                        <option key={country.code} value={country.code}>
+                          {country.label} ({country.code})
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
 
-            <div className="grid gap-1.5">
-              <label htmlFor={`${id}-days`} className="text-body font-medium">
-                {t("banking.connectFeedInitialHistory")}
-              </label>
-              <NativeSelect
-                id={`${id}-days`}
-                value={initialSyncDays}
+                  {selectedInstitution && selectedInstitution.psuTypes.length > 1 ? (
+                    <div className="grid gap-1.5">
+                      <label htmlFor={`${id}-psu-type`} className="text-body font-medium">
+                        {t("banking.connectFeedAccountTypeLabel")}
+                      </label>
+                      <NativeSelect
+                        id={`${id}-psu-type`}
+                        value={psuType}
+                        disabled={connecting}
+                        onChange={(event) => setPsuType(event.currentTarget.value as OAuthPsuType)}
+                      >
+                        {selectedInstitution.psuTypes.includes("business") ? (
+                          <option value="business">
+                            {t("banking.connectFeedAccountTypeBusiness")}
+                          </option>
+                        ) : null}
+                        {selectedInstitution.psuTypes.includes("personal") ? (
+                          <option value="personal">
+                            {t("banking.connectFeedAccountTypePersonal")}
+                          </option>
+                        ) : null}
+                      </NativeSelect>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="grid gap-1.5">
+                  <span className="text-body font-medium">
+                    {t("banking.connectFeedBankSearchLabel")}
+                  </span>
+                  <SearchField
+                    id={`${id}-bank-search`}
+                    label={t("banking.connectFeedBankSearchLabel")}
+                    placeholder={t("banking.connectFeedBankSearchPlaceholder")}
+                    value={bankQuery}
+                    disabled={connecting || loadingInstitutions}
+                    onChange={(event) => setBankQuery(event.currentTarget.value)}
+                  />
+                  {selectedInstitution ? (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-1.5 text-caption">
+                      <span className="truncate font-medium text-foreground">
+                        {t("banking.connectFeedSelectedBank", { name: selectedInstitution.name })}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={connecting}
+                        onClick={() => setSelectedInstitutionId("")}
+                        className="shrink-0 text-muted-foreground underline hover:text-foreground"
+                      >
+                        {t("banking.connectFeedClearBank")}
+                      </button>
+                    </div>
+                  ) : null}
+                  {institutionsError ? (
+                    <Feedback tone="danger" title={institutionsError} />
+                  ) : loadingInstitutions ? (
+                    <p className="py-3 text-caption text-muted-foreground">
+                      {t("banking.connectFeedLoadingBanks")}
+                    </p>
+                  ) : filteredInstitutions.length === 0 ? (
+                    <p className="py-3 text-caption text-muted-foreground">
+                      {t("banking.connectFeedNoBanksMatch")}
+                    </p>
+                  ) : (
+                    <ul
+                      aria-label={t("banking.connectFeedBankSearchLabel")}
+                      className="m-0 grid max-h-40 list-none divide-y divide-border overflow-y-auto rounded-md border border-border bg-card p-0"
+                    >
+                      {filteredInstitutions.map((inst) => {
+                        const selected = inst.id === selectedInstitutionId;
+                        return (
+                          <li key={`${inst.countryCode}:${inst.id}`}>
+                            <button
+                              type="button"
+                              aria-pressed={selected}
+                              disabled={connecting}
+                              onClick={() => selectInstitution(inst)}
+                              className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-body transition-colors ${
+                                selected
+                                  ? "bg-primary/10 font-medium text-foreground"
+                                  : "text-foreground hover:bg-subtle/60"
+                              }`}
+                            >
+                              <span className="truncate">{inst.name}</span>
+                              {inst.beta ? <Badge tone="neutral">Beta</Badge> : null}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <TextField
+                id={`${id}-token`}
+                type="password"
+                autoComplete="off"
+                aria-describedby={selectedConnector ? `${id}-hint` : undefined}
+                label={t("banking.connectFeedTokenLabel")}
+                placeholder={selectedConnector?.tokenPlaceholder}
+                required
                 disabled={connecting}
-                onChange={(event) => setInitialSyncDays(event.currentTarget.value)}
-              >
-                <option value="30">{t("banking.connectFeedDays", { days: 30 })}</option>
-                <option value="90">{t("banking.connectFeedDays", { days: 90 })}</option>
-                <option value="180">{t("banking.connectFeedDays", { days: 180 })}</option>
-                <option value="365">{t("banking.connectFeedDays", { days: 365 })}</option>
-              </NativeSelect>
+                value={token}
+                onChange={(event) => setToken(event.currentTarget.value)}
+              />
+            )}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextField
+                id={`${id}-label`}
+                label={t("banking.connectFeedDisplayNameOptional")}
+                placeholder={selectedInstitution?.name ?? selectedConnector?.name}
+                maxLength={120}
+                disabled={connecting}
+                value={displayName}
+                onChange={(event) => setDisplayName(event.currentTarget.value)}
+              />
+
+              <div className="grid gap-1.5">
+                <label htmlFor={`${id}-days`} className="text-body font-medium">
+                  {t("banking.connectFeedInitialHistory")}
+                </label>
+                <NativeSelect
+                  id={`${id}-days`}
+                  value={initialSyncDays}
+                  disabled={connecting}
+                  onChange={(event) => setInitialSyncDays(event.currentTarget.value)}
+                >
+                  <option value="30">{t("banking.connectFeedDays", { days: 30 })}</option>
+                  <option value="90">{t("banking.connectFeedDays", { days: 90 })}</option>
+                  <option value="180">{t("banking.connectFeedDays", { days: 180 })}</option>
+                  <option value="365">{t("banking.connectFeedDays", { days: 365 })}</option>
+                </NativeSelect>
+              </div>
             </div>
 
             {connectError ? <Feedback tone="danger" title={connectError} /> : null}
@@ -595,9 +898,14 @@ export function ConnectedFeeds({
                 type="submit"
                 variant="primary"
                 loading={connecting}
-                disabled={!token.trim() || !selectedConnector}
+                leadingIcon={isOAuthSelected ? <ExternalLink /> : undefined}
+                disabled={
+                  !selectedConnector || (isOAuthSelected ? !selectedInstitution : !token.trim())
+                }
               >
-                {t("banking.connectFeedSubmit")}
+                {isOAuthSelected
+                  ? t("banking.connectFeedContinueToBank")
+                  : t("banking.connectFeedSubmit")}
               </Button>
             </div>
           </form>

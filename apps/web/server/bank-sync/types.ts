@@ -1,17 +1,34 @@
 import "server-only";
 
 import type { Money } from "@ambial/core/money";
-import type { BankConnectorDescriptor, BankConnectorId } from "../../lib/bank-sync";
+import type {
+  BankConnectorDescriptor,
+  BankConnectorId,
+  OAuthInstitutionView,
+  OAuthPsuType,
+} from "../../lib/bank-sync";
 import type { AppCurrency } from "../../lib/currencies";
 import type { StatementProvider } from "../../lib/statement-import";
 import type { ParsedStripePayoutBatch } from "../imports/stripe/read-payouts";
 
-export type BankSyncErrorCode = "not-found" | "validation" | "conflict" | "auth";
+export type BankSyncErrorCode = "not-found" | "validation" | "conflict" | "auth" | "rate-limit";
+
+export type OAuthCallbackErrorReason =
+  | "cancelled"
+  | "provider_error"
+  | "invalid_callback"
+  | "account_mismatch"
+  | "auth_failed"
+  | "unsupported_accounts"
+  | "config_error"
+  | "unexpected";
 
 export class BankSyncError extends Error {
   constructor(
     public readonly code: BankSyncErrorCode,
     message: string,
+    public readonly companyId?: string,
+    public readonly reason?: OAuthCallbackErrorReason,
   ) {
     super(message);
     this.name = new.target.name;
@@ -23,6 +40,16 @@ export type SyncDateWindow = {
   fromDate: string;
   /** Inclusive ISO date (YYYY-MM-DD). */
   toDate: string;
+  /** True when resuming a budget-capped paginated backfill from `fromDate`. */
+  resumingBackfill?: boolean;
+};
+
+export type BalanceSnapshot = {
+  minorUnits: bigint;
+  /** Effective accounting date (YYYY-MM-DD). */
+  effectiveDate: string;
+  /** Actual UTC retrieval timestamp (ISO-8601). */
+  observedAtIso: string;
 };
 
 export type DiscoveredAccount = {
@@ -31,7 +58,12 @@ export type DiscoveredAccount = {
   accountName: string;
   currency: AppCurrency;
   latestBalanceMinorUnits?: bigint | null;
+  /** Effective accounting date (YYYY-MM-DD) of the balance snapshot when distinct from retrieval time. */
+  latestBalanceDate?: string | null;
+  /** Actual UTC retrieval timestamp when the balance was observed from the provider API. */
   latestBalanceAt?: string | null;
+  /** All valid booked balance snapshots returned by the provider (e.g. yesterday CLBD alongside today ITBD). */
+  balanceObservations?: BalanceSnapshot[];
 };
 
 export type NormalizedBankTransaction = {
@@ -51,11 +83,21 @@ export type NormalizedBankTransaction = {
 export type SyncedAccountResult = {
   transactions: NormalizedBankTransaction[];
   latestBalanceMinorUnits?: bigint | null;
+  /** Effective accounting date (YYYY-MM-DD) of the balance snapshot when distinct from retrieval time. */
+  latestBalanceDate?: string | null;
+  /** Actual UTC retrieval timestamp when the balance was observed from the provider API. */
   latestBalanceAt?: string | null;
+  /** All valid booked balance snapshots returned by the provider (e.g. yesterday CLBD alongside today ITBD). */
+  balanceObservations?: BalanceSnapshot[];
   /** Non-fatal warnings for malformed settled items that could not be safely imported. */
   warnings?: string[];
   /** Earliest date that had an unresolved/malformed item so cursors do not advance past it. */
   unresolvedFromDate?: string | null;
+  /** Next date to resume from on a follow-up sync when pagination hit the per-run request budget. */
+  nextResumeDate?: string | null;
+  /** Inclusive calendar range whose transaction pages were fetched completely in this sync pass. */
+  coveredFromDate?: string | null;
+  coveredToDate?: string | null;
 };
 
 export type SyncedPayoutBatchesResult = {
@@ -83,16 +125,30 @@ export type TokenValidationResult = {
   metadata?: Record<string, unknown>;
 };
 
-export type OAuthInstitution = {
-  id: string;
-  name: string;
+export type OAuthInstitution = OAuthInstitutionView;
+
+export type OAuthStartInput = {
+  institutionId: string;
   countryCode: string;
-  logoUrl?: string;
+  psuType: OAuthPsuType;
+  redirectUrl: string;
+  state: string;
+  maximumConsentValiditySeconds?: number;
 };
 
 export type OAuthStartResult = {
   authUrl: string;
   state: string;
+};
+
+export type OAuthCompleteInput = {
+  code: string;
+  state?: string;
+  redirectUrl?: string;
+  codeVerifier?: string;
+  expectedInstitutionId?: string;
+  expectedCountryCode?: string;
+  expectedPsuType?: OAuthPsuType;
 };
 
 export type OAuthCompleteResult = TokenValidationResult & {
@@ -102,6 +158,8 @@ export type OAuthCompleteResult = TokenValidationResult & {
 
 export type BaseBankConnector = {
   readonly descriptor: BankConnectorDescriptor;
+  /** Optional runtime check for connectors requiring server-side app credentials (e.g. Enable Banking). */
+  isConfigured?: () => boolean;
 };
 
 export type TokenBankTransactionConnector = BaseBankConnector & {
@@ -145,24 +203,37 @@ export type OAuthBankTransactionConnector = BaseBankConnector & {
   readonly authKind: "oauth";
   readonly dataKind: "bank-transactions";
   readonly statementProvider: StatementProvider;
-  listInstitutions(countryCode: string, fetcher?: typeof fetch): Promise<OAuthInstitution[]>;
-  startAuthorization(
-    input: { institutionId: string; countryCode: string; redirectUrl: string; state: string },
+  listInstitutions(
+    countryCode: string,
     fetcher?: typeof fetch,
+    now?: () => Date,
+  ): Promise<OAuthInstitution[]>;
+  startAuthorization(
+    input: OAuthStartInput,
+    fetcher?: typeof fetch,
+    now?: () => Date,
   ): Promise<OAuthStartResult>;
   completeAuthorization(
-    input: { code: string; state?: string; redirectUrl?: string; codeVerifier?: string },
+    input: OAuthCompleteInput,
     fetcher?: typeof fetch,
+    now?: () => Date,
   ): Promise<OAuthCompleteResult>;
   refreshCredentials?(
     credentials: Record<string, unknown>,
     fetcher?: typeof fetch,
+    now?: () => Date,
   ): Promise<{ credentials: Record<string, unknown>; consentExpiresAt?: string | null }>;
+  revokeSession?(
+    credentials: Record<string, unknown>,
+    fetcher?: typeof fetch,
+    now?: () => Date,
+  ): Promise<void>;
   syncAccount(
     credentials: Record<string, unknown>,
     account: AccountSyncTarget,
     window: SyncDateWindow,
     fetcher?: typeof fetch,
+    now?: () => Date,
   ): Promise<SyncedAccountResult>;
 };
 

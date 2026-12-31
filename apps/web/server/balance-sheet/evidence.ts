@@ -79,6 +79,12 @@ export function checkStatementHistory(
     const opening = walletOpenings.get(id);
     const syncedFeed =
       wallet.length > 0 && wallet.every((row) => isSyncedBankProvider(row.provider));
+    const synced = syncedByWallet.get(id);
+    // Any known unresolved sync boundary on or before asOf invalidates completeness for synced wallets,
+    // regardless of whether individual rows carry running balances.
+    if (syncedFeed && synced?.unresolved_from_date) {
+      issues.add("statement-gap");
+    }
     const allMissingBalances =
       syncedFeed && wallet.every((row) => Boolean(row.evidence.balanceMissing));
     // API-synced feeds without per-row running balances reconcile opening + settled movements
@@ -86,12 +92,7 @@ export function checkStatementHistory(
     if (allMissingBalances) {
       const firstRow = wallet[0];
       const latestRow = wallet.at(-1);
-      const synced = syncedByWallet.get(id);
       if (!firstRow || !latestRow) continue;
-      // Any known unresolved sync boundary on or before asOf invalidates completeness regardless of net balance agreement.
-      if (synced?.unresolved_from_date) {
-        issues.add("statement-gap");
-      }
       if (
         !synced ||
         synced.minor_units === null ||

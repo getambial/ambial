@@ -1,26 +1,16 @@
 import "server-only";
 
 import type { BankConnectorDescriptor, BankConnectorId } from "../../lib/bank-sync";
+import { enableBankingConnector } from "./providers/enable-banking";
 import { starlingConnector } from "./providers/starling";
 import { stripeConnector } from "./providers/stripe";
 import { type BankConnector, type BankConnectorRegistryMap, BankSyncError } from "./types";
 
 const defaultRegistry: BankConnectorRegistryMap = {
+  "enable-banking": enableBankingConnector,
   starling: starlingConnector,
   stripe: stripeConnector,
 };
-
-const plannedDescriptors: readonly BankConnectorDescriptor[] = [
-  {
-    id: "enable-banking",
-    name: "Enable Banking (EU/EEA Open Banking)",
-    authKind: "oauth",
-    dataKind: "bank-transactions",
-    available: false,
-    setupHint: "Connect European and UK Open Banking accounts via Enable Banking OAuth.",
-    docsUrl: "https://enablebanking.com/docs/api/reference/",
-  },
-];
 
 function isDirectBankTokenDisabled(connector: BankConnector): boolean {
   return (
@@ -30,18 +20,21 @@ function isDirectBankTokenDisabled(connector: BankConnector): boolean {
   );
 }
 
+function isConnectorAvailable(connector: BankConnector): boolean {
+  if (isDirectBankTokenDisabled(connector)) return false;
+  if (connector.isConfigured && !connector.isConfigured()) return false;
+  return connector.descriptor.available;
+}
+
 export function listConnectorDescriptors(
   registry: BankConnectorRegistryMap = defaultRegistry,
 ): BankConnectorDescriptor[] {
-  const registered = Object.values(registry)
+  return Object.values(registry)
     .filter((connector): connector is BankConnector => Boolean(connector))
-    .map((connector) =>
-      isDirectBankTokenDisabled(connector)
-        ? { ...connector.descriptor, available: false }
-        : connector.descriptor,
-    );
-  const registeredIds = new Set(registered.map((d) => d.id));
-  return [...registered, ...plannedDescriptors.filter((d) => !registeredIds.has(d.id))];
+    .map((connector) => ({
+      ...connector.descriptor,
+      available: isConnectorAvailable(connector),
+    }));
 }
 
 export function getBankConnector(
@@ -56,6 +49,14 @@ export function getBankConnector(
     throw new BankSyncError(
       "validation",
       `${connector.descriptor.name} direct personal tokens are disabled on this deployment.`,
+    );
+  }
+  if (connector.isConfigured && !connector.isConfigured()) {
+    throw new BankSyncError(
+      "validation",
+      `${connector.descriptor.name} is not configured on this server yet.`,
+      undefined,
+      "config_error",
     );
   }
   return connector;

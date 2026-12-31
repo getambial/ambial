@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import {
@@ -15,6 +15,11 @@ import {
   type BankSyncTriggerKind,
   type ConnectTokenFeedInput,
   isBankConnectorId,
+  isOAuthCountryCode,
+  isOAuthPsuType,
+  type OAuthInstitutionView,
+  type OAuthPsuType,
+  type StartOAuthFeedInput,
 } from "../../lib/bank-sync";
 import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
@@ -35,7 +40,39 @@ const MAX_INITIAL_SYNC_DAYS = 365;
 const OVERLAP_DAYS = 14;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const DEFAULT_SYNC_INTERVAL_MINUTES = 60;
+// PSD2 / UK Open Banking banks typically limit unattended background calls to 4 per day (every 6 hours).
+const DEFAULT_OAUTH_SYNC_INTERVAL_MINUTES = 360;
+const RATE_LIMIT_COOLDOWN_MINUTES = 360;
 const SCHEDULER_LEASE_MINUTES = 15;
+const OAUTH_STATE_TTL_MINUTES = 15;
+
+function hashOAuthState(state: string): string {
+  return createHash("sha256").update(state).digest("hex");
+}
+
+function resolveOAuthCallbackUrl(connectorId: BankConnectorId, overrideBaseUrl?: string): string {
+  const raw = (overrideBaseUrl ?? process.env.AMBIAL_URL)?.trim();
+  if (!raw) {
+    throw new BankSyncError(
+      "validation",
+      "AMBIAL_URL must be configured to use Open Banking OAuth connections.",
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new BankSyncError("validation", "AMBIAL_URL is not a valid URL.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new BankSyncError("validation", "AMBIAL_URL must use HTTP or HTTPS.");
+  }
+  if (process.env.NODE_ENV === "production" && parsed.protocol !== "https:") {
+    throw new BankSyncError("validation", "AMBIAL_URL must use HTTPS in production.");
+  }
+  const base = parsed.toString().replace(/\/+$/, "");
+  return `${base}/app/api/bank-sync/callback/${encodeURIComponent(connectorId)}`;
+}
 
 type ConnectionRow = {
   id: string;
@@ -77,6 +114,7 @@ type AccountRow = {
   history_start_date: string | null;
   cursor_date: string | null;
   unresolved_from_date: string | null;
+  backfill_resume_date?: string | null;
   latest_balance_minor_units: string | null;
   latest_balance_at: Date | null;
   removed_at: Date | null;
@@ -117,10 +155,19 @@ function minIsoDate(...dates: (string | null | undefined)[]): string | null {
 }
 
 function computeAccountWindow(
-  account: Pick<AccountRow, "cursor_date" | "history_start_date" | "unresolved_from_date">,
+  account: Pick<
+    AccountRow,
+    "cursor_date" | "history_start_date" | "unresolved_from_date" | "backfill_resume_date"
+  >,
   initialDays: number,
   today: string,
 ): SyncDateWindow {
+  // When resuming a budget-capped paginated backfill, advance strictly from the persisted
+  // resume date so retries make guaranteed forward progress without re-pulling the 14-day overlap.
+  if (account.backfill_resume_date) {
+    const resumeFrom = account.backfill_resume_date > today ? today : account.backfill_resume_date;
+    return { fromDate: resumeFrom, toDate: today, resumingBackfill: true };
+  }
   let baseFrom: string;
   if (account.cursor_date) {
     const overlapFrom = addDaysIso(account.cursor_date, -OVERLAP_DAYS);
@@ -193,10 +240,11 @@ async function recordBalanceObservation(
     accountName: string;
     currency: AppCurrency;
     balanceMinorUnits: bigint;
+    observedDate?: string | null;
     observedAtIso: string;
   },
 ): Promise<void> {
-  const observedDate = params.observedAtIso.slice(0, 10);
+  const observedDate = params.observedDate ?? params.observedAtIso.slice(0, 10);
   await client.query(
     `INSERT INTO bank_account_balance_observation (
        id, company_id, account_id, provider, account_name, currency,
@@ -391,9 +439,9 @@ async function upsertDiscoveredAccounts(
     const inserted = await client.query<{ id: string; account_name: string }>(
       `INSERT INTO bank_connection_account (
          id, connection_id, company_id, external_account_id, external_sub_id,
-         account_name, currency, history_start_date,
+         account_name, currency, history_start_date, unresolved_from_date,
          latest_balance_minor_units, latest_balance_at, removed_at, created_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,NULL,$11::timestamptz)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date,$9,$10,NULL,$11::timestamptz)
        ON CONFLICT (connection_id, external_account_id) DO UPDATE
          SET external_sub_id = EXCLUDED.external_sub_id,
              removed_at = NULL,
@@ -428,22 +476,37 @@ async function upsertDiscoveredAccounts(
       ],
     );
     const saved = inserted.rows[0];
-    if (
-      saved &&
-      hasBalance &&
-      balanceAt &&
-      acc.latestBalanceMinorUnits !== null &&
-      acc.latestBalanceMinorUnits !== undefined
-    ) {
-      await recordBalanceObservation(client, {
-        companyId,
-        accountId: saved.id,
-        provider: connectorId,
-        accountName: saved.account_name,
-        currency: acc.currency,
-        balanceMinorUnits: acc.latestBalanceMinorUnits,
-        observedAtIso: balanceAt,
-      });
+    if (saved) {
+      if (acc.balanceObservations?.length) {
+        for (const obs of acc.balanceObservations) {
+          await recordBalanceObservation(client, {
+            companyId,
+            accountId: saved.id,
+            provider: connectorId,
+            accountName: saved.account_name,
+            currency: acc.currency,
+            balanceMinorUnits: obs.minorUnits,
+            observedDate: obs.effectiveDate,
+            observedAtIso: obs.observedAtIso,
+          });
+        }
+      } else if (
+        hasBalance &&
+        balanceAt &&
+        acc.latestBalanceMinorUnits !== null &&
+        acc.latestBalanceMinorUnits !== undefined
+      ) {
+        await recordBalanceObservation(client, {
+          companyId,
+          accountId: saved.id,
+          provider: connectorId,
+          accountName: saved.account_name,
+          currency: acc.currency,
+          balanceMinorUnits: acc.latestBalanceMinorUnits,
+          observedDate: acc.latestBalanceDate ?? null,
+          observedAtIso: balanceAt,
+        });
+      }
     }
   }
 }
@@ -453,6 +516,7 @@ export type BankSyncStoreOptions = {
   fetcher?: typeof fetch;
   encryptionSecret?: string;
   keyRing?: Record<number, string>;
+  appBaseUrl?: string;
   now?: () => Date;
 };
 
@@ -503,7 +567,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       const accRes = await client.query<AccountRow>(
         `SELECT id, connection_id, external_account_id, external_sub_id, account_name, currency,
                 sync_enabled, history_start_date::text, cursor_date::text, unresolved_from_date::text,
-                latest_balance_minor_units::text, latest_balance_at, removed_at
+                backfill_resume_date::text, latest_balance_minor_units::text, latest_balance_at, removed_at
          FROM bank_connection_account
          WHERE company_id = $1 AND connection_id = $2 AND removed_at IS NULL
          ORDER BY account_name, currency, id`,
@@ -524,6 +588,17 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
     // 2) Execute all outbound network I/O outside any PostgreSQL transaction.
     try {
+      if (
+        connection.auth_kind === "oauth" &&
+        connection.consent_expires_at &&
+        connection.consent_expires_at <= startedAt
+      ) {
+        throw new BankSyncError(
+          "auth",
+          "Your Open Banking consent has expired. Renew access to continue syncing.",
+        );
+      }
+
       if (
         !connection.credentials_encrypted ||
         !connection.credentials_iv ||
@@ -552,9 +627,16 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           window: SyncDateWindow;
           transactions: Awaited<ReturnType<typeof connector.syncAccount>>["transactions"];
           latestBalanceMinorUnits: bigint | null;
+          latestBalanceDate: string | null;
           latestBalanceAt: string | null;
+          balanceObservations: NonNullable<
+            Awaited<ReturnType<typeof connector.syncAccount>>["balanceObservations"]
+          >;
           warnings: string[];
           unresolvedFromDate: string | null;
+          nextResumeDate: string | null;
+          coveredFromDate: string | null;
+          coveredToDate: string | null;
         }[] = [];
 
         for (const account of enabledAccounts) {
@@ -574,15 +656,20 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                   fetcher,
                   now,
                 )
-              : await connector.syncAccount(credentials, target, window, fetcher);
+              : await connector.syncAccount(credentials, target, window, fetcher, now);
           syncedPerAccount.push({
             account,
             window,
             transactions: result.transactions,
             latestBalanceMinorUnits: result.latestBalanceMinorUnits ?? null,
+            latestBalanceDate: result.latestBalanceDate ?? null,
             latestBalanceAt: result.latestBalanceAt ?? null,
+            balanceObservations: result.balanceObservations ?? [],
             warnings: result.warnings ?? [],
             unresolvedFromDate: result.unresolvedFromDate ?? null,
+            nextResumeDate: result.nextResumeDate ?? null,
+            coveredFromDate: result.coveredFromDate ?? null,
+            coveredToDate: result.coveredToDate ?? null,
           });
         }
 
@@ -645,6 +732,15 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           for (const item of syncedPerAccount) {
             const liveAcc = liveById.get(item.account.id);
             if (!liveAcc?.sync_enabled || liveAcc.removed_at) continue;
+            // Reconcile replaced references across every calendar date completely fetched in this pass,
+            // even if restricted history or a malformed row marked an unresolved boundary elsewhere.
+            const reconcileCoverageWindow =
+              connector.statementProvider === "enable-banking" &&
+              item.coveredFromDate &&
+              item.coveredToDate &&
+              item.coveredFromDate <= item.coveredToDate
+                ? { fromDate: item.coveredFromDate, toDate: item.coveredToDate }
+                : null;
             const counts = await ingestBankTransactions(client, {
               companyId,
               actorUserId,
@@ -654,6 +750,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               syncBatchKey,
               importedAt: startedAt,
               transactions: item.transactions,
+              reconcileCoverageWindow,
             });
             importedCount += counts.importedCount;
             duplicateCount += counts.duplicateCount;
@@ -670,11 +767,11 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               item.unresolvedFromDate,
             );
             // Keep any earlier unresolved boundary if this window did not cover it; clear only when covered cleanly.
-            const nextUnresolved =
-              newUnresolved ??
-              (liveAcc.unresolved_from_date && item.window.fromDate > liveAcc.unresolved_from_date
+            const earlierUnresolved =
+              liveAcc.unresolved_from_date && item.window.fromDate > liveAcc.unresolved_from_date
                 ? liveAcc.unresolved_from_date
-                : null);
+                : null;
+            const nextUnresolved = minIsoDate(earlierUnresolved, newUnresolved);
 
             await client.query(
               `UPDATE bank_connection_account
@@ -684,16 +781,17 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                      ELSE cursor_date
                    END,
                    unresolved_from_date = $4::date,
+                   backfill_resume_date = $5::date,
                    latest_balance_minor_units = CASE
-                     WHEN $5::bigint IS NOT NULL
-                       AND (latest_balance_at IS NULL OR $6::timestamptz >= latest_balance_at)
-                     THEN $5::bigint
+                     WHEN $6::bigint IS NOT NULL
+                       AND (latest_balance_at IS NULL OR $7::timestamptz >= latest_balance_at)
+                     THEN $6::bigint
                      ELSE latest_balance_minor_units
                    END,
                    latest_balance_at = CASE
-                     WHEN $6::timestamptz IS NOT NULL
-                       AND (latest_balance_at IS NULL OR $6::timestamptz >= latest_balance_at)
-                     THEN $6::timestamptz
+                     WHEN $7::timestamptz IS NOT NULL
+                       AND (latest_balance_at IS NULL OR $7::timestamptz >= latest_balance_at)
+                     THEN $7::timestamptz
                      ELSE latest_balance_at
                    END
                WHERE company_id = $1 AND id = $2`,
@@ -702,6 +800,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                 item.account.id,
                 counts.maxProcessedDate,
                 nextUnresolved,
+                item.nextResumeDate,
                 item.latestBalanceMinorUnits !== null
                   ? item.latestBalanceMinorUnits.toString()
                   : null,
@@ -736,7 +835,20 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               );
             }
 
-            if (item.latestBalanceMinorUnits !== null && balanceAt) {
+            if (item.balanceObservations.length) {
+              for (const obs of item.balanceObservations) {
+                await recordBalanceObservation(client, {
+                  companyId,
+                  accountId: item.account.id,
+                  provider: connection.connector_id,
+                  accountName: item.account.account_name,
+                  currency: item.account.currency,
+                  balanceMinorUnits: obs.minorUnits,
+                  observedDate: obs.effectiveDate,
+                  observedAtIso: obs.observedAtIso,
+                });
+              }
+            } else if (item.latestBalanceMinorUnits !== null && balanceAt) {
               await recordBalanceObservation(client, {
                 companyId,
                 accountId: item.account.id,
@@ -744,6 +856,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                 accountName: item.account.account_name,
                 currency: item.account.currency,
                 balanceMinorUnits: item.latestBalanceMinorUnits,
+                observedDate: item.latestBalanceDate ?? null,
                 observedAtIso: balanceAt,
               });
             }
@@ -1082,6 +1195,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       const isAuthFailure =
         (error instanceof BankSyncError && error.code === "auth") ||
         error instanceof BankSyncCryptoError;
+      const isRateLimit = error instanceof BankSyncError && error.code === "rate-limit";
       const finishedAt = now();
 
       try {
@@ -1113,15 +1227,25 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             !supersededByLease &&
             (!supersededBySuccess || isAuthFailure)
           ) {
-            const nextFailures = row.consecutive_failures + 1;
+            // Treat HTTP 429 bank rate limits separately from hard failures so PSD2 daily fetch caps
+            // cool down and retry cleanly instead of permanently pausing a healthy feed in `error`.
+            const nextFailures = isRateLimit
+              ? row.consecutive_failures
+              : row.consecutive_failures + 1;
             const nextStatus: BankConnectionStatus = isAuthFailure
               ? "needs-reauth"
-              : nextFailures >= MAX_CONSECUTIVE_FAILURES
-                ? "error"
-                : "active";
+              : isRateLimit
+                ? "active"
+                : nextFailures >= MAX_CONSECUTIVE_FAILURES
+                  ? "error"
+                  : "active";
             const nextSyncAt =
               nextStatus === "active"
-                ? new Date(finishedAt.getTime() + backoffMinutes(nextFailures) * 60_000)
+                ? new Date(
+                    finishedAt.getTime() +
+                      (isRateLimit ? RATE_LIMIT_COOLDOWN_MINUTES : backoffMinutes(nextFailures)) *
+                        60_000,
+                  )
                 : null;
 
             await client.query(
@@ -1536,6 +1660,755 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       return { connection, sync };
     },
 
+    async listOAuthInstitutions(
+      userId: string,
+      companyId: string,
+      connectorId: BankConnectorId,
+      countryCode: string,
+    ): Promise<OAuthInstitutionView[]> {
+      if (!isBankConnectorId(connectorId)) {
+        throw new BankSyncError("validation", "Choose a supported Open Banking connector.");
+      }
+      const cc = typeof countryCode === "string" ? countryCode.trim().toUpperCase() : "";
+      if (!isOAuthCountryCode(cc)) {
+        throw new BankSyncError("validation", "Choose a valid two-letter country code.");
+      }
+      // Verify membership before any outbound HTTP call.
+      await readOnly(userId, companyId, async () => undefined);
+      const connector = getBankConnector(connectorId, options.registry);
+      if (connector.authKind !== "oauth") {
+        throw new BankSyncError(
+          "validation",
+          `${connector.descriptor.name} uses an API token rather than OAuth.`,
+        );
+      }
+      return connector.listInstitutions(cc, fetcher, now);
+    },
+
+    async startOAuthConnection(
+      userId: string,
+      companyId: string,
+      input: StartOAuthFeedInput,
+    ): Promise<{ authUrl: string }> {
+      if (!input || !isBankConnectorId(input.connectorId)) {
+        throw new BankSyncError("validation", "Choose a supported Open Banking connector.");
+      }
+      const institutionId =
+        typeof input.institutionId === "string" ? input.institutionId.trim() : "";
+      if (!institutionId || institutionId.length > 200) {
+        throw new BankSyncError("validation", "Choose a bank to connect.");
+      }
+      const countryCode =
+        typeof input.countryCode === "string" ? input.countryCode.trim().toUpperCase() : "";
+      if (!isOAuthCountryCode(countryCode)) {
+        throw new BankSyncError("validation", "Choose a valid two-letter country code.");
+      }
+      const psuType: OAuthPsuType = input.psuType === undefined ? "business" : input.psuType;
+      if (!isOAuthPsuType(psuType)) {
+        throw new BankSyncError("validation", "Choose either a business or personal bank account.");
+      }
+      if (
+        input.initialSyncDays !== undefined &&
+        (typeof input.initialSyncDays !== "number" || !Number.isFinite(input.initialSyncDays))
+      ) {
+        throw new BankSyncError(
+          "validation",
+          "Initial history window must be a valid number of days.",
+        );
+      }
+      const initialSyncDays =
+        input.initialSyncDays !== undefined
+          ? Math.max(1, Math.min(MAX_INITIAL_SYNC_DAYS, Math.trunc(input.initialSyncDays)))
+          : DEFAULT_INITIAL_SYNC_DAYS;
+      const requestedLabel =
+        typeof input.displayName === "string" && input.displayName.trim()
+          ? input.displayName.trim().slice(0, 120)
+          : null;
+
+      await readOnly(userId, companyId, async () => undefined);
+      const connector = getBankConnector(input.connectorId, options.registry);
+      if (connector.authKind !== "oauth") {
+        throw new BankSyncError(
+          "validation",
+          `${connector.descriptor.name} uses an API token rather than OAuth.`,
+        );
+      }
+
+      const redirectUrl = resolveOAuthCallbackUrl(input.connectorId, options.appBaseUrl);
+      const state = randomBytes(32).toString("base64url");
+      const stateHash = hashOAuthState(state);
+
+      const maxConsentSeconds =
+        typeof input.maximumConsentValiditySeconds === "number" &&
+        Number.isFinite(input.maximumConsentValiditySeconds) &&
+        input.maximumConsentValiditySeconds > 0
+          ? Math.max(
+              3600,
+              Math.min(365 * 24 * 60 * 60, Math.trunc(input.maximumConsentValiditySeconds)),
+            )
+          : null;
+
+      const started = await connector.startAuthorization(
+        {
+          institutionId,
+          countryCode,
+          psuType,
+          redirectUrl,
+          state,
+          maximumConsentValiditySeconds: maxConsentSeconds ?? undefined,
+        },
+        fetcher,
+        now,
+      );
+
+      const createdAt = now();
+      const expiresAt = new Date(createdAt.getTime() + OAUTH_STATE_TTL_MINUTES * 60_000);
+      await scoped(userId, companyId, async (client) => {
+        await client.query("DELETE FROM bank_oauth_state WHERE expires_at <= $1", [createdAt]);
+        await client.query(
+          `INSERT INTO bank_oauth_state (
+             state_hash, company_id, user_id, connector_id, connection_id,
+             institution_id, country_code, psu_type, display_name,
+             initial_sync_days, maximum_consent_validity_seconds, expires_at, created_at
+           ) VALUES ($1,$2,$3,$4,NULL,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [
+            stateHash,
+            companyId,
+            userId,
+            input.connectorId,
+            institutionId,
+            countryCode,
+            psuType,
+            requestedLabel,
+            initialSyncDays,
+            maxConsentSeconds,
+            expiresAt,
+            createdAt,
+          ],
+        );
+      });
+
+      return { authUrl: started.authUrl };
+    },
+
+    async startOAuthReconnect(
+      userId: string,
+      companyId: string,
+      connectionId: string,
+    ): Promise<{ authUrl: string }> {
+      const existing = await readOnly(userId, companyId, async (client) => {
+        const res = await client.query<{
+          id: string;
+          connector_id: BankConnectorId;
+          auth_kind: BankConnectorAuthKind;
+          display_name: string;
+          credentials_revision: number;
+          initial_sync_days: number;
+          metadata: Record<string, unknown> | null;
+        }>(
+          `SELECT id, connector_id, auth_kind, display_name, credentials_revision,
+                  initial_sync_days, metadata
+           FROM bank_connection
+           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
+          [companyId, connectionId],
+        );
+        const row = res.rows[0];
+        if (!row) throw new BankSyncError("not-found", "Connected bank feed not found.");
+        return row;
+      });
+
+      const connector = getBankConnector(existing.connector_id, options.registry);
+      if (connector.authKind !== "oauth") {
+        throw new BankSyncError(
+          "validation",
+          `${connector.descriptor.name} uses an API token rather than OAuth.`,
+        );
+      }
+
+      const meta = existing.metadata ?? {};
+      const institutionId =
+        typeof meta.aspspName === "string" && meta.aspspName.trim()
+          ? meta.aspspName.trim()
+          : existing.display_name;
+      const countryCode =
+        typeof meta.aspspCountry === "string" && isOAuthCountryCode(meta.aspspCountry)
+          ? meta.aspspCountry
+          : "GB";
+      const psuType: OAuthPsuType = isOAuthPsuType(meta.psuType) ? meta.psuType : "business";
+      const maxConsent =
+        typeof meta.maximumConsentValiditySeconds === "number" &&
+        Number.isFinite(meta.maximumConsentValiditySeconds) &&
+        meta.maximumConsentValiditySeconds > 0
+          ? meta.maximumConsentValiditySeconds
+          : undefined;
+
+      const redirectUrl = resolveOAuthCallbackUrl(existing.connector_id, options.appBaseUrl);
+      const state = randomBytes(32).toString("base64url");
+      const stateHash = hashOAuthState(state);
+
+      const started = await connector.startAuthorization(
+        {
+          institutionId,
+          countryCode,
+          psuType,
+          redirectUrl,
+          state,
+          maximumConsentValiditySeconds: maxConsent,
+        },
+        fetcher,
+        now,
+      );
+
+      const createdAt = now();
+      const expiresAt = new Date(createdAt.getTime() + OAUTH_STATE_TTL_MINUTES * 60_000);
+      await scoped(userId, companyId, async (client) => {
+        const live = await client.query<{ id: string; credentials_revision: number }>(
+          `SELECT id, credentials_revision FROM bank_connection
+           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
+          [companyId, connectionId],
+        );
+        const liveRow = live.rows[0];
+        if (!liveRow) {
+          throw new BankSyncError("not-found", "Connected bank feed not found.");
+        }
+        if (liveRow.credentials_revision !== existing.credentials_revision) {
+          throw new BankSyncError(
+            "conflict",
+            "This bank connection was updated while starting renewal. Refresh and try again.",
+          );
+        }
+        await client.query("DELETE FROM bank_oauth_state WHERE expires_at <= $1", [createdAt]);
+        await client.query(
+          `INSERT INTO bank_oauth_state (
+             state_hash, company_id, user_id, connector_id, connection_id,
+             expected_credentials_revision, institution_id, country_code, psu_type, display_name,
+             initial_sync_days, maximum_consent_validity_seconds, expires_at, created_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13)`,
+          [
+            stateHash,
+            companyId,
+            userId,
+            existing.connector_id,
+            connectionId,
+            existing.credentials_revision,
+            institutionId,
+            countryCode,
+            psuType,
+            existing.initial_sync_days,
+            maxConsent ?? null,
+            expiresAt,
+            createdAt,
+          ],
+        );
+      });
+
+      return { authUrl: started.authUrl };
+    },
+
+    async abortOAuthState(
+      userId: string,
+      connectorId: BankConnectorId,
+      rawState: string,
+    ): Promise<{ companyId: string } | null> {
+      const state = typeof rawState === "string" ? rawState.trim() : "";
+      if (!state || !isBankConnectorId(connectorId)) return null;
+      const stateHash = hashOAuthState(state);
+      const consumedAt = now();
+      const res = await database.query<{ company_id: string }>(
+        `UPDATE bank_oauth_state s
+         SET consumed_at = $4
+         FROM company_member m
+         WHERE s.state_hash = $1
+           AND s.user_id = $2
+           AND s.connector_id = $3
+           AND s.consumed_at IS NULL
+           AND s.expires_at > $4
+           AND m.company_id = s.company_id
+           AND m.user_id = s.user_id
+         RETURNING s.company_id`,
+        [stateHash, userId, connectorId, consumedAt],
+      );
+      const row = res.rows[0];
+      return row ? { companyId: row.company_id } : null;
+    },
+
+    async completeOAuthCallback(
+      userId: string,
+      connectorId: BankConnectorId,
+      input: { code: string; state: string },
+    ): Promise<{
+      companyId: string;
+      connection: BankConnectionView;
+      sync: BankSyncResultView;
+      isReconnect: boolean;
+    }> {
+      if (!isBankConnectorId(connectorId)) {
+        throw new BankSyncError("validation", "Unsupported Open Banking connector.");
+      }
+      const code = typeof input.code === "string" ? input.code.trim() : "";
+      const state = typeof input.state === "string" ? input.state.trim() : "";
+      if (!code || !state) {
+        throw new BankSyncError(
+          "validation",
+          "Missing authorisation code or state from the bank redirect.",
+          undefined,
+          "invalid_callback",
+        );
+      }
+
+      // 1) Atomically consume the single-use OAuth state and verify active company membership FIRST
+      //    so configuration errors still route back to the verified company's bank-accounts page.
+      const stateHash = hashOAuthState(state);
+      const claimTime = now();
+      const claimClient = await database.connect();
+      let claimedState: {
+        company_id: string;
+        connection_id: string | null;
+        expected_credentials_revision: number | null;
+        institution_id: string;
+        country_code: string;
+        psu_type: OAuthPsuType;
+        display_name: string | null;
+        initial_sync_days: number;
+        maximum_consent_validity_seconds: number | null;
+      } | null = null;
+      let existingForReconnect: {
+        credentials_revision: number;
+        provider_principal_id: string | null;
+        initial_sync_days: number;
+        sync_interval_minutes: number;
+        metadata: Record<string, unknown> | null;
+        credentials_encrypted: string | null;
+        credentials_iv: string | null;
+        credentials_tag: string | null;
+        credentials_key_version: number;
+        existingAccountIds: Set<string>;
+      } | null = null;
+
+      try {
+        await claimClient.query("BEGIN");
+        const stateRes = await claimClient.query<{
+          company_id: string;
+          connection_id: string | null;
+          expected_credentials_revision: number | null;
+          institution_id: string;
+          country_code: string;
+          psu_type: OAuthPsuType;
+          display_name: string | null;
+          initial_sync_days: number;
+          maximum_consent_validity_seconds: number | null;
+        }>(
+          `UPDATE bank_oauth_state s
+           SET consumed_at = $4
+           FROM company_member m
+           WHERE s.state_hash = $1
+             AND s.user_id = $2
+             AND s.connector_id = $3
+             AND s.consumed_at IS NULL
+             AND s.expires_at > $4
+             AND m.company_id = s.company_id
+             AND m.user_id = s.user_id
+           RETURNING s.company_id, s.connection_id, s.expected_credentials_revision,
+                     s.institution_id, s.country_code, s.psu_type, s.display_name,
+                     s.initial_sync_days, s.maximum_consent_validity_seconds`,
+          [stateHash, userId, connectorId, claimTime],
+        );
+        claimedState = stateRes.rows[0] ?? null;
+
+        if (claimedState?.connection_id) {
+          const connRes = await claimClient.query<{
+            credentials_revision: number;
+            provider_principal_id: string | null;
+            initial_sync_days: number;
+            sync_interval_minutes: number;
+            metadata: Record<string, unknown> | null;
+            credentials_encrypted: string | null;
+            credentials_iv: string | null;
+            credentials_tag: string | null;
+            credentials_key_version: number;
+          }>(
+            `SELECT credentials_revision, provider_principal_id, initial_sync_days,
+                    sync_interval_minutes, metadata,
+                    credentials_encrypted, credentials_iv, credentials_tag, credentials_key_version
+             FROM bank_connection
+             WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
+            [claimedState.company_id, claimedState.connection_id],
+          );
+          const conn = connRes.rows[0];
+          if (!conn) {
+            throw new BankSyncError(
+              "not-found",
+              "Connected bank feed not found.",
+              claimedState.company_id,
+              "invalid_callback",
+            );
+          }
+          // Reject stale renewals immediately if a newer consent renewal already committed.
+          if (
+            claimedState.expected_credentials_revision !== null &&
+            conn.credentials_revision !== claimedState.expected_credentials_revision
+          ) {
+            throw new BankSyncError(
+              "conflict",
+              "A newer bank renewal has already been completed for this feed.",
+              claimedState.company_id,
+              "invalid_callback",
+            );
+          }
+          const accRes = await claimClient.query<{ external_account_id: string }>(
+            `SELECT external_account_id
+             FROM bank_connection_account
+             WHERE company_id = $1 AND connection_id = $2 AND removed_at IS NULL`,
+            [claimedState.company_id, claimedState.connection_id],
+          );
+          existingForReconnect = {
+            ...conn,
+            existingAccountIds: new Set(accRes.rows.map((r) => r.external_account_id)),
+          };
+        }
+        await claimClient.query("COMMIT");
+      } catch (error) {
+        await claimClient.query("ROLLBACK");
+        throw error;
+      } finally {
+        claimClient.release();
+      }
+
+      if (!claimedState) {
+        throw new BankSyncError(
+          "validation",
+          "This bank authorisation link has expired or was already used. Start the connection again.",
+          undefined,
+          "invalid_callback",
+        );
+      }
+
+      const companyId = claimedState.company_id;
+      let connector: ReturnType<typeof getBankConnector>;
+      try {
+        connector = getBankConnector(connectorId, options.registry);
+      } catch (error) {
+        if (error instanceof BankSyncError) {
+          throw new BankSyncError(
+            error.code,
+            error.message,
+            companyId,
+            error.reason ?? "config_error",
+          );
+        }
+        throw new BankSyncError("conflict", sanitizeErrorMessage(error), companyId, "config_error");
+      }
+      if (connector.authKind !== "oauth") {
+        throw new BankSyncError(
+          "validation",
+          `${connector.descriptor.name} uses an API token rather than OAuth.`,
+          companyId,
+          "config_error",
+        );
+      }
+      const redirectUrl = resolveOAuthCallbackUrl(connectorId, options.appBaseUrl);
+
+      // 2) Exchange the authorisation code with Enable Banking outside any PostgreSQL transaction.
+      let completed: Awaited<ReturnType<typeof connector.completeAuthorization>>;
+      try {
+        completed = await connector.completeAuthorization(
+          {
+            code,
+            state,
+            redirectUrl,
+            expectedInstitutionId: claimedState.institution_id,
+            expectedCountryCode: claimedState.country_code,
+            expectedPsuType: claimedState.psu_type,
+          },
+          fetcher,
+          now,
+        );
+      } catch (error) {
+        if (error instanceof BankSyncError) {
+          throw new BankSyncError(
+            error.code,
+            error.message,
+            companyId,
+            error.reason ?? (error.code === "auth" ? "auth_failed" : "provider_error"),
+          );
+        }
+        throw new BankSyncError(
+          "conflict",
+          sanitizeErrorMessage(error),
+          companyId,
+          "provider_error",
+        );
+      }
+
+      const isReconnect = Boolean(claimedState.connection_id);
+      const connectionId = claimedState.connection_id ?? randomUUID();
+
+      // 3) Commit the new or renewed connection under company FOR UPDATE; revoke new session on failure.
+      let oldCredentialsToRevoke: Record<string, unknown> | null = null;
+      try {
+        if (isReconnect && existingForReconnect) {
+          if (
+            existingForReconnect.provider_principal_id &&
+            completed.principalId &&
+            completed.principalId !== existingForReconnect.provider_principal_id
+          ) {
+            throw new BankSyncError(
+              "conflict",
+              "This authorisation belongs to a different bank or account type. Connect it as a new feed instead.",
+              companyId,
+              "account_mismatch",
+            );
+          }
+          if (existingForReconnect.existingAccountIds.size > 0) {
+            const hasOverlap = completed.accounts.some((acc) =>
+              existingForReconnect.existingAccountIds.has(acc.externalAccountId),
+            );
+            if (!hasOverlap) {
+              throw new BankSyncError(
+                "conflict",
+                "The renewed authorisation did not include any of the accounts on this feed. Connect it as a new feed instead.",
+                companyId,
+                "account_mismatch",
+              );
+            }
+          }
+
+          if (
+            existingForReconnect.credentials_encrypted &&
+            existingForReconnect.credentials_iv &&
+            existingForReconnect.credentials_tag
+          ) {
+            try {
+              oldCredentialsToRevoke = decryptCredentials<Record<string, unknown>>(
+                {
+                  ciphertext: existingForReconnect.credentials_encrypted,
+                  iv: existingForReconnect.credentials_iv,
+                  tag: existingForReconnect.credentials_tag,
+                  keyVersion: existingForReconnect.credentials_key_version,
+                },
+                companyId,
+                connectorId,
+                connectionId,
+                options.encryptionSecret,
+                options.keyRing ? { keyRing: options.keyRing } : undefined,
+              );
+            } catch {
+              oldCredentialsToRevoke = null;
+            }
+          }
+
+          const encrypted = encryptCredentials(
+            completed.credentials,
+            companyId,
+            connectorId,
+            connectionId,
+            options.encryptionSecret,
+            options.keyRing ? { keyRing: options.keyRing } : undefined,
+          );
+          const updatedAt = now();
+          const historyStartDate = computeHistoryStartDate(
+            updatedAt.toISOString().slice(0, 10),
+            existingForReconnect.initial_sync_days,
+          );
+          const nextSyncAt = new Date(
+            updatedAt.getTime() + existingForReconnect.sync_interval_minutes * 60_000,
+          );
+          const consentExpiresAt = completed.consentExpiresAt
+            ? new Date(completed.consentExpiresAt)
+            : null;
+          const mergedMetadata = {
+            ...(existingForReconnect.metadata ?? {}),
+            ...(completed.metadata ?? {}),
+            ...(claimedState.maximum_consent_validity_seconds
+              ? { maximumConsentValiditySeconds: claimedState.maximum_consent_validity_seconds }
+              : {}),
+          };
+
+          await scoped(userId, companyId, async (client) => {
+            await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
+            const live = await client.query<{ id: string; credentials_revision: number }>(
+              `SELECT id, credentials_revision
+               FROM bank_connection
+               WHERE company_id = $1 AND id = $2 AND status <> 'disconnected' FOR UPDATE`,
+              [companyId, connectionId],
+            );
+            const liveConn = live.rows[0];
+            if (!liveConn) {
+              throw new BankSyncError("not-found", "Connected bank feed not found.");
+            }
+            const expectedRevision =
+              claimedState.expected_credentials_revision ??
+              existingForReconnect.credentials_revision;
+            if (liveConn.credentials_revision !== expectedRevision) {
+              throw new BankSyncError(
+                "conflict",
+                "Another renewal completed while this bank authorisation was finishing. Refresh and check your connection.",
+                companyId,
+                "invalid_callback",
+              );
+            }
+            await client.query(
+              `UPDATE bank_connection
+               SET credentials_encrypted = $3,
+                   credentials_iv = $4,
+                   credentials_tag = $5,
+                   credentials_key_version = $6,
+                   credentials_revision = credentials_revision + 1,
+                   provider_principal_id = coalesce(provider_principal_id, $7),
+                   metadata = $8::jsonb,
+                   consent_expires_at = $9,
+                   status = 'active',
+                   consecutive_failures = 0,
+                   last_error = NULL,
+                   next_sync_at = $10,
+                   lease_token = NULL,
+                   lease_expires_at = NULL,
+                   created_by = $11,
+                   updated_at = $12
+               WHERE company_id = $1 AND id = $2 AND status <> 'disconnected' AND credentials_revision = $13`,
+              [
+                companyId,
+                connectionId,
+                encrypted.ciphertext,
+                encrypted.iv,
+                encrypted.tag,
+                encrypted.keyVersion,
+                completed.principalId ?? null,
+                JSON.stringify(mergedMetadata),
+                consentExpiresAt,
+                nextSyncAt,
+                userId,
+                updatedAt,
+                existingForReconnect.credentials_revision,
+              ],
+            );
+            await upsertDiscoveredAccounts(
+              client,
+              companyId,
+              connectionId,
+              connectorId,
+              completed.accounts,
+              updatedAt.toISOString(),
+              historyStartDate,
+            );
+            const activeExtIds = completed.accounts.map((a) => a.externalAccountId);
+            await client.query(
+              `UPDATE bank_connection_account
+               SET removed_at = $3, sync_enabled = false
+               WHERE company_id = $1 AND connection_id = $2
+                 AND removed_at IS NULL
+                 AND NOT (external_account_id = ANY($4::text[]))`,
+              [companyId, connectionId, updatedAt, activeExtIds],
+            );
+          });
+        } else {
+          const displayName = (claimedState.display_name || completed.displayName).slice(0, 120);
+          const encrypted = encryptCredentials(
+            completed.credentials,
+            companyId,
+            connectorId,
+            connectionId,
+            options.encryptionSecret,
+            options.keyRing ? { keyRing: options.keyRing } : undefined,
+          );
+          const createdAt = now();
+          const historyStartDate = computeHistoryStartDate(
+            createdAt.toISOString().slice(0, 10),
+            claimedState.initial_sync_days,
+          );
+          const nextSyncAt = new Date(
+            createdAt.getTime() + DEFAULT_OAUTH_SYNC_INTERVAL_MINUTES * 60_000,
+          );
+          const consentExpiresAt = completed.consentExpiresAt
+            ? new Date(completed.consentExpiresAt)
+            : null;
+
+          const initialMetadata = {
+            ...(completed.metadata ?? {}),
+            ...(claimedState.maximum_consent_validity_seconds
+              ? { maximumConsentValiditySeconds: claimedState.maximum_consent_validity_seconds }
+              : {}),
+          };
+
+          await scoped(userId, companyId, async (client) => {
+            await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
+            await client.query(
+              `INSERT INTO bank_connection (
+                 id, company_id, connector_id, display_name, auth_kind, status,
+                 credentials_encrypted, credentials_iv, credentials_tag, credentials_key_version,
+                 credentials_revision, provider_principal_id, initial_sync_days,
+                 metadata, consent_expires_at, sync_interval_minutes, next_sync_at,
+                 created_by, created_at, updated_at
+               ) VALUES ($1,$2,$3,$4,'oauth','active',$5,$6,$7,$8,1,$9,$10,$11::jsonb,$12,$13,$14,$15,$16,$16)`,
+              [
+                connectionId,
+                companyId,
+                connectorId,
+                displayName,
+                encrypted.ciphertext,
+                encrypted.iv,
+                encrypted.tag,
+                encrypted.keyVersion,
+                completed.principalId ?? null,
+                claimedState.initial_sync_days,
+                JSON.stringify(initialMetadata),
+                consentExpiresAt,
+                DEFAULT_OAUTH_SYNC_INTERVAL_MINUTES,
+                nextSyncAt,
+                userId,
+                createdAt,
+              ],
+            );
+            await upsertDiscoveredAccounts(
+              client,
+              companyId,
+              connectionId,
+              connectorId,
+              completed.accounts,
+              createdAt.toISOString(),
+              historyStartDate,
+            );
+          });
+        }
+      } catch (error) {
+        if (connector.revokeSession) {
+          await connector.revokeSession(completed.credentials, fetcher, now).catch(() => {});
+        }
+        if (error instanceof BankSyncCryptoError) {
+          throw new BankSyncError("conflict", error.message, companyId, "config_error");
+        }
+        if (error instanceof BankSyncError) {
+          throw new BankSyncError(error.code, error.message, companyId, error.reason);
+        }
+        throw new BankSyncError("conflict", sanitizeErrorMessage(error), companyId, "unexpected");
+      }
+
+      // Best-effort revoke superseded session after renewal commit.
+      if (
+        oldCredentialsToRevoke &&
+        connector.revokeSession &&
+        oldCredentialsToRevoke.sessionId !== completed.credentials.sessionId
+      ) {
+        await connector.revokeSession(oldCredentialsToRevoke, fetcher, now).catch(() => {});
+      }
+
+      const sync = await runSyncInternal(
+        userId,
+        companyId,
+        connectionId,
+        isReconnect ? "manual" : "initial",
+        isReconnect ? undefined : claimedState.initial_sync_days,
+      );
+      const views = await readOnly(userId, companyId, (client) =>
+        queryConnectionViews(client, companyId, connectionId),
+      );
+      const connection = views[0];
+      if (!connection) {
+        throw new BankSyncError("not-found", "Connected bank feed could not be loaded.");
+      }
+      return { companyId, connection, sync, isReconnect };
+    },
+
     async syncConnection(
       userId: string,
       companyId: string,
@@ -1578,16 +2451,35 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
     /**
      * Tombstones the connection and destroys encrypted credentials immediately while retaining
      * immutable `bank_sync_run` audit history and `bank_account_balance_observation` snapshots.
+     * For OAuth connections, best-effort revokes the remote bank session after commit.
      */
     async disconnectConnection(
       userId: string,
       companyId: string,
       connectionId: string,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      const revokedTarget = await scoped(userId, companyId, async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
+        const existing = await client.query<{
+          connector_id: BankConnectorId;
+          auth_kind: BankConnectorAuthKind;
+          credentials_encrypted: string | null;
+          credentials_iv: string | null;
+          credentials_tag: string | null;
+          credentials_key_version: number;
+        }>(
+          `SELECT connector_id, auth_kind, credentials_encrypted, credentials_iv,
+                  credentials_tag, credentials_key_version
+           FROM bank_connection
+           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected' FOR UPDATE`,
+          [companyId, connectionId],
+        );
+        const row = existing.rows[0];
+        if (!row) {
+          throw new BankSyncError("not-found", "Connected bank feed not found.");
+        }
         const disconnectedAt = now();
-        const res = await client.query(
+        await client.query(
           `UPDATE bank_connection
            SET status = 'disconnected',
                credentials_encrypted = NULL,
@@ -1602,10 +2494,37 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
            WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
           [companyId, connectionId, disconnectedAt],
         );
-        if (!res.rowCount) {
-          throw new BankSyncError("not-found", "Connected bank feed not found.");
-        }
+        return row;
       });
+
+      if (
+        revokedTarget.auth_kind === "oauth" &&
+        revokedTarget.credentials_encrypted &&
+        revokedTarget.credentials_iv &&
+        revokedTarget.credentials_tag
+      ) {
+        try {
+          const connector = getBankConnector(revokedTarget.connector_id, options.registry);
+          if (connector.authKind === "oauth" && connector.revokeSession) {
+            const creds = decryptCredentials<Record<string, unknown>>(
+              {
+                ciphertext: revokedTarget.credentials_encrypted,
+                iv: revokedTarget.credentials_iv,
+                tag: revokedTarget.credentials_tag,
+                keyVersion: revokedTarget.credentials_key_version,
+              },
+              companyId,
+              revokedTarget.connector_id,
+              connectionId,
+              options.encryptionSecret,
+              options.keyRing ? { keyRing: options.keyRing } : undefined,
+            );
+            await connector.revokeSession(creds, fetcher, now);
+          }
+        } catch {
+          // Best-effort remote revocation; local credentials are already destroyed.
+        }
+      }
     },
 
     /**

@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { ConnectTokenFeedInput } from "../../lib/bank-sync";
+import type {
+  BankConnectorId,
+  ConnectTokenFeedInput,
+  StartOAuthFeedInput,
+} from "../../lib/bank-sync";
 import { getDatabase } from "../database";
 import { listConnectorDescriptors } from "./registry";
 import { bankSyncStore } from "./store";
@@ -29,6 +33,44 @@ export function reconnectBankTokenFeed(
   token: string,
 ) {
   return bankSyncStore(getDatabase()).reconnectTokenFeed(userId, companyId, connectionId, token);
+}
+
+export function listBankOAuthInstitutions(
+  userId: string,
+  companyId: string,
+  connectorId: BankConnectorId,
+  countryCode: string,
+) {
+  return bankSyncStore(getDatabase()).listOAuthInstitutions(
+    userId,
+    companyId,
+    connectorId,
+    countryCode,
+  );
+}
+
+export function startBankOAuthConnection(
+  userId: string,
+  companyId: string,
+  input: StartOAuthFeedInput,
+) {
+  return bankSyncStore(getDatabase()).startOAuthConnection(userId, companyId, input);
+}
+
+export function startBankOAuthReconnect(userId: string, companyId: string, connectionId: string) {
+  return bankSyncStore(getDatabase()).startOAuthReconnect(userId, companyId, connectionId);
+}
+
+export function completeBankOAuthCallback(
+  userId: string,
+  connectorId: BankConnectorId,
+  input: { code: string; state: string },
+) {
+  return bankSyncStore(getDatabase()).completeOAuthCallback(userId, connectorId, input);
+}
+
+export function abortBankOAuthState(userId: string, connectorId: BankConnectorId, state: string) {
+  return bankSyncStore(getDatabase()).abortOAuthState(userId, connectorId, state);
 }
 
 export function syncBankConnection(userId: string, companyId: string, connectionId: string) {
