@@ -1,4 +1,4 @@
-import { type Currency, type Money, moneyDecimal } from "@ambial/core/money";
+import { type Currency, currencyDecimals, type Money, moneyDecimal } from "@ambial/core/money";
 import { locale, t } from "@/i18n";
 
 const formatters = new Map<Currency, Intl.NumberFormat>();
@@ -6,10 +6,13 @@ const formatters = new Map<Currency, Intl.NumberFormat>();
 function formatterFor(currency: Currency): Intl.NumberFormat {
   const existing = formatters.get(currency);
   if (existing) return existing;
+  const decimals = currencyDecimals(currency);
   const created = new Intl.NumberFormat(locale, {
     style: "currency",
     currency,
     currencyDisplay: "narrowSymbol",
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
   });
   formatters.set(currency, created);
   return created;

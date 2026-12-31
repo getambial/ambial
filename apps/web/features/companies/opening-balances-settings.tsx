@@ -1,6 +1,6 @@
 "use client";
 
-import { type Currency, deserializeMoney, moneyDecimal } from "@ambial/core/money";
+import { createMoney, type Currency, deserializeMoney, moneyDecimal } from "@ambial/core/money";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import {
@@ -22,6 +22,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { nativeCurrencies } from "@/lib/currencies";
 import { formatDate } from "@/lib/format";
 import type {
   OpeningBalance,
@@ -151,7 +152,7 @@ function WalletOpeningRow({
           <Input
             id={`${id}-amount`}
             inputMode="decimal"
-            placeholder="0.00"
+            placeholder={moneyDecimal(createMoney(0n, wallet.currency))}
             value={amount}
             disabled={pending || locked}
             onChange={(event) => setAmount(event.currentTarget.value)}
@@ -347,9 +348,11 @@ export function OpeningBalancesSettings({
                     disabled={dlPending}
                     onChange={(event) => setDlCurrency(event.currentTarget.value as Currency)}
                   >
-                    <option value="GBP">GBP</option>
-                    <option value="EUR">EUR</option>
-                    <option value="USD">USD</option>
+                    {nativeCurrencies.map((code) => (
+                      <option key={code} value={code}>
+                        {code}
+                      </option>
+                    ))}
                   </NativeSelect>
                 </div>
                 <div className="grid gap-1">
@@ -371,7 +374,7 @@ export function OpeningBalancesSettings({
                   <Input
                     id={`${id}-dl-amount`}
                     inputMode="decimal"
-                    placeholder="0.00"
+                    placeholder={moneyDecimal(createMoney(0n, dlCurrency))}
                     value={dlAmount}
                     disabled={dlPending}
                     onChange={(event) => setDlAmount(event.currentTarget.value)}

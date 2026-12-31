@@ -18,6 +18,7 @@ import {
   lineAmount,
   sameInvoiceTerms,
   sectionAmount,
+  validateBillingCustomer,
   validateInvoiceTerms,
   validateInvoiceForIssue,
 } from "./index";
@@ -26,6 +27,7 @@ const invoice: Invoice = {
   customer: "Example Client",
   description: "Consulting",
   amount: "600.00",
+  currency: "GBP",
   issueDate: "2026-11-20",
   dueDate: "2026-11-30",
   issuedAt: "2026-11-20T10:00:00Z",
@@ -84,7 +86,7 @@ describe("invoice sections", () => {
     ["9007199254740993", "1.00", 900719925474099300n],
     ["1.25", "0", 0n],
   ])("rounds %s × £%s to %s pence exactly", (quantity, rate, minorUnits) => {
-    expect(lineAmount({ ...line, quantity, rate })).toEqual({ currency: "GBP", minorUnits });
+    expect(lineAmount({ ...line, quantity, rate }, "GBP")).toEqual({ currency: "GBP", minorUnits });
   });
 
   it("sums rounded lines and derives the invoice amount from sections without VAT", () => {
@@ -94,17 +96,17 @@ describe("invoice sections", () => {
       { ...section, lines: [first, second] },
       { ...section, id: "delivery", lines: [{ ...line, id: "delivery-line", rate: "12.34" }] },
     ];
-    expect(sectionAmount(sections[0] ?? section).minorUnits).toBe(2n);
+    expect(sectionAmount(sections[0] ?? section, "GBP").minorUnits).toBe(2n);
     expect(validateInvoiceTerms({ ...invoice, amount: "999.99", sections }).amount).toBe("12.36");
   });
 
   it.each(["0", "-1", ".5", "01", "1e2", "1\n", "", " 1"])(
     "rejects invalid quantities %j",
-    (quantity) => expect(() => lineAmount({ ...line, quantity })).toThrow(),
+    (quantity) => expect(() => lineAmount({ ...line, quantity }, "GBP")).toThrow(),
   );
 
   it.each(["-0.01", "1.001", "1e2", "", "NaN"])("rejects invalid GBP rates %j", (rate) => {
-    expect(() => lineAmount({ ...line, rate })).toThrow();
+    expect(() => lineAmount({ ...line, rate }, "GBP")).toThrow();
   });
 
   it.each([
@@ -658,5 +660,73 @@ describe("invoice line tax", () => {
     });
     expect(untaxed.netAmount).toBeUndefined();
     expect(untaxed.taxAmount).toBeUndefined();
+  });
+
+  it("supports 0-decimal (JPY) and 3-decimal (KWD) invoices, requires explicit currency, and preserves buyer tax identifiers", () => {
+    const jpy = validateInvoiceTerms({
+      ...invoice,
+      currency: "JPY",
+      amount: "0",
+      sections: [
+        {
+          id: "s1",
+          title: "Tokyo",
+          lines: [
+            { id: "l1", description: "Consulting", quantity: "2", unit: "days", rate: "5000" },
+          ],
+        },
+      ],
+    });
+    expect(jpy.currency).toBe("JPY");
+    expect(jpy.amount).toBe("10000");
+    expect(() => lineAmount({ ...line, rate: "100.5" }, "JPY")).toThrow();
+    expect(() => lineAmount({ ...line, rate: "-1" }, "JPY")).toThrow(/¥0 JPY/);
+
+    const kwd = validateInvoiceTerms({
+      ...invoice,
+      currency: "KWD",
+      amount: "0.000",
+      sections: [
+        {
+          id: "s1",
+          title: "Kuwait",
+          lines: [{ id: "l1", description: "Audit", quantity: "1", unit: "item", rate: "12.345" }],
+        },
+      ],
+    });
+    expect(kwd.currency).toBe("KWD");
+    expect(kwd.amount).toBe("12.345");
+    expect(invoiceNetAmount(kwd)).toEqual({ currency: "KWD", minorUnits: 12345n });
+    expect(() => validateInvoiceTerms({ ...invoice, currency: "KWD", amount: "0.000" })).toThrow(
+      /KWD0\.000 KWD/,
+    );
+
+    // Omitted currency fails closed with currency-unsupported rather than silently defaulting to GBP.
+    expect(() =>
+      validateInvoiceTerms({ ...invoice, currency: undefined as unknown as "GBP" }),
+    ).toThrow(InvoiceValidationError);
+    try {
+      validateInvoiceTerms({ ...invoice, currency: undefined as unknown as "GBP" });
+      expect.unreachable();
+    } catch (error) {
+      expect((error as InvoiceValidationError).code).toBe("currency-unsupported");
+      expect((error as InvoiceValidationError).message).not.toContain("GBP");
+    }
+
+    // BillingCustomer preserves vatNumber & companyNumber while stripping seller-only banking fields.
+    const validatedBuyer = validateBillingCustomer({
+      ...buyer,
+      vatNumber: " NL123456789B01 ",
+      companyNumber: " 87654321 ",
+      iban: "NL91ABNA0417164300",
+      logoDataUrl: "data:image/png;base64,abc",
+    });
+    expect(validatedBuyer.vatNumber).toBe("NL123456789B01");
+    expect(validatedBuyer.companyNumber).toBe("87654321");
+    expect(validatedBuyer.iban).toBeUndefined();
+    expect(validatedBuyer.logoDataUrl).toBeUndefined();
+    expect(() =>
+      validateBillingCustomer({ ...buyer, vatNumber: 12345 as unknown as string }),
+    ).toThrow(InvoiceValidationError);
   });
 });

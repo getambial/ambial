@@ -3,7 +3,7 @@
 import { t } from "@/i18n";
 
 import { type InvoiceLine, lineAmount } from "@ambial/core/invoices";
-import { currencySymbols, type Currency } from "@ambial/core/money";
+import { createMoney, currencySymbols, type Currency, moneyDecimal } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
 import { ArrowDown, ArrowUp, MoreHorizontal, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
@@ -170,7 +170,7 @@ export function InvoiceEditorLine({
             id={`${errorId}-rate`}
             value={line.rate}
             inputMode="decimal"
-            placeholder="0.00"
+            placeholder={moneyDecimal(createMoney(0n, currency))}
             aria-invalid={rateInvalid || undefined}
             aria-describedby={rateInvalid ? errorId : undefined}
             onChange={(event) => onChange({ rate: event.currentTarget.value })}

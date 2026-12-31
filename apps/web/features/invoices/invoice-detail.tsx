@@ -16,7 +16,7 @@ import {
   validateInvoiceForIssue,
   validateInvoiceTerms,
 } from "@ambial/core/invoices";
-import { type Currency, parseMoney } from "@ambial/core/money";
+import { createMoney, type Currency, moneyDecimal, parseMoney } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
 import { Ban, Copy, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
 import { type MouseEvent, useId, useState } from "react";
@@ -31,7 +31,7 @@ import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
 import { canRecordVatOn } from "@/lib/company-capabilities";
-import { appCurrencies } from "@/lib/currencies";
+import { nativeCurrencies, rescaleExactDecimalInput } from "@/lib/currencies";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -433,11 +433,26 @@ export function InvoiceDetail({
                   <NativeSelect
                     id="invoice-currency"
                     value={draftCurrency}
-                    onChange={(event) =>
-                      update({ currency: event.currentTarget.value as Currency })
-                    }
+                    onChange={(event) => {
+                      const nextCurrency = event.currentTarget.value as Currency;
+                      update({
+                        currency: nextCurrency,
+                        amount: rescaleExactDecimalInput(terms.amount, nextCurrency),
+                        ...(terms.sections
+                          ? {
+                              sections: terms.sections.map((section) => ({
+                                ...section,
+                                lines: section.lines.map((line) => ({
+                                  ...line,
+                                  rate: rescaleExactDecimalInput(line.rate, nextCurrency),
+                                })),
+                              })),
+                            }
+                          : {}),
+                      });
+                    }}
                   >
-                    {appCurrencies.map((code) => (
+                    {nativeCurrencies.map((code) => (
                       <option key={code} value={code}>
                         {code}
                       </option>
@@ -785,10 +800,11 @@ function emptyInvoice(
   currency: InvoiceTerms["currency"] = "GBP",
 ): InvoiceTerms {
   const date = new Date().toISOString().slice(0, 10);
+  const zero = moneyDecimal(createMoney(0n, currency));
   return {
     customer: "",
     description: "",
-    amount: "0.00",
+    amount: zero,
     currency,
     issueDate: date,
     dueDate: invoiceDueDate(date, seller.paymentTermsDays),
@@ -802,7 +818,7 @@ function emptyInvoice(
             id: "new-line",
             description: "",
             quantity: "1",
-            rate: "0.00",
+            rate: zero,
             unit: "",
             ...(defaultVatRate ? { tax: toInvoiceLineTax(defaultVatRate) } : {}),
           },

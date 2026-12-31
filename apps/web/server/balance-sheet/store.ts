@@ -1,12 +1,6 @@
 import "server-only";
 
-import { invoiceCurrency, invoiceTaxAmount } from "@ambial/core/invoices";
-import {
-  type Currency,
-  type SerializedMoney,
-  parseMoney,
-  serializeMoney,
-} from "@ambial/core/money";
+import type { Currency, SerializedMoney } from "@ambial/core/money";
 import { balanceSheet, type BalanceEvent } from "@ambial/core/reporting";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
@@ -34,11 +28,12 @@ export async function queryBalanceSheetSnapshot(
   const events: BalanceEvent[] = [];
   const invoiceAmounts = new Map<string, SerializedMoney>();
   const invoiceCustomers = new Map<string, string>();
-  const customerKey = (name: string) => name.trim().toLowerCase();
+  const customerKey = (buyerId: string | null | undefined, name: string) =>
+    buyerId?.trim() ? `buyer:${buyerId.trim()}` : `name:${name.trim().toLowerCase()}`;
   for (const row of records.invoices) {
-    const amount = serializeMoney(parseMoney(row.terms.amount, invoiceCurrency(row.terms)));
-    const tax = invoiceTaxAmount(row.terms);
-    const customerId = customerKey(row.terms.customer);
+    const amount: SerializedMoney = { currency: row.currency, minorUnits: row.gross_minor_units };
+    const taxMinor = BigInt(row.tax_minor_units);
+    const customerId = customerKey(row.terms.buyer?.id, row.terms.customer);
     currencies.add(amount.currency);
     invoiceAmounts.set(row.id, amount);
     invoiceCustomers.set(row.id, customerId);
@@ -48,7 +43,9 @@ export async function queryBalanceSheetSnapshot(
     events.push({
       kind: "invoice",
       amount,
-      ...(tax.minorUnits > 0n ? { taxAmount: serializeMoney(tax) } : {}),
+      ...(taxMinor > 0n
+        ? { taxAmount: { currency: row.currency, minorUnits: row.tax_minor_units } }
+        : {}),
       customerId,
       source: { kind: "invoice", id: row.id, label: row.number, date: row.terms.issueDate },
     });
@@ -64,7 +61,7 @@ export async function queryBalanceSheetSnapshot(
       kind: "credit-note",
       amount,
       ...(taxAmount ? { taxAmount } : {}),
-      customerId: invoiceCustomers.get(row.invoice_id) ?? customerKey(row.customer),
+      customerId: invoiceCustomers.get(row.invoice_id) ?? customerKey(row.buyer_id, row.customer),
       source: { kind: "invoice", id: row.invoice_id, label: row.number, date: row.issue_date },
     });
   }

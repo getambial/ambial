@@ -37,7 +37,7 @@ export const economicExpenses = `WITH expenses AS (
   WHERE sp.company_id = $1 AND sp.fees_minor_units > 0 AND t.completed_date BETWEEN $2::date AND $3::date
 )`;
 
-export type SalesMonth = { month: string; currency: Currency; amount: string };
+export type SalesMonth = { month: string; currency: Currency; minor_units: string };
 export type ExpenseMonth = {
   month: string;
   category: string;
@@ -61,7 +61,7 @@ export type InvoiceSource = {
   number: string;
   date: string;
   currency: Currency;
-  amount: string;
+  net_minor_units: string;
 };
 
 export function parameters(companyId: string, period: ReportPeriod) {
@@ -71,28 +71,27 @@ export function parameters(companyId: string, period: ReportPeriod) {
 export async function monthlySales(client: PoolClient, companyId: string, period: ReportPeriod) {
   const result = await client.query<SalesMonth>(
     `WITH income AS (
-       SELECT left(terms->>'issueDate', 7) AS month, coalesce(terms->>'currency', 'GBP') AS currency,
-         coalesce(terms->>'netAmount', terms->>'amount')::numeric AS amount
+       SELECT left(i.terms->>'issueDate', 7) AS month, i.currency, i.net_minor_units AS minor_units
        FROM invoice i WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
          AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
        UNION ALL
        SELECT to_char(cn.issue_date, 'YYYY-MM') AS month, cn.currency,
-         -(cn.net_minor_units::numeric / 100.0) AS amount
+         -(cn.net_minor_units::numeric) AS minor_units
        FROM invoice_credit_note cn
        WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
        UNION ALL
        SELECT to_char(treatment_date, 'YYYY-MM') AS month, currency,
-         (minor_units::numeric / 100.0) AS amount
+         minor_units::numeric AS minor_units
        FROM active_statement_treatment
        WHERE company_id = $1 AND kind = 'other-income' AND treatment_date BETWEEN $2::date AND $3::date
        UNION ALL
        SELECT to_char(t.completed_date, 'YYYY-MM') AS month, sp.currency,
-         ((sp.gross_sales_minor_units - sp.refunds_minor_units)::numeric / 100.0) AS amount
+         (sp.gross_sales_minor_units - sp.refunds_minor_units)::numeric AS minor_units
        FROM active_stripe_payout_match sp
        JOIN statement_transaction t ON t.company_id = sp.company_id AND t.id = sp.transaction_id
        WHERE sp.company_id = $1 AND t.completed_date BETWEEN $2::date AND $3::date
      )
-     SELECT month, currency, trim(trailing '.' FROM trim(trailing '0' FROM to_char(sum(amount), 'FM999999999999999990.00'))) AS amount
+     SELECT month, currency, sum(minor_units)::text AS minor_units
      FROM income GROUP BY 1, 2 ORDER BY 1, 2`,
     parameters(companyId, period),
   );

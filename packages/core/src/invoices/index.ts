@@ -69,18 +69,24 @@ export type InvoiceTerms = {
   amount: string;
   netAmount?: string;
   taxAmount?: string;
-  currency?: Currency;
+  currency: Currency;
   issueDate: string;
   dueDate: string;
   sections?: InvoiceSection[];
 };
 
 export function invoiceCurrency(terms: Pick<InvoiceTerms, "currency">): Currency {
-  return terms.currency ?? "GBP";
+  if (!isCurrency(terms.currency)) {
+    throw new InvoiceValidationError(
+      "currency-unsupported",
+      "Choose a supported ISO 4217 currency.",
+    );
+  }
+  return terms.currency;
 }
 
 function zeroAmountLabel(currency: Currency): string {
-  return `${currencySymbols[currency]}0.00 ${currency}`;
+  return `${currencySymbols[currency]}${moneyDecimal(createMoney(0n, currency))} ${currency}`;
 }
 
 export type Invoice = InvoiceTerms & {
@@ -108,7 +114,13 @@ export function invoiceSections(terms: InvoiceTerms): InvoiceSection[] {
   );
 }
 
-export function lineAmount(line: InvoiceLine, currency: Currency = "GBP"): Money {
+export function lineAmount(line: InvoiceLine, currency: Currency): Money {
+  if (!isCurrency(currency)) {
+    throw new InvoiceValidationError(
+      "currency-unsupported",
+      "Choose a supported ISO 4217 currency.",
+    );
+  }
   const quantity =
     typeof line.quantity === "string" ? /^(0|[1-9]\d*)(?:\.(\d+))?$/.exec(line.quantity) : null;
   if (!quantity || quantity[0] !== line.quantity) {
@@ -133,7 +145,13 @@ export function lineAmount(line: InvoiceLine, currency: Currency = "GBP"): Money
   return createMoney((2n * product + denominator) / (2n * denominator), currency);
 }
 
-export function sectionAmount(section: InvoiceSection, currency: Currency = "GBP"): Money {
+export function sectionAmount(section: InvoiceSection, currency: Currency): Money {
+  if (!isCurrency(currency)) {
+    throw new InvoiceValidationError(
+      "currency-unsupported",
+      "Choose a supported ISO 4217 currency.",
+    );
+  }
   return createMoney(
     section.lines.reduce((total, line) => total + lineAmount(line, currency).minorUnits, 0n),
     currency,
@@ -172,14 +190,11 @@ function validateLineTax(tax: unknown): { normalized: InvoiceLineTax; rate: TaxR
 }
 
 export function invoiceTaxSummary(terms: InvoiceTerms): DocumentTaxResult | null {
-  if (terms.currency !== undefined && !isCurrency(terms.currency)) {
-    throw new InvoiceValidationError("currency-unsupported", "Choose GBP, EUR or USD.");
-  }
+  const currency = invoiceCurrency(terms);
   if (terms.sections === undefined) return null;
   if (!Array.isArray(terms.sections)) {
     throw new InvoiceValidationError("sections-required", "Add at least one invoice section.");
   }
-  const currency = invoiceCurrency(terms);
   const allLines: InvoiceLine[] = [];
   for (const section of terms.sections) {
     if (typeof section !== "object" || section === null || !Array.isArray(section.lines)) {
@@ -315,9 +330,7 @@ export function validateInvoiceTerms(terms: InvoiceTerms): InvoiceTerms {
   if (typeof terms.description !== "string" || !terms.description.trim()) {
     throw new InvoiceValidationError("description-required", "Enter a description.");
   }
-  if (terms.currency !== undefined && !isCurrency(terms.currency)) {
-    throw new InvoiceValidationError("currency-unsupported", "Choose GBP, EUR or USD.");
-  }
+  const currency = invoiceCurrency(terms);
   const buyer = terms.buyer === undefined ? undefined : validateBillingCustomer(terms.buyer);
   const seller = terms.seller === undefined ? undefined : validateBillingParty(terms.seller);
   if (buyer && buyer.name !== terms.customer.trim()) {
@@ -326,7 +339,6 @@ export function validateInvoiceTerms(terms: InvoiceTerms): InvoiceTerms {
       "The customer name must match the selected customer.",
     );
   }
-  const currency = invoiceCurrency(terms);
   const sections =
     terms.sections === undefined ? undefined : validatedSections(terms.sections, currency);
   if (sections === undefined && (terms.netAmount !== undefined || terms.taxAmount !== undefined)) {
@@ -374,7 +386,7 @@ export function validateInvoiceTerms(terms: InvoiceTerms): InvoiceTerms {
           taxAmount: moneyDecimal(taxSummary.totalTax),
         }
       : {}),
-    ...(terms.currency !== undefined ? { currency } : {}),
+    currency,
     issueDate: terms.issueDate,
     dueDate: terms.dueDate,
     ...(sections ? { sections } : {}),

@@ -322,3 +322,30 @@ it("keeps per-line VAT selectors visible on ineligible drafts and flags mixed-ta
   expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("£200.00");
   expect(screen.queryByRole("button", { name: "Remove VAT from all lines" })).toBeNull();
 });
+
+it("rescales losslessly representable rates on currency switch while leaving incompatible decimals invalid for correction", () => {
+  const { saveDraft } = editor();
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  const currencySelect = screen.getByLabelText("Currency") as HTMLSelectElement;
+  const rateInput = screen.getByLabelText(/Rate/) as HTMLInputElement;
+
+  // GBP 10.00 -> JPY 10 (exact rescale, valid total ¥10 JPY)
+  expect(rateInput.value).toBe("10.00");
+  fireEvent.change(currencySelect, { target: { value: "JPY" } });
+  expect(rateInput.value).toBe("10");
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("¥10");
+
+  // JPY 10 -> KWD 10.000 -> edit to 12.340 -> GBP 12.34 (lossless rescale)
+  fireEvent.change(currencySelect, { target: { value: "KWD" } });
+  expect(rateInput.value).toBe("10.000");
+  fireEvent.change(rateInput, { target: { value: "12.340" } });
+  fireEvent.change(currencySelect, { target: { value: "GBP" } });
+  expect(rateInput.value).toBe("12.34");
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("£12.34");
+
+  // GBP 12.34 -> JPY keeps "12.34" untouched (incompatible non-zero decimals -> Incomplete total!)
+  fireEvent.change(currencySelect, { target: { value: "JPY" } });
+  expect(rateInput.value).toBe("12.34");
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toBe("Incomplete");
+  expect(saveDraft).not.toHaveBeenCalled();
+});

@@ -29,12 +29,16 @@ export type BankRow = {
 export type InvoiceRow = {
   id: string;
   number: string;
+  currency: Currency;
+  gross_minor_units: string;
+  tax_minor_units: string;
   terms: Invoice;
   transaction_id: string | null;
 };
 export type CreditNoteRow = {
   id: string;
   invoice_id: string;
+  buyer_id: string | null;
   customer: string;
   number: string;
   issue_date: string;
@@ -94,7 +98,7 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
     [companyId, asOf],
   );
   const invoices = await client.query<InvoiceRow>(
-    `SELECT i.id, i.number, i.terms, m.transaction_id FROM invoice i
+    `SELECT i.id, i.number, i.currency, i.gross_minor_units::text, i.tax_minor_units::text, i.terms, m.transaction_id FROM invoice i
      LEFT JOIN active_invoice_payment_match m ON m.company_id = i.company_id AND m.invoice_id = i.id
      WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' <= $2
        AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
@@ -102,7 +106,7 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
     [companyId, asOf],
   );
   const creditNotes = await client.query<CreditNoteRow>(
-    `SELECT cn.id, cn.invoice_id, i.terms->>'customer' AS customer, cn.number, cn.issue_date::text,
+    `SELECT cn.id, cn.invoice_id, i.terms->'buyer'->>'id' AS buyer_id, i.terms->>'customer' AS customer, cn.number, cn.issue_date::text,
        cn.currency, cn.gross_minor_units::text, cn.tax_minor_units::text
      FROM invoice_credit_note cn
      JOIN invoice i ON i.company_id = cn.company_id AND i.id = cn.invoice_id

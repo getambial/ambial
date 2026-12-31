@@ -99,6 +99,19 @@ const creditNoteProjection = `CASE WHEN cn.id IS NOT NULL THEN
 const creditNoteJoin =
   'LEFT JOIN invoice_credit_note cn ON cn.company_id = i.company_id AND cn.invoice_id = i.id LEFT JOIN "user" cnu ON cnu.id = cn.issued_by';
 
+function invoiceMonetaryColumns(terms: InvoiceTerms) {
+  const currency = invoiceCurrency(terms);
+  const gross = parseMoney(terms.amount, currency);
+  const net = invoiceNetAmount(terms);
+  const tax = invoiceTaxAmount(terms);
+  return {
+    currency,
+    grossMinorUnits: gross.minorUnits.toString(),
+    netMinorUnits: net.minorUnits.toString(),
+    taxMinorUnits: tax.minorUnits.toString(),
+  };
+}
+
 async function invoiceSummaries(client: PoolClient, companyId: string): Promise<InvoiceSummary[]> {
   const result = await client.query<
     InvoiceSummary & {
@@ -109,7 +122,7 @@ async function invoiceSummaries(client: PoolClient, companyId: string): Promise<
     `SELECT i.id, i.number, ${voidProjection} AS voided, ${creditNoteProjection} AS "creditNote", jsonb_strip_nulls(jsonb_build_object(
        'customer', i.terms->'customer', 'description', i.terms->'description',
        'amount', i.terms->'amount', 'netAmount', i.terms->'netAmount', 'taxAmount', i.terms->'taxAmount',
-       'currency', i.terms->'currency',
+       'currency', i.currency,
        'issueDate', i.terms->'issueDate', 'dueDate', i.terms->'dueDate',
        'issuedAt', i.terms->'issuedAt', 'payment', coalesce(${paymentProjection}, i.terms->'payment')
      )) AS invoice FROM invoice i ${paymentJoin} ${voidJoin} ${creditNoteJoin} WHERE i.company_id = $1 ORDER BY i.created_at DESC, i.id`,
@@ -252,13 +265,12 @@ export function invoiceStore(database: Pool) {
       return scoped(userId, companyId, async (client) => {
         const { rows } = await client.query<{ currency: Currency; minor_units: string }>(
           `WITH sales AS (
-             SELECT coalesce(i.terms->>'currency', 'GBP') AS currency,
-               round(coalesce(i.terms->>'netAmount', i.terms->>'amount')::numeric * 100)::bigint AS minor_units
+             SELECT i.currency, i.net_minor_units AS minor_units
              FROM invoice i
              WHERE i.company_id = $1 AND i.number IS NOT NULL AND i.terms->>'issueDate' BETWEEN $2 AND $3
                AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)
              UNION ALL
-             SELECT cn.currency, -cn.net_minor_units AS minor_units
+             SELECT cn.currency, -(cn.net_minor_units::numeric) AS minor_units
              FROM invoice_credit_note cn
              WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
            )
@@ -354,9 +366,19 @@ export function invoiceStore(database: Pool) {
           return record(existing);
         }
         await assertCompanyInvoiceTaxRates(client, companyId, draft, role, companyContext);
+        const money = invoiceMonetaryColumns(draft);
         const result = await client.query<InvoiceRow>(
-          "INSERT INTO invoice (id, company_id, terms) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING RETURNING *",
-          [draftId, companyId, JSON.stringify(draft)],
+          `INSERT INTO invoice (id, company_id, terms, currency, gross_minor_units, net_minor_units, tax_minor_units)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (id) DO NOTHING RETURNING *`,
+          [
+            draftId,
+            companyId,
+            JSON.stringify(draft),
+            money.currency,
+            money.grossMinorUnits,
+            money.netMinorUnits,
+            money.taxMinorUnits,
+          ],
         );
         const created = result.rows[0];
         if (created) return record(created);
@@ -388,9 +410,20 @@ export function invoiceStore(database: Pool) {
           return validateInvoiceTerms(terms);
         });
         await assertCompanyInvoiceTaxRates(client, companyId, draft, role, companyContext);
+        const money = invoiceMonetaryColumns(draft);
         const result = await client.query<InvoiceRow>(
-          "UPDATE invoice SET terms = $1, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *",
-          [JSON.stringify(draft), id],
+          `UPDATE invoice
+           SET terms = $1, currency = $3, gross_minor_units = $4, net_minor_units = $5, tax_minor_units = $6,
+               version = version + 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2 RETURNING *`,
+          [
+            JSON.stringify(draft),
+            id,
+            money.currency,
+            money.grossMinorUnits,
+            money.netMinorUnits,
+            money.taxMinorUnits,
+          ],
         );
         const saved = result.rows[0];
         if (!saved) throw new Error("Invoice save failed.");
@@ -433,10 +466,24 @@ export function invoiceStore(database: Pool) {
         const next = sequence.rows[0];
         if (!next) throw new Error("Invoice number allocation failed.");
         const number = `INV-${String(next.last_number).padStart(3, "0")}`;
+        const money = invoiceMonetaryColumns(issued);
         const result = await client.query<InvoiceRow>(
-          `UPDATE invoice SET terms = $1, number = $2, share_token = $3, issued_from_version = version,
-           issued_by = $5, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $4 RETURNING *`,
-          [JSON.stringify(issued), number, randomBytes(32).toString("hex"), id, userId],
+          `UPDATE invoice
+           SET terms = $1, currency = $6, gross_minor_units = $7, net_minor_units = $8, tax_minor_units = $9,
+               number = $2, share_token = $3, issued_from_version = version,
+               issued_by = $5, version = version + 1, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $4 RETURNING *`,
+          [
+            JSON.stringify(issued),
+            number,
+            randomBytes(32).toString("hex"),
+            id,
+            userId,
+            money.currency,
+            money.grossMinorUnits,
+            money.netMinorUnits,
+            money.taxMinorUnits,
+          ],
         );
         const saved = result.rows[0];
         if (!saved) throw new Error("Invoice issue failed.");
@@ -661,11 +708,12 @@ export function invoiceStore(database: Pool) {
         number: string;
         issue_date: string;
         reason: string;
+        currency: Currency;
         terms: Invoice;
         original_invoice_number: string;
         company_name: string;
       }>(
-        `SELECT cn.number, cn.issue_date::text, cn.reason, cn.terms,
+        `SELECT cn.number, cn.issue_date::text, cn.reason, cn.currency, cn.terms,
                 i.number AS original_invoice_number, c.name AS company_name
          FROM invoice_credit_note cn
          JOIN invoice i ON i.company_id = cn.company_id AND i.id = cn.invoice_id
@@ -675,13 +723,16 @@ export function invoiceStore(database: Pool) {
       );
       const row = result.rows[0];
       if (!row) return null;
+      const hydratedTerms: Invoice = row.terms.currency
+        ? row.terms
+        : { ...row.terms, currency: row.currency };
       return {
         number: row.number,
         originalInvoiceNumber: row.original_invoice_number,
-        originalIssueDate: row.terms.issueDate,
+        originalIssueDate: hydratedTerms.issueDate,
         issueDate: row.issue_date,
         reason: row.reason,
-        invoice: row.terms,
+        invoice: hydratedTerms,
         companyName: row.company_name,
       };
     },

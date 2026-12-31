@@ -41,10 +41,12 @@ describe("company invoice profile", () => {
     expect(sameBillingParty(party, { ...party, logoDataUrl: "", paymentTermsDays: 0 })).toBe(true);
   });
 
-  it("excludes seller profile information from saved customers", () => {
+  it("preserves customer tax and company numbers while excluding seller banking and branding details", () => {
     expect(validateBillingCustomer({ ...profile, id: "customer" })).toEqual({
       ...party,
       id: "customer",
+      companyNumber: "12345678",
+      vatNumber: "GB123456789",
     });
   });
 

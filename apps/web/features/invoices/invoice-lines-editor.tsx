@@ -3,7 +3,13 @@
 import { t } from "@/i18n";
 
 import { type InvoiceSection, invoiceTaxSummary, sectionAmount } from "@ambial/core/invoices";
-import { addMoney, createMoney, currencySymbols, type Currency } from "@ambial/core/money";
+import {
+  addMoney,
+  createMoney,
+  currencySymbols,
+  type Currency,
+  moneyDecimal,
+} from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
 import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -68,7 +74,7 @@ export function InvoiceLinesEditor({
       taxSummary = invoiceTaxSummary({
         customer: "",
         description: "",
-        amount: "0.00",
+        amount: moneyDecimal(createMoney(0n, currency)),
         currency,
         issueDate: "2026-01-01",
         dueDate: "2026-01-01",

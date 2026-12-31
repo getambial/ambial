@@ -256,7 +256,7 @@ export function bankEvent(
         (k) => k === "other-income" || k === "expense-refund",
       ))
   ) {
-    kind = "stripe-payout-net";
+    kind = "processor-payout-net";
   } else {
     issues.add(treatments.length ? "unsupported" : "unreviewed");
     return null;

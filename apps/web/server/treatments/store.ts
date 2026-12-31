@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { deserializeMoney } from "@ambial/core/money";
+import type { Currency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import { type BusinessProfile, supportsOwnerEquity } from "../../lib/business-profile";
@@ -112,7 +113,7 @@ export function bankTreatmentStore(database: Pool) {
           category: string | null;
           category_name: string | null;
           note: string | null;
-          currency: "GBP" | "EUR" | "USD";
+          currency: Currency;
           minor_units: string;
           approved_at: Date;
         }>(

@@ -72,7 +72,7 @@ export default {
   amount: "Amount",
   incomplete: "Incomplete",
   invalidLineHelp:
-    "Enter a quantity greater than 0 and a rate of 0 or more. Rates accept up to 2 decimal places.",
+    "Enter a quantity greater than 0 and a rate of 0 or more matching the currency’s decimal places.",
   sectionsAndLines: "Sections and lines",
   sectionName: "Section name",
   services: "Services",
@@ -152,7 +152,7 @@ export default {
   validationLineTaxInvalid: "Choose a valid VAT rate for every invoice line.",
   validationCustomerNameRequired: "Enter a customer name.",
   validationDescriptionRequired: "Enter a description.",
-  validationCurrencyUnsupported: "Choose GBP, EUR or USD.",
+  validationCurrencyUnsupported: "Choose a supported currency.",
   validationCustomerNameMismatch: "The customer name must match the selected customer.",
   validationIssueDateInvalid: "Enter a valid issue date.",
   validationDueDateInvalid: "Enter a valid due date.",
@@ -174,7 +174,8 @@ export default {
   validationBillingAddressRequired:
     "{party, select, customer {{field, select, address {Enter the customer address.} city {Enter the customer city.} postalCode {Enter the customer postal code.} other {Enter the customer country.}}} other {{field, select, address {Enter the company address.} city {Enter the company city.} postalCode {Enter the company postal code.} other {Enter the company country.}}}}",
   validationDecimalType: "Amount must be a decimal string",
-  validationDecimalFormat: "Amount must be a decimal string with at most two fractional digits",
+  validationDecimalFormat:
+    "Amount must be an exact decimal matching the selected currency’s decimal places",
   searchInvoices: "Search invoices",
   searchCustomerOrNumber: "Search customer, number or description",
   allStatuses: "All statuses",

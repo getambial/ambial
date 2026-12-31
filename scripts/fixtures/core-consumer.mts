@@ -26,6 +26,7 @@ import {
   invoiceTaxSummary,
   invoiceTotals,
   lineAmount,
+  validateBillingCustomer,
   validateInvoiceTerms,
 } from "@ambial/core/invoices";
 import {
@@ -78,6 +79,55 @@ if (moneyDecimal(parseMoney("1500", "JPY")) !== "1500")
   throw new Error("Expected zero-decimal JPY formatting.");
 if (moneyDecimal(multiplyMoney(parseMoney("100.00", "GBP"), "0.20")) !== "20.00")
   throw new Error("Expected exact VAT multiplication.");
+
+const euBuyer = validateBillingCustomer({
+  id: "buyer-nl-1",
+  name: "Van Dijk BV",
+  addressLine1: "Keizersgracht 100",
+  addressLine2: "",
+  city: "Amsterdam",
+  postalCode: "1015 AA",
+  country: "Netherlands",
+  email: "ap@vandijk.example",
+  vatNumber: " NL123456789B01 ",
+  companyNumber: " 12345678 ",
+});
+if (euBuyer.vatNumber !== "NL123456789B01" || euBuyer.companyNumber !== "12345678") {
+  throw new Error("Expected BillingCustomer to preserve vatNumber and companyNumber.");
+}
+const kwdInvoice = validateInvoiceTerms({
+  customer: euBuyer.name,
+  buyer: euBuyer,
+  description: "Kuwait advisory",
+  amount: "0.000",
+  currency: "KWD",
+  issueDate: "2026-04-01",
+  dueDate: "2026-04-15",
+  sections: [
+    {
+      id: "s1",
+      title: "Advisory",
+      lines: [{ id: "l1", description: "Advisory", quantity: "1", unit: "day", rate: "12.345" }],
+    },
+  ],
+});
+if (kwdInvoice.amount !== "12.345" || kwdInvoice.currency !== "KWD") {
+  throw new Error("Expected exact 3-decimal KWD invoice validation.");
+}
+const processorBs = balanceSheet(
+  [
+    {
+      kind: "processor-payout-net",
+      amount: { currency: "JPY", minorUnits: "5000" },
+      walletId: "main-jpy",
+      source: { kind: "transaction", id: "tx-1", label: "Payout", date: "2026-04-01" },
+    },
+  ],
+  "JPY",
+);
+if (processorBs.find((l) => l.account === "cash")?.amount.minorUnits !== "5000") {
+  throw new Error("Expected processor-payout-net cash balance in JPY.");
+}
 
 const chart = createChartOfAccounts([
   { id: "bank", code: "1000", name: "Bank", type: "asset", currency: "GBP" },

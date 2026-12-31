@@ -35,7 +35,7 @@ it("translates invalid numeric input while keeping the core TypeError contract",
     expect(error).toBeInstanceOf(TypeError);
     expect(error).toBeInstanceOf(MoneyInputError);
     expect(invoiceValidationMessage(error, "Fallback")).toBe(
-      "Amount must be a decimal string with at most two fractional digits",
+      "Amount must be an exact decimal matching the selected currency’s decimal places",
     );
   }
 });

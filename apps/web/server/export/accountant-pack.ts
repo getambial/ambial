@@ -183,7 +183,7 @@ export function accountantPackStore(
           `SELECT i.id, i.number,
                   i.terms->>'customer' AS customer,
                   i.terms->>'description' AS description,
-                  coalesce(i.terms->>'currency', 'GBP') AS currency,
+                  i.currency,
                   i.terms->>'amount' AS amount,
                   i.terms->>'issueDate' AS issue_date,
                   i.terms->>'dueDate' AS due_date,
