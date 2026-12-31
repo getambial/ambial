@@ -247,9 +247,12 @@ function extractDate(lines: readonly string[], fileName: string): string | undef
     const dates = extractDatesFromLine(line);
     if (!dates.length) continue;
     const lower = line.toLowerCase();
-    const isDue = /\b(due\s*date|payment\s*due|pay\s*by|valid\s*until)\b/.test(lower);
+    const isDue =
+      /\b(due\s*date|date\s*due|payment\s*due|pay\s*by|valid\s*until|zahlungsziel|f[aä]lligkeitsdatum|vervaldatum|date\s+d['’][eé]ch[eé]ance)\b/.test(
+        lower,
+      );
     const isIssue =
-      /\b(invoice\s*date|date\s*of\s*issue|issue\s*date|date\s*paid|paid\s*on|payment\s*date|receipt\s*date|credit\s*note\s*date|refund\s*date|tax\s*point|date\s*:)\b/.test(
+      /\b(invoice\s*date|date\s*of\s*issue|issue\s*date|date\s*paid|paid\s*on|payment\s*date|receipt\s*date|credit\s*note\s*date|refund\s*date|date\s*of\s*purchase|purchase\s*date|tax\s*point|rechnungsdatum|factuurdatum|date\s+de\s+facture|date\s*:)\b/.test(
         lower,
       );
     if (isIssue && !isDue) return dates[0];
@@ -346,7 +349,7 @@ function extractTotalAndVat(
 function extractReference(lines: readonly string[]): string | undefined {
   for (const line of lines) {
     const match =
-      /\b(?:invoice|credit\s*note|receipt|order|document)\s*(?:number|no\.?|#|ref(?:erence)?)[\s:#-]*([A-Z0-9][A-Z0-9/_-]{2,31})\b/i.exec(
+      /\b(?:(?:invoice|credit\s*note|receipt|order|document)\s*(?:number|no\.?|#|ref(?:erence)?)|rechnungsnummer|rechnungs-?nr\.?|factuurnummer|num[eé]ro\s+de\s+facture)[\s:#-]*([A-Z0-9][A-Z0-9/_-]{2,31})\b/i.exec(
         line,
       );
     const candidate = match?.[1]?.trim();
@@ -362,19 +365,20 @@ function extractReference(lines: readonly string[]): string | undefined {
 }
 
 const GENERIC_HEADER_LINE =
-  /^(tax\s+invoice|vat\s+invoice|credit\s+note|credit\s+memo|invoice|receipt|bill|statement|page\s+\d+|bill\s+to|billed\s+to|sold\s+to|from|to|date|due\s+date|invoice\s+number|invoice\s+date|summary|description|qty|quantity|amount|total|subtotal|vat|payment|paid|copy)$/i;
+  /^(tax\s+invoice|vat\s+invoice|credit\s+note|credit\s+memo|invoice|receipt|tax\s+receipt|vat\s+receipt|payment\s+receipt|sales\s+receipt|order\s+confirmation|booking\s+confirmation(?:\s*(?:&|and)\s*vat\s+receipt)?|bill|statement|rechnung|gutschrift|facture|avoir|factuur|creditnota|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|bill\s+to|billed\s+to|sold\s+to|from|to|date|due\s+date|invoice\s+number|invoice\s+date|summary|description|qty|quantity|amount|total|subtotal|vat|payment|paid|copy)$/i;
+
+const METADATA_LABEL_PREFIX =
+  /^(?:(?:invoice|credit\s*note|receipt|order|document|booking|payment|tax|vat|company|reg(?:istration)?|customer|client|account|page|date|due\s*date|issue\s*date)\b(?:\s+(?:number|no\.?|#|ref(?:erence)?|date|of\s+issue|of\s+purchase|due|id|paid|reg(?:istration)?|[A-Z]{2}\s?\d{3,})|\s*[:#])|(?:rechnungsnummer|rechnungs-?nr\.?|rechnungsdatum|zahlungsziel|factuurnummer|factuurdatum|num[eé]ro\s+de\s+facture|date\s+de\s+facture|iban|sort\s*code)\b|(?:tel|phone|fax)\b\s*(?:[:#+.]|\d)|(?:bic|swift)\b\s*(?:[:#/]|code\b))/i;
 
 function extractSupplierFromText(lines: readonly string[]): string | undefined {
-  for (const raw of lines.slice(0, 10)) {
+  for (const raw of lines.slice(0, 12)) {
     const line = raw.replace(/\s+/g, " ").trim();
     if (line.length < 2 || line.length > 80) continue;
     if (GENERIC_HEADER_LINE.test(line)) continue;
+    if (METADATA_LABEL_PREFIX.test(line)) continue;
     if (/^(https?:\/\/|www\.|[^@\s]+@[^@\s]+\.[^@\s]+)/i.test(line)) continue;
-    if (/^(vat|tax|company|reg|tel|phone|fax|iban|bic|swift|sort\s*code|account)/i.test(line)) {
-      continue;
-    }
     if (/^[\d\s/.,£€$¥+-]+$/.test(line)) continue;
-    if (extractDatesFromLine(line).length > 0 && line.length < 25) continue;
+    if (extractDatesFromLine(line).length > 0 && line.length < 40) continue;
     if (!/[a-zA-Z]{2,}/.test(line)) continue;
     return line;
   }

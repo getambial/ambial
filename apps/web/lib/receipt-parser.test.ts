@@ -202,6 +202,98 @@ describe("parseReceiptMetadata", () => {
     );
     expect(policyInvoice?.documentKind).toBeUndefined();
   });
+
+  it("extracts real supplier names cleanly on Stripe, German Hetzner, UK Xero, French TVA, and Trainline layouts", () => {
+    const stripePdf = [
+      "Invoice",
+      "Invoice number 8A4F2C10-0012",
+      "Date of issue May 3, 2026",
+      "Date due May 3, 2026",
+      "Vercel Inc.",
+      "Bill to",
+      "Ambial Ltd",
+      "Subtotal $20.00",
+      "Total $20.00",
+      "Amount paid $20.00",
+    ].join("\n");
+    expect(parseReceiptMetadata(stripePdf, "Invoice-8A4F2C10-0012.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Vercel Inc.",
+      date: "2026-05-03",
+      total: { currency: "USD", minorUnits: "2000" },
+      reference: "8A4F2C10-0012",
+    });
+
+    const hetznerDe = [
+      "Rechnung",
+      "Rechnungsnummer R00991244",
+      "Zahlungsziel 29.04.2026",
+      "Rechnungsdatum 15.04.2026",
+      "Hetzner Online GmbH",
+      "19% MwSt. 7,90 EUR",
+      "Gesamtbetrag 49,50 EUR",
+    ].join("\n");
+    expect(parseReceiptMetadata(hetznerDe, "Hetzner_2026-04-15.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Hetzner Online GmbH",
+      date: "2026-04-15",
+      total: { currency: "EUR", minorUnits: "4950" },
+      vat: { currency: "EUR", minorUnits: "790" },
+      reference: "R00991244",
+    });
+
+    const ukXero = [
+      "TAX INVOICE",
+      "Invoice Date: 12 Apr 2026",
+      "Invoice Number: INV-2026-0412",
+      "VAT GB 123 4567 89",
+      "Swift Design Ltd",
+      "Subtotal £100.00",
+      "Total VAT 20% £20.00",
+      "TOTAL GBP £120.00",
+    ].join("\n");
+    expect(parseReceiptMetadata(ukXero, "INV-2026-0412.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Swift Design Ltd",
+      date: "2026-04-12",
+      total: { currency: "GBP", minorUnits: "12000" },
+      vat: { currency: "GBP", minorUnits: "2000" },
+      reference: "INV-2026-0412",
+    });
+
+    const frenchTva = [
+      "Facture",
+      "Page 1 / 1",
+      "IBAN FR76 3000 6000 0112 3456 7890 189",
+      "VAT FR12345678901",
+      "Date de facture : 20/04/2026",
+      "Atelier Design Paris SAS",
+      "TVA 20% 208,42 EUR",
+      "Total TTC 1 250,50 EUR",
+    ].join("\n");
+    expect(parseReceiptMetadata(frenchTva, "facture.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Atelier Design Paris SAS",
+      date: "2026-04-20",
+      total: { currency: "EUR", minorUnits: "125050" },
+      vat: { currency: "EUR", minorUnits: "20842" },
+    });
+
+    const trainline = [
+      "Booking confirmation & VAT receipt",
+      "Order ref: TL-884192",
+      "Date of purchase: 10 Apr 2026",
+      "Trainline.com Limited",
+      "Total paid £48.50",
+    ].join("\n");
+    expect(parseReceiptMetadata(trainline, "trainline.pdf")).toEqual({
+      source: "pdf-text",
+      supplier: "Trainline.com Limited",
+      date: "2026-04-10",
+      total: { currency: "GBP", minorUnits: "4850" },
+      reference: "TL-884192",
+    });
+  });
 });
 
 describe("normalizeManualReceiptMetadata", () => {
