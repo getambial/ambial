@@ -11,6 +11,11 @@ describe("web VAT helpers", () => {
 
     expect(computeExpenseVat(parseMoney("120.00", "GBP"), std)).toEqual({
       vatRateId: "uk-std-20",
+      vatRateCode: "STD20",
+      vatRateName: "Standard rate (20%)",
+      vatRatePercentage: "20",
+      vatTreatment: "standard",
+      vatRecoverable: true,
       netMinorUnits: "10000",
       vatMinorUnits: "2000",
       reverseChargeVatMinorUnits: "0",
@@ -20,6 +25,11 @@ describe("web VAT helpers", () => {
     const oddGross = computeExpenseVat(parseMoney("10.00", "GBP"), std);
     expect(oddGross).toEqual({
       vatRateId: "uk-std-20",
+      vatRateCode: "STD20",
+      vatRateName: "Standard rate (20%)",
+      vatRatePercentage: "20",
+      vatTreatment: "standard",
+      vatRecoverable: true,
       netMinorUnits: "833",
       vatMinorUnits: "167",
       reverseChargeVatMinorUnits: "0",
@@ -29,6 +39,11 @@ describe("web VAT helpers", () => {
     // US SaaS £100.00 paid with no UK VAT on card -> £100.00 net, £0 supplier VAT, £20.00 reverse charge
     expect(computeExpenseVat(parseMoney("100.00", "GBP"), rc)).toEqual({
       vatRateId: "uk-rc-20",
+      vatRateCode: "RC20",
+      vatRateName: "Reverse charge (20%)",
+      vatRatePercentage: "20",
+      vatTreatment: "reverse-charge",
+      vatRecoverable: true,
       netMinorUnits: "10000",
       vatMinorUnits: "0",
       reverseChargeVatMinorUnits: "2000",
@@ -36,6 +51,11 @@ describe("web VAT helpers", () => {
 
     expect(computeExpenseVat(parseMoney("50.00", "GBP"), oos)).toEqual({
       vatRateId: "uk-oos",
+      vatRateCode: "OOS",
+      vatRateName: "Outside the scope of UK VAT",
+      vatRatePercentage: "0",
+      vatTreatment: "outside-scope",
+      vatRecoverable: false,
       netMinorUnits: "5000",
       vatMinorUnits: "0",
       reverseChargeVatMinorUnits: "0",

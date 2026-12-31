@@ -19,7 +19,7 @@ import { vatReturnStore } from "./store";
 vi.mock("server-only", () => ({}));
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const gbProfile = { countryCode: "GB", businessType: "limited-company" } as const;
+const gbProfile = { countryCode: "GB", businessType: "uk-ltd" } as const;
 
 const ukSeller = {
   name: "Northbridge Studio Ltd",

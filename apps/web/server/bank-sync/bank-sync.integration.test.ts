@@ -17,7 +17,7 @@ import { bankSyncStore } from "./store";
 vi.mock("server-only", () => ({}));
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const gbLtd = { countryCode: "GB", businessType: "limited-company" } as const;
+const gbLtd = { countryCode: "GB", businessType: "uk-ltd" } as const;
 const ENCRYPTION_SECRET = "integration-test-bank-sync-secret-key-0123456789";
 
 function jsonResponse(body: unknown, status = 200): Response {

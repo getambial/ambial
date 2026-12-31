@@ -82,9 +82,7 @@ function ui(rows = [incoming], confirmed = true) {
       value={{
         company: {
           ...company,
-          businessProfile: confirmed
-            ? { countryCode: "GB", businessType: "limited-company" }
-            : null,
+          businessProfile: confirmed ? { countryCode: "GB", businessType: "uk-ltd" } : null,
         },
         companies: [company],
         email: "studio@example.test",

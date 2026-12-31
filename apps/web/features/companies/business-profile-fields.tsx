@@ -64,7 +64,9 @@ export function BusinessProfileFields({
           ))}
         </NativeSelect>
         <p id={`${id}-hint`} className="text-caption text-muted-foreground">
-          {t("company.supportedBusinessHint")}
+          {t("company.supportedBusinessHint", {
+            countries: businessCountries.map((item) => item.name).join(", "),
+          })}
         </p>
       </div>
     </>

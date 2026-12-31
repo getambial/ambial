@@ -1,6 +1,8 @@
 import { t } from "@/i18n/server";
 import "server-only";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { PoolClient } from "pg";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
@@ -15,6 +17,7 @@ export async function recordDirectorLoans(
   userId: string,
   companyId: string,
   items: RecordDirectorLoanInput[],
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
   if (
     !Array.isArray(items) ||
@@ -73,7 +76,7 @@ export async function recordDirectorLoans(
     pending.map((receipt) => receipt.evidence.completedDate),
     (message) => new DirectorLoanError("conflict", message),
   );
-  await requireLoanBusinessProfile(client, companyId);
+  await requireLoanBusinessProfile(client, companyId, registry);
   const currencies = [
     ...new Set(pending.map((receipt) => receipt.evidence.amount.currency)),
   ].sort();

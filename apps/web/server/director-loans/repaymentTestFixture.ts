@@ -10,7 +10,7 @@ import { statementStore } from "../imports/statement-store";
 import { directorLoanStore } from "./store";
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const profile = { countryCode: "GB", businessType: "limited-company" } as const;
+const profile = { countryCode: "GB", businessType: "uk-ltd" } as const;
 export const money = (minorUnits: string) => ({ currency: "GBP" as const, minorUnits });
 
 export function repaymentTestFixture() {

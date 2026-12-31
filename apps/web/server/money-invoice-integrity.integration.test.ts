@@ -168,7 +168,7 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
   it("persists and aggregates 0-decimal JPY and 3-decimal KWD invoices and credit notes with exact minor units", async () => {
     const company = await companies.createCompany(owner, "Global Precision Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const tokyoBuyer = makeBuyer("buyer-jp", "Tokyo Client KK");
     const kuwaitBuyer = makeBuyer("buyer-kw", "Kuwait Client WLL");
@@ -359,7 +359,7 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
   it("preserves buyer VAT and company numbers and separates same-name customers by stable buyer ID on the balance sheet", async () => {
     const company = await companies.createCompany(owner, "Counterparty Isolation Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
 
     // Two distinct customers sharing the exact same display name.
@@ -445,7 +445,7 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
   it("widens DB currency constraints for native records and backfills legacy pre-0037 invoices accurately", async () => {
     const company = await companies.createCompany(owner, "Native Currencies Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const cat = (await categories.loadCategories(owner, company.id)).items.find((c) => !c.archived);
     if (!cat) throw new Error("Expected default category");
@@ -504,13 +504,16 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
         'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
         [u, "Legacy", "legacy-0037@example.test"],
       );
-      const legacyCo = await companyStore(upgradeDb).createCompany(u, "Legacy 0037 Ltd", {
-        countryCode: "GB",
-        businessType: "limited-company",
-      });
-      await categoryStore(upgradeDb).saveCompanySettings(u, legacyCo.id, {
-        vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
-      });
+      const legacyCo = { id: randomUUID() };
+      await upgradeDb.query(
+        `INSERT INTO company (id, name, country_code, business_type, vat_registered, vat_effective_from)
+         VALUES ($1, 'Legacy 0037 Ltd', 'GB', 'limited-company', true, '2026-01-01')`,
+        [legacyCo.id],
+      );
+      await upgradeDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [legacyCo.id, u],
+      );
 
       const legacyInvoiceId = randomUUID();
       const usdInvoiceId = randomUUID();

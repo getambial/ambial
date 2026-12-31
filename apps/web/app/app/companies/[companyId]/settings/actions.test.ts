@@ -28,7 +28,7 @@ it("requires authentication before updating the profile", async () => {
 
 it("refreshes the company layout after confirmation so capabilities use the saved profile", async () => {
   const changes = {
-    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
   } as const;
   boundary.saveCompanySettings.mockResolvedValueOnce(changes);
   expect(await saveCompanySettingsAction("company-one", changes)).toEqual({ data: changes });

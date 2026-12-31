@@ -10,7 +10,7 @@ import { statementStore } from "./imports/statement-store";
 
 vi.mock("server-only", () => ({}));
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const profile = { countryCode: "GB", businessType: "limited-company" } as const;
+const profile = { countryCode: "GB", businessType: "uk-ltd" } as const;
 const seller = {
   name: "Synthetic company",
   email: "billing@example.test",
@@ -147,9 +147,13 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
     await expect(loans.recordDirectorLoan(user, company.id, input)).rejects.toMatchObject({
       code: "validation",
     });
-    expect(
-      await settings.saveCompanySettings(user, company.id, { businessProfile: profile }),
-    ).toEqual({ businessProfile: profile });
+    const confirmed = await settings.saveCompanySettings(user, company.id, {
+      businessProfile: profile,
+    });
+    expect(confirmed.businessProfile).toEqual(profile);
+    expect(confirmed.categories?.items.find((item) => item.id === "payroll")?.name).toBe(
+      "Director salary & payroll",
+    );
     expect((await companies.getCompany(user, company.id))?.businessProfile).toEqual(profile);
     expect(
       (
@@ -176,15 +180,19 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
     ).toEqual(profile);
     await expect(
       companies.createCompany(user, "Unsupported", {
-        // @ts-expect-error A forged action payload can contain an unsupported country.
         countryCode: "US",
-        businessType: "limited-company",
+        businessType: "us-llc",
       }),
     ).rejects.toThrow();
     await expect(
       settings.saveCompanySettings(user, company.id, {
-        // @ts-expect-error A forged action payload can contain an unsupported business type.
         businessProfile: { countryCode: "GB", businessType: "partnership" },
+        seller,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      settings.saveCompanySettings(user, company.id, {
+        businessProfile: { countryCode: "GB", businessType: "limited-company" },
         seller,
       }),
     ).rejects.toMatchObject({ code: "validation" });
@@ -196,11 +204,14 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
       }),
     ).rejects.toMatchObject({ code: "validation" });
     expect((await companies.getCompany(user, unconfirmed.id))?.businessProfile).toBeNull();
+    // DB check enforces paired ISO alpha-2 country code and lowercase kebab-case entity ID format
     for (const values of [
       ["GB", null],
-      [null, "limited-company"],
-      ["US", "limited-company"],
-      ["GB", "partnership"],
+      [null, "uk-ltd"],
+      ["gb", "uk-ltd"],
+      ["GBR", "uk-ltd"],
+      ["GB", "UK_LTD"],
+      ["GB", ""],
     ])
       await expect(
         database.query("UPDATE company SET country_code=$2,business_type=$3 WHERE id=$1", [

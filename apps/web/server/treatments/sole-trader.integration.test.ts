@@ -18,8 +18,8 @@ import { bankTreatmentStore } from "./store";
 vi.mock("server-only", () => ({}));
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const soleTraderProfile = { countryCode: "GB", businessType: "sole-trader" } as const;
-const ltdProfile = { countryCode: "GB", businessType: "limited-company" } as const;
+const soleTraderProfile = { countryCode: "GB", businessType: "uk-sole-trader" } as const;
+const ltdProfile = { countryCode: "GB", businessType: "uk-ltd" } as const;
 
 const HEADER =
   "Date completed (UTC),ID,Type,State,Description,Reference,Account,Payment currency,Total amount,Amount,Orig currency,Orig amount,Fee,Fee currency,Balance,Exchange rate";

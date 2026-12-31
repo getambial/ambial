@@ -1,8 +1,10 @@
 import { t } from "@/i18n/server";
 import "server-only";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import { previewLoanRepayment } from "@ambial/core/loans";
 import { createMoney, deserializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   DirectorLoanRepaymentPreview,
   PreviewDirectorLoanRepaymentInput,
@@ -45,8 +47,9 @@ async function preview(
   companyId: string,
   input: PreviewDirectorLoanRepaymentInput,
   transaction: RepaymentTransaction,
+  registry: CountryPackRegistry,
 ): Promise<DirectorLoanRepaymentPreview> {
-  await requireLoanBusinessProfile(client, companyId);
+  await requireLoanBusinessProfile(client, companyId, registry);
   const { amount, completedDate } = transaction.evidence;
   await lockLoanAccount(client, companyId, userId, amount.currency);
   const conflict = await findActiveClassification(
@@ -101,6 +104,7 @@ export async function previewDirectorLoanRepayment(
   userId: string,
   companyId: string,
   input: PreviewDirectorLoanRepaymentInput,
+  registry: CountryPackRegistry = countryPackRegistry,
 ) {
   const transaction = await repaymentTransaction(client, companyId, input);
   const existing = await client.query(
@@ -109,7 +113,7 @@ export async function previewDirectorLoanRepayment(
   );
   if (existing.rowCount)
     throw new DirectorLoanError("conflict", t("server.paymentAlreadyRepayment"));
-  return preview(client, userId, companyId, input, transaction);
+  return preview(client, userId, companyId, input, transaction, registry);
 }
 
 export async function recordDirectorLoanRepayment(
@@ -117,6 +121,7 @@ export async function recordDirectorLoanRepayment(
   userId: string,
   companyId: string,
   input: RecordDirectorLoanRepaymentInput,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
   let expectedBefore: ReturnType<typeof deserializeMoney>;
   try {
@@ -151,7 +156,7 @@ export async function recordDirectorLoanRepayment(
     transaction.evidence.completedDate,
     (message) => new DirectorLoanError("conflict", message),
   );
-  const reviewed = await preview(client, userId, companyId, input, transaction);
+  const reviewed = await preview(client, userId, companyId, input, transaction, registry);
   if (
     reviewed.before.currency !== expectedBefore.currency ||
     reviewed.before.minorUnits !== expectedBefore.minorUnits.toString()

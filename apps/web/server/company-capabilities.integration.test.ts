@@ -162,11 +162,11 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   it("gates VAT return and director loan reports across Ltd, Sole Trader, unconfirmed profiles, and non-members", async () => {
     const ltd = await companies.createCompany(owner, "UK Ltd Co", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const soleTrader = await companies.createCompany(owner, "UK Sole Trader", {
       countryCode: "GB",
-      businessType: "sole-trader",
+      businessType: "uk-sole-trader",
     });
     const unconfirmed = await companies.createCompany(owner, "Unconfirmed Co");
 
@@ -221,7 +221,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   it("enforces VAT registration and effectiveFrom on expenses, personal expenses, bulk batches, and invoice issue while preserving historical VAT return and idempotent retries", async () => {
     const company = await companies.createCompany(owner, "VAT Policy Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const cats = (await settings.loadCategories(owner, company.id)).items.filter(
       (c) => !c.archived,
@@ -398,7 +398,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   it("preserves VAT audit history when a reversed VAT expense is reapproved without VAT after deregistration", async () => {
     const company = await companies.createCompany(owner, "Reversal VAT History Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     await settings.saveCompanySettings(owner, company.id, {
       vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
@@ -474,7 +474,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   it("supports idempotent taxed createDraft retry after deregistration, rejects taxed saveDraft, and allows stripping VAT to save", async () => {
     const company = await companies.createCompany(owner, "Draft Retry VAT Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     await settings.saveCompanySettings(owner, company.id, {
       vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
@@ -519,7 +519,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   it("acquires company lock before invoice lock in saveDraft under controlled transaction interleaving", async () => {
     const company = await companies.createCompany(owner, "Concurrent VAT Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     await settings.saveCompanySettings(owner, company.id, {
       vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
@@ -616,20 +616,22 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
         'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
         [upgradeUser, "Legacy Owner", "legacy-0036@example.test"],
       );
-      const upgradeCompanies = companyStore(upgradeDb);
       const upgradeSettings = categoryStore(upgradeDb);
       const upgradeStatements = statementStore(upgradeDb);
       const upgradeExpenses = expenseStore(upgradeDb);
       const upgradeCaps = companyCapabilitiesStore(upgradeDb);
 
-      const legacyCompany = await upgradeCompanies.createCompany(upgradeUser, "Pre-0036 Ltd", {
-        countryCode: "GB",
-        businessType: "limited-company",
-      });
-      await upgradeSettings.saveCompanySettings(upgradeUser, legacyCompany.id, {
-        vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
-      });
-      const cat = (await upgradeSettings.loadCategories(upgradeUser, legacyCompany.id)).items.find(
+      const legacyCompanyId = randomUUID();
+      await upgradeDb.query(
+        `INSERT INTO company (id, name, country_code, business_type, vat_registered, vat_effective_from)
+         VALUES ($1, 'Pre-0036 Ltd', 'GB', 'limited-company', true, '2026-01-01')`,
+        [legacyCompanyId],
+      );
+      await upgradeDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [legacyCompanyId, upgradeUser],
+      );
+      const cat = (await upgradeSettings.loadCategories(upgradeUser, legacyCompanyId)).items.find(
         (c) => !c.archived,
       );
       if (!cat) throw new Error("Expected default category");
@@ -644,70 +646,70 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
           balance: "880.00",
         },
       ]);
-      const preview = await upgradeStatements.preview(upgradeUser, legacyCompany.id, csv);
-      await upgradeStatements.confirm(upgradeUser, legacyCompany.id, csv, preview.fileHash);
-      const tx = (await upgradeStatements.listTransactions(upgradeUser, legacyCompany.id))[0];
+      const preview = await upgradeStatements.preview(upgradeUser, legacyCompanyId, csv);
+      await upgradeStatements.confirm(upgradeUser, legacyCompanyId, csv, preview.fileHash);
+      const tx = (await upgradeStatements.listTransactions(upgradeUser, legacyCompanyId))[0];
       if (!tx) throw new Error("Expected imported transaction");
 
-      await upgradeExpenses.recordExpense(upgradeUser, legacyCompany.id, {
-        transactionId: tx.id,
-        evidenceHash: tx.evidenceHash,
-        category: cat.id,
-        categoryName: cat.name,
-        vatRateId: ukVatRates.standard20.id,
-      });
-
-      // Simulate a pre-0036 reversal (no VAT columns on statement_expense_reversal yet).
-      const expRow = await upgradeDb.query<{
-        approved_by: string;
-        approved_at: Date;
-        minor_units: string;
-        evidence_hash: string;
-      }>(
-        "SELECT approved_by, approved_at, minor_units, evidence_hash FROM statement_expense WHERE company_id = $1 AND transaction_id = $2",
-        [legacyCompany.id, tx.id],
-      );
-      const exp = expRow.rows[0];
-      if (!exp) throw new Error("Expected statement_expense row");
+      // Simulate a pre-0036 VAT-bearing expense that was reversed before 0036/0039 columns existed.
+      const approvedAt = new Date("2026-04-10T12:00:00.000Z");
       await upgradeDb.query(
-        "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
-        [legacyCompany.id, tx.id],
+        `INSERT INTO statement_expense (
+           company_id, transaction_id, category, evidence_hash,
+           currency, minor_units, expense_date, description, vat_rate_id, net_minor_units,
+           vat_minor_units, reverse_charge_vat_minor_units, approved_by, approved_at, active
+         ) VALUES ($1,$2,$3,$4,'GBP',12000,'2026-04-10','LEGACY HOSTING',$5,10000,2000,0,$6,$7,false)`,
+        [
+          legacyCompanyId,
+          tx.id,
+          cat.id,
+          tx.evidenceHash,
+          ukVatRates.standard20.id,
+          upgradeUser,
+          approvedAt,
+        ],
       );
       await upgradeDb.query(
         `INSERT INTO statement_expense_reversal (
            id, company_id, transaction_id, previous_category, previous_category_name,
            previous_description, evidence_hash, currency, minor_units, expense_date,
            originally_approved_by, originally_approved_at, reason, reversed_by
-         ) VALUES ($1,$2,$3,$4,$5,NULL,$6,'GBP',$7,'2026-04-10',$8,$9,'Legacy reversal',$8)`,
+         ) VALUES ($1,$2,$3,$4,$5,NULL,$6,'GBP',12000,'2026-04-10',$7,$8,'Legacy reversal',$7)`,
         [
           randomUUID(),
-          legacyCompany.id,
+          legacyCompanyId,
           tx.id,
           cat.id,
           cat.name,
-          exp.evidence_hash,
-          exp.minor_units,
-          exp.approved_by,
-          exp.approved_at,
+          tx.evidenceHash,
+          upgradeUser,
+          approvedAt,
         ],
       );
 
-      // Apply migration 0036 and verify backfill + re-enabled immutability trigger.
+      // Apply migrations 0036..latest and verify backfill + re-enabled immutability trigger.
       await migrate(upgradeDb);
 
       const backfilled = await upgradeDb.query<{
         vat_rate_id: string | null;
+        vat_rate_code: string | null;
+        vat_treatment: string | null;
+        vat_recoverable: boolean | null;
         net_minor_units: string | null;
         vat_minor_units: string | null;
         reverse_charge_vat_minor_units: string | null;
       }>(
-        `SELECT vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
+        `SELECT vat_rate_id, vat_rate_code, vat_treatment, vat_recoverable,
+                net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
          FROM statement_expense_reversal
          WHERE company_id = $1 AND transaction_id = $2`,
-        [legacyCompany.id, tx.id],
+        [legacyCompanyId, tx.id],
       );
       expect(backfilled.rows[0]).toEqual({
         vat_rate_id: ukVatRates.standard20.id,
+        vat_rate_code: ukVatRates.standard20.code,
+        vat_treatment: ukVatRates.standard20.treatment,
+        vat_recoverable: ukVatRates.standard20.recoverable,
         net_minor_units: "10000",
         vat_minor_units: "2000",
         reverse_charge_vat_minor_units: "0",
@@ -716,22 +718,22 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       await expect(
         upgradeDb.query(
           "UPDATE statement_expense_reversal SET reason = 'Tamper' WHERE company_id = $1",
-          [legacyCompany.id],
+          [legacyCompanyId],
         ),
       ).rejects.toThrow(/immutable/i);
 
       // Deregister VAT and reapprove without VAT -> historical VAT report access stays intact!
-      await upgradeSettings.saveCompanySettings(upgradeUser, legacyCompany.id, {
+      await upgradeSettings.saveCompanySettings(upgradeUser, legacyCompanyId, {
         vatSettings: { registered: false, effectiveFrom: null },
       });
-      await upgradeExpenses.recordExpense(upgradeUser, legacyCompany.id, {
+      await upgradeExpenses.recordExpense(upgradeUser, legacyCompanyId, {
         transactionId: tx.id,
         evidenceHash: tx.evidenceHash,
         category: cat.id,
         categoryName: cat.name,
       });
 
-      const capsAfterReapprove = await upgradeCaps.loadCapabilities(upgradeUser, legacyCompany.id);
+      const capsAfterReapprove = await upgradeCaps.loadCapabilities(upgradeUser, legacyCompanyId);
       expect(capsAfterReapprove?.vat.report).toEqual({
         status: "historical",
         reason: "not-enabled",
@@ -745,7 +747,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
   it("preserves historical director loan report access for fully repaid loans (zero balance) and blocks deleting opening balances on unconfirmed profiles", async () => {
     const company = await companies.createCompany(owner, "Repaid Loan Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const csv = revolutCsv([
       {
@@ -804,7 +806,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     // Opening-balance-only company also keeps historical access AND blocks deleting the opening balance.
     const legacy = await companies.createCompany(owner, "Legacy Opening Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const savedOpening = await openings.saveOpeningBalance(owner, legacy.id, {
       accountKind: "director-loan",

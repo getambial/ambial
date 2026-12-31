@@ -22,7 +22,7 @@ import { periodLockStore } from "./store";
 vi.mock("server-only", () => ({}));
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const gbLtd = { countryCode: "GB", businessType: "limited-company" } as const;
+const gbLtd = { countryCode: "GB", businessType: "uk-ltd" } as const;
 
 const seller = {
   name: "Lock Test Studio Ltd",

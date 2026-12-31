@@ -18,7 +18,7 @@ vi.mock("./transaction-receipts", () => ({ TransactionReceipts: () => null }));
 const company = {
   id: "studio",
   name: "Example Studio",
-  businessProfile: { countryCode: "GB", businessType: "limited-company" },
+  businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
 } as const;
 const categories = [
   { id: "marketing", name: "Marketing" },

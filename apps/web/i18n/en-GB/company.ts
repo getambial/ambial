@@ -3,7 +3,7 @@ export default {
   selectACountry: "Select a country",
   businessType: "Business type",
   selectABusinessType: "Select a business type",
-  supportedBusinessHint: "Ambial currently supports UK limited companies and sole traders.",
+  supportedBusinessHint: "Currently supported countries: {countries}.",
   companyName: "Company name",
   companyNameHint: "Use the name you want to see in your books.",
   createCompany: "Create company",
@@ -60,7 +60,7 @@ export default {
   vatNumberPlaceholder: "GB123456789",
   vatRegistered: "Registered for VAT",
   vatRegisteredHint:
-    "Enable VAT rate selection on invoices and expenses, and calculate HMRC VAT returns.",
+    "Enable VAT rate selection on invoices and expenses, and calculate supported VAT returns.",
   vatEffectiveFrom: "VAT registration date (optional)",
   vatEffectiveFromHint: "The date your company became VAT registered.",
   paymentTerms: "Payment terms",

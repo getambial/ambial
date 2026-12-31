@@ -1,3 +1,6 @@
+import { type CountryPack, createCountryPackRegistry } from "@ambial/core/country";
+import { createTaxSchedule } from "@ambial/core/tax";
+import { ukLtdChartOfAccounts } from "@ambial/countries/gb";
 import { describe, expect, it } from "vitest";
 import {
   companyPermissions,
@@ -16,8 +19,8 @@ import {
   resolvePackEntity,
 } from "./company-capabilities";
 
-const ukLtd = { countryCode: "GB", businessType: "limited-company" } as const;
-const ukSoleTrader = { countryCode: "GB", businessType: "sole-trader" } as const;
+const ukLtd = { countryCode: "GB", businessType: "uk-ltd" } as const;
+const ukSoleTrader = { countryCode: "GB", businessType: "uk-sole-trader" } as const;
 
 describe("getCompanyCapabilities", () => {
   it("resolves UK Ltd vs UK Sole Trader vs unconfirmed profiles accurately", () => {
@@ -88,8 +91,79 @@ describe("getCompanyCapabilities", () => {
     expect(unconfirmed.vat.supported).toBe(false);
     expect(unconfirmed.vat.report).toEqual({
       status: "hidden",
+      reason: "profile-unconfirmed",
+    });
+
+    // Foreign VAT pack without a registered VAT return module keeps vat.report hidden even with history.
+    const sampleChart = ukLtdChartOfAccounts;
+    const nlPack: CountryPack = {
+      countryCode: "NL",
+      name: "Netherlands",
+      defaultCurrency: "EUR",
+      defaultLocale: "nl-NL",
+      defaultFiscalYearEnd: { month: 12, day: 31 },
+      taxSystem: "vat",
+      taxSchedule: createTaxSchedule([
+        {
+          id: "nl-std-21",
+          code: "BTW21",
+          name: "Standaard tarief (21%)",
+          percentage: "21",
+          treatment: "standard",
+        },
+      ]),
+      fields: [],
+      entityTypes: [
+        {
+          id: "nl-bv",
+          label: "Besloten Vennootschap (BV)",
+          defaultChartOfAccounts: sampleChart,
+          capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+        },
+      ],
+    };
+    const usPack: CountryPack = {
+      countryCode: "US",
+      name: "United States",
+      defaultCurrency: "USD",
+      defaultLocale: "en-US",
+      defaultFiscalYearEnd: { month: 12, day: 31 },
+      taxSystem: "none",
+      taxSchedule: createTaxSchedule([]),
+      fields: [],
+      entityTypes: [
+        {
+          id: "us-llc",
+          label: "Limited Liability Company (LLC)",
+          defaultChartOfAccounts: sampleChart,
+          capabilities: { directorLoan: false, dividends: false, ownerEquity: true },
+        },
+      ],
+    };
+    const multiRegistry = createCountryPackRegistry([nlPack, usPack]);
+    const nlWithHistory = getCompanyCapabilities({
+      company: {
+        businessProfile: { countryCode: "NL", businessType: "nl-bv" },
+        vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+      },
+      history: { directorLoans: false, personalExpenses: false, vat: true },
+      registry: multiRegistry,
+    });
+    expect(nlWithHistory.vat.supported).toBe(true);
+    expect(nlWithHistory.vat.record).toEqual({ status: "allowed" });
+    expect(nlWithHistory.vat.report).toEqual({
+      status: "hidden",
       reason: "not-supported-by-entity",
     });
+    const usCaps = getCompanyCapabilities({
+      company: {
+        businessProfile: { countryCode: "US", businessType: "us-llc" },
+        vatSettings: { registered: false, effectiveFrom: null },
+      },
+      registry: multiRegistry,
+    });
+    expect(usCaps.vat.supported).toBe(false);
+    expect(usCaps.vat.record).toEqual({ status: "hidden", reason: "not-supported-by-entity" });
   });
 
   it("preserves read-only historical report access when settings are disabled or profile is unconfirmed", () => {

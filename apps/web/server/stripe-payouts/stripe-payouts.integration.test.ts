@@ -74,7 +74,7 @@ describe.skipIf(!databaseUrl)("Stripe payout import, matching, reporting and rev
     companyId = (
       await companies.createCompany(userId, "Stripe Studio Ltd", {
         countryCode: "GB",
-        businessType: "limited-company",
+        businessType: "uk-ltd",
       })
     ).id;
   });

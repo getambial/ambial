@@ -155,7 +155,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
   });
 
   it("tracks only confirmed advances through the report date, exactly and in their own currencies", async () => {
-    const companyId = await company({ countryCode: "GB", businessType: "limited-company" });
+    const companyId = await company({ countryCode: "GB", businessType: "uk-ltd" });
     const otherCompany = await company();
     const loans = directorLoanStore(database);
     const earlier = await payment(companyId, {
@@ -222,7 +222,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
   it("allows only one treatment when invoice matching and loan recording race for a receipt", async () => {
     const { companyId, input, transaction } = await setup({
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const loans = directorLoanStore(database);
     const loan = { transactionId: transaction.id, evidenceHash: transaction.evidenceHash };

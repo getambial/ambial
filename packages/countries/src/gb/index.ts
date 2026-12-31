@@ -19,6 +19,7 @@ export const gbCountryPack: CountryPack = Object.freeze({
       id: "uk-ltd",
       label: "Private limited company (Ltd)",
       defaultChartOfAccounts: ukLtdChartOfAccounts,
+      defaultFiscalYearEnd: Object.freeze({ month: 3, day: 31 }),
       capabilities: Object.freeze({
         directorLoan: true,
         dividends: true,
@@ -30,6 +31,7 @@ export const gbCountryPack: CountryPack = Object.freeze({
       id: "uk-sole-trader",
       label: "Sole trader",
       defaultChartOfAccounts: ukSoleTraderChartOfAccounts,
+      defaultFiscalYearEnd: Object.freeze({ month: 4, day: 5 }),
       capabilities: Object.freeze({
         directorLoan: false,
         dividends: false,

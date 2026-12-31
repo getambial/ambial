@@ -24,7 +24,7 @@ vi.mock("next/navigation", () => ({
 const company = {
   id: "studio",
   name: "Example Studio",
-  businessProfile: { countryCode: "GB", businessType: "limited-company" },
+  businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
 } as const;
 const categories = [{ id: "hosting", name: "Hosting" }];
 const route = "/app/companies/studio/transactions";

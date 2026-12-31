@@ -138,7 +138,7 @@ it("clears selected VAT rate, shows pre-registration notice, and omits VAT when 
   const vatCompany = {
     id: "company",
     name: "VAT Studio Ltd",
-    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
     vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
   } as const;
   const recorded = vi.fn();

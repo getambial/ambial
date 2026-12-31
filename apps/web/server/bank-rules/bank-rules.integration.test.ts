@@ -109,7 +109,7 @@ describe.skipIf(!databaseUrl)("Bank rules persistence, batch apply, and auto-app
     // Enable UK VAT registration effective 2026-01-01 on companyId.
     await database.query(
       `UPDATE company
-       SET country_code = 'GB', business_type = 'limited-company',
+       SET country_code = 'GB', business_type = 'uk-ltd',
            vat_registered = true, vat_effective_from = '2026-01-01'
        WHERE id = $1`,
       [companyId],

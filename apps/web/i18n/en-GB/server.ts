@@ -28,7 +28,7 @@ export default {
   categoryFormRequired: "Add a new category using the category form.",
   companyNameInvalid: "Enter a company name between 1 and 120 characters.",
   directorLoanBusinessProfileRequired:
-    "Confirm that this is a UK limited company in Settings before recording a director’s loan.",
+    "Confirm a business type that supports director’s loans in Settings before recording a director’s loan.",
   transactionUnavailable: "Transaction unavailable.",
   paymentEvidenceChanged: "The payment has changed. Review it again.",
   repaymentPaymentIneligible:
@@ -109,9 +109,9 @@ export default {
   treatmentAlreadyClassified: "This transaction is already classified. Reload to review it.",
   treatmentApprovalConflict: "This confirmation does not match the recorded classification.",
   treatmentDividendProfileRequired:
-    "Confirm a UK limited company profile in Settings before recording dividends.",
+    "Confirm a business type that supports dividends in Settings before recording dividends.",
   treatmentOwnerEquityProfileRequired:
-    "Confirm a UK sole trader profile in Settings before recording owner’s drawings or capital introduced.",
+    "Confirm a business type that supports owner’s equity in Settings before recording owner’s drawings or capital introduced.",
   treatmentNotFound: "This classification is no longer active. Reload to review it.",
   reversalReasonRequired:
     "Enter a reason between 1 and 500 characters to reverse this classification.",
@@ -121,7 +121,7 @@ export default {
   openingAmountInvalid: "Enter an exact decimal amount for the selected currency.",
   openingWalletRequired: "Choose a wallet to set its opening balance.",
   openingDirectorProfileRequired:
-    "Confirm a UK limited company profile before recording a director’s loan opening balance.",
+    "Confirm a business type that supports director’s loans before recording a director’s loan opening balance.",
   openingNotFound: "Opening balance not found.",
   openingDirectorRepaymentConflict:
     "This director’s loan opening balance cannot be changed or removed because recorded loan repayments depend on it.",

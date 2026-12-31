@@ -9,7 +9,7 @@ import { personalExpenseStore } from "./store";
 
 vi.mock("server-only", () => ({}));
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
-const profile = { countryCode: "GB", businessType: "limited-company" } as const;
+const profile = { countryCode: "GB", businessType: "uk-ltd" } as const;
 
 describe.skipIf(!databaseUrl)("Personally paid expense persistence", () => {
   const schema = `personal_expense_test_${randomUUID().replaceAll("-", "")}`;

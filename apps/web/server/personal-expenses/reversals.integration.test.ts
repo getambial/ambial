@@ -45,7 +45,7 @@ describe.skipIf(!databaseUrl)("Personal expense reversals", () => {
     return (
       await companies.createCompany(user, "Reversal company", {
         countryCode: "GB",
-        businessType: "limited-company",
+        businessType: "uk-ltd",
       })
     ).id;
   }

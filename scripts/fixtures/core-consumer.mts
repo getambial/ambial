@@ -489,6 +489,7 @@ const registry = createCountryPackRegistry([
         id: "std",
         label: "Standard",
         defaultChartOfAccounts: () => chart,
+        defaultFiscalYearEnd: { month: 4, day: 5 },
         capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
         modules: ["xx:entity-tool"],
       },
@@ -509,7 +510,10 @@ const registry = createCountryPackRegistry([
 if (
   !registry.has("XX") ||
   !registry.hasModule("XX", "xx:vat-return") ||
-  !registry.hasModule("XX", "xx:entity-tool", "std")
+  !registry.hasModule("XX", "xx:entity-tool", "std") ||
+  registry.getDefaultFiscalYearEnd("XX")?.month !== 12 ||
+  registry.getDefaultFiscalYearEnd("XX", "std")?.month !== 4 ||
+  registry.getDefaultFiscalYearEnd("XX", "std")?.day !== 5
 ) {
-  throw new Error("Expected XX country pack and modules in registry.");
+  throw new Error("Expected XX country pack, modules, and fiscal year end in registry.");
 }

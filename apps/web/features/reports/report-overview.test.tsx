@@ -29,7 +29,7 @@ const eur = (minorUnits: string) => ({ currency: "EUR" as const, minorUnits });
 const company = {
   id: "studio",
   name: "Example Studio",
-  businessProfile: { countryCode: "GB" as const, businessType: "limited-company" as const },
+  businessProfile: { countryCode: "GB" as const, businessType: "uk-ltd" as const },
 };
 const report: ReportOverview = {
   period: { from: "2026-10-01", to: "2026-11-30" },

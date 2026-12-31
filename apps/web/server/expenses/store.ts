@@ -1,9 +1,11 @@
 import { t } from "@/i18n/server";
 import "server-only";
 
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Currency } from "@ambial/core/money";
 import type { Pool } from "pg";
 import { hasCompanyPermission } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   ApprovedExpense,
   ChangeExpenseCategoriesInput,
@@ -63,7 +65,7 @@ function validDate(value: string) {
     date.toISOString().slice(0, 10) === value
   );
 }
-export function expenseStore(database: Pool) {
+export function expenseStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
   const scoped = companyTransaction(
     database,
     () => new ExpenseStoreError("not-found", t("server.companyUnavailable")),
@@ -141,6 +143,7 @@ export function expenseStore(database: Pool) {
           categoryName,
           undefined,
           role,
+          registry,
         );
       });
     },
@@ -153,7 +156,7 @@ export function expenseStore(database: Pool) {
         if (!hasCompanyPermission(role, "bookkeeping.write")) {
           throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
         }
-        return recordExpenses(client, userId, companyId, input, role);
+        return recordExpenses(client, userId, companyId, input, role, registry);
       });
     },
     async changeExpenseCategories(

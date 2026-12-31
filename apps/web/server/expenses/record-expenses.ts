@@ -1,8 +1,10 @@
 import { t } from "@/i18n/server";
 import "server-only";
 
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { PoolClient } from "pg";
 import type { CompanyRole } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type { RecordExpensesInput } from "../../lib/expenses";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -20,6 +22,7 @@ export async function recordExpenses(
   companyId: string,
   input: RecordExpensesInput,
   role: CompanyRole = "owner",
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
   if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())
     throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
@@ -98,6 +101,7 @@ export async function recordExpenses(
       categoryName,
       undefined,
       role,
+      registry,
     );
   }
 }

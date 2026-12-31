@@ -133,7 +133,7 @@ moneyDecimal(
 
 Data-only `CountryPack`, `CountryEntityType`, `EntityCapabilities`, `TaxSystem` (`"vat" | "sales-tax" | "none"`) and `FieldSpec` contracts plus `createCountryPackRegistry` for registering country packs (such as `@ambial/countries/gb`) per ISO 3166-1 alpha-2 country code without UI, role or schema library dependencies.
 
-- Each entity type declares universal accounting primitives (`directorLoan`, `dividends`, `ownerEquity`) alongside its `defaultChartOfAccounts()`.
+- Each entity type declares a lowercase kebab-case `id`, universal accounting primitives (`directorLoan`, `dividends`, `ownerEquity`), an optional entity-specific `defaultFiscalYearEnd` (resolved via `getDefaultFiscalYearEnd(countryCode, entityTypeId?)`, falling back to the pack default), and its `defaultChartOfAccounts()`.
 - Packs and entity types may declare namespaced country-specific module identifiers (`<cc>:<kebab-case-id>`, for example `"gb:vat-return"`, `"nl:btw-return"`, `"nl:urencriterium"`, `"de:datev-export"`). `createCountryPackRegistry` validates namespace ownership and uniqueness and exposes `getModules(countryCode, entityTypeId?)` and `hasModule(countryCode, moduleId, entityTypeId?)`.
 
 > **Breaking change:** `CountryPack` now requires `taxSystem` (`"vat" | "sales-tax" | "none"`) and each `CountryEntityType` now requires `capabilities`. Existing custom packs must add both fields:

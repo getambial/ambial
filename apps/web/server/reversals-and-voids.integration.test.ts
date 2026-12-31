@@ -75,7 +75,7 @@ describe.skipIf(!databaseUrl)(
       );
       const created = await companies.createCompany(userId, "Studio Ltd", {
         countryCode: "GB",
-        businessType: "limited-company",
+        businessType: "uk-ltd",
       });
       companyId = created.id;
     });

@@ -266,7 +266,7 @@ export default {
   dividend: "Dividend",
   taxPayment: "Tax payment",
   aDividend: "A dividend",
-  aTaxPayment: "A tax payment (HMRC)",
+  aTaxPayment: "A tax payment",
   anExpenseRefund: "An expense refund",
   otherIncomeOption: "Other income (interest, cashback or grant)",
   noteOptional: "Note (optional)",
@@ -276,11 +276,11 @@ export default {
   reviewExpenseRefund: "Review expense refund",
   reviewOtherIncome: "Review other income",
   dividendProfileRequired:
-    "Confirm your UK limited company profile in company settings before recording dividends.",
+    "Confirm a business type that supports dividends in company settings before recording dividends.",
   dividendHelp:
     "Dividends are paid out of post-tax profits. They reduce cash and retained earnings, and are not an operating expense.",
   taxPaymentHelp:
-    "Record a Corporation Tax or statutory HMRC payment. It reduces cash and retained earnings outside operating expenses.",
+    "Record a corporation or statutory tax payment. It reduces cash and retained earnings outside operating expenses.",
   expenseRefundHelp:
     "An expense refund reduces expenses in the chosen category instead of counting as sales income.",
   otherIncomeHelp:
