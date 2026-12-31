@@ -166,7 +166,7 @@ it("keeps gross total and allows explicit VAT removal when editing a taxed draft
   const company = {
     id: "company-one",
     name: currentSeller.name,
-    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
     vatSettings: { registered: false, effectiveFrom: null },
   } as const;
   render(
@@ -211,7 +211,7 @@ it("updates VAT eligibility across the registration date boundary when editing i
   const company = {
     id: "company-one",
     name: currentSeller.name,
-    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
     vatSettings: { registered: true, effectiveFrom: "2026-06-01" },
   } as const;
   render(
@@ -284,7 +284,7 @@ it("keeps per-line VAT selectors visible on ineligible drafts and flags mixed-ta
   const company = {
     id: "company-one",
     name: currentSeller.name,
-    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
     vatSettings: { registered: false, effectiveFrom: null },
   } as const;
   render(

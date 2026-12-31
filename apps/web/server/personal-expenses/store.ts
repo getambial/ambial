@@ -139,8 +139,9 @@ export function personalExpenseStore(database: Pool) {
           `INSERT INTO personal_expense (
              id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
-             vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9,$10,$11,$12,$13,$14,$15)`,
+             vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
+             vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
           [
             id,
             companyId,
@@ -157,6 +158,11 @@ export function personalExpenseStore(database: Pool) {
             vat?.netMinorUnits ?? null,
             vat?.vatMinorUnits ?? null,
             vat?.reverseChargeVatMinorUnits ?? null,
+            vat?.vatRateCode ?? null,
+            vat?.vatRateName ?? null,
+            vat?.vatRatePercentage ?? null,
+            vat?.vatTreatment ?? null,
+            vat?.vatRecoverable ?? null,
           ],
         );
         if (details.receiptId !== null) {

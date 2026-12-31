@@ -16,8 +16,8 @@ import {
   resolvePackEntity,
 } from "./company-capabilities";
 
-const ukLtd = { countryCode: "GB", businessType: "limited-company" } as const;
-const ukSoleTrader = { countryCode: "GB", businessType: "sole-trader" } as const;
+const ukLtd = { countryCode: "GB", businessType: "uk-ltd" } as const;
+const ukSoleTrader = { countryCode: "GB", businessType: "uk-sole-trader" } as const;
 
 describe("getCompanyCapabilities", () => {
   it("resolves UK Ltd vs UK Sole Trader vs unconfirmed profiles accurately", () => {

@@ -68,7 +68,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
     companyId = (
       await companies.createCompany(userId, "North Street Studio Ltd", {
         countryCode: "GB",
-        businessType: "limited-company",
+        businessType: "uk-ltd",
       })
     ).id;
   });

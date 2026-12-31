@@ -90,15 +90,15 @@ it("keeps billing country independent from confirmed registration profile and re
   const country = screen.getByLabelText("Country of registration") as HTMLSelectElement;
   const businessType = screen.getByLabelText("Business type") as HTMLSelectElement;
   fireEvent.change(country, { target: { value: "GB" } });
-  fireEvent.change(businessType, { target: { value: "limited-company" } });
+  fireEvent.change(businessType, { target: { value: "uk-ltd" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByRole("alert");
-  expect(businessType.value).toBe("limited-company");
+  expect(businessType.value).toBe("uk-ltd");
 
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(save.mock.calls[1]?.[0]).toEqual({
-    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
   });
 
   fireEvent.change(screen.getByLabelText("Country", { exact: true }), {
@@ -109,7 +109,7 @@ it("keeps billing country independent from confirmed registration profile and re
   expect(save.mock.calls[2]?.[0].seller?.country).toBe("France");
   expect(save.mock.calls[2]?.[0].businessProfile).toBeUndefined();
   expect(country.value).toBe("GB");
-  expect(businessType.value).toBe("limited-company");
+  expect(businessType.value).toBe("uk-ltd");
 });
 
 it("blocks invalid UK VAT check digits client-side and normalises valid GB fields before Save", async () => {
@@ -119,7 +119,7 @@ it("blocks invalid UK VAT check digits client-side and normalises valid GB field
     <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
       <CompanySettings
         companyName={company.name}
-        businessProfile={{ countryCode: "GB", businessType: "limited-company" }}
+        businessProfile={{ countryCode: "GB", businessType: "uk-ltd" }}
         seller={null}
         categories={{ revision: 1, items: [] }}
         save={save}
@@ -160,7 +160,7 @@ it("resets an unsaved reporting currency edit when books become locked and still
   const save = vi.fn(async (changes: CompanySettingsInput) => ({ data: changes }));
   const baseProps = {
     companyName: company.name,
-    businessProfile: { countryCode: "GB", businessType: "limited-company" } as const,
+    businessProfile: { countryCode: "GB", businessType: "uk-ltd" } as const,
     reportingCurrency: "GBP" as const,
     financialYearEnd: { month: 12, day: 31 },
     today: "2026-08-14",
@@ -204,7 +204,7 @@ it("saves VAT registration with an effective date without throwing on async stat
     <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
       <CompanySettings
         companyName={company.name}
-        businessProfile={{ countryCode: "GB", businessType: "limited-company" }}
+        businessProfile={{ countryCode: "GB", businessType: "uk-ltd" }}
         vatSettings={{ registered: false, effectiveFrom: null }}
         seller={null}
         categories={{ revision: 1, items: [] }}

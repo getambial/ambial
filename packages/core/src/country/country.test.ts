@@ -237,15 +237,32 @@ describe("createCountryPackRegistry", () => {
           makePack({
             entityTypes: [
               {
-                id: "",
+                id: "Bad_Id",
                 label: "Bad",
-                defaultChartOfAccounts: null as never,
+                defaultChartOfAccounts: () => createChartOfAccounts([]),
                 capabilities: { directorLoan: false, dividends: false, ownerEquity: false },
               },
             ],
           }),
         ]),
       "invalid-country-pack",
+    );
+    expectCode(
+      () =>
+        createCountryPackRegistry([
+          makePack({
+            entityTypes: [
+              {
+                id: "ltd",
+                label: "Bad FYE",
+                defaultChartOfAccounts: () => createChartOfAccounts([]),
+                defaultFiscalYearEnd: { month: 2, day: 30 },
+                capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+              },
+            ],
+          }),
+        ]),
+      "invalid-fiscal-year-end",
     );
     expectCode(
       () =>
@@ -375,5 +392,38 @@ describe("createCountryPackRegistry", () => {
     expect(registry.hasModule("GB", "nl:kor")).toBe(false);
     expect(registry.hasModule("GB", "gb:vat-return")).toBe(true);
     expect(registry.getModules("US")).toEqual([]);
+  });
+
+  it("resolves and freezes entity-specific defaultFiscalYearEnd with fallback to pack default", () => {
+    const mutableFye = { month: 4, day: 5 };
+    const registry = createCountryPackRegistry([
+      makePack({
+        countryCode: "GB",
+        defaultFiscalYearEnd: { month: 3, day: 31 },
+        entityTypes: [
+          {
+            id: "uk-ltd",
+            label: "Ltd",
+            defaultChartOfAccounts: () => createChartOfAccounts([]),
+            capabilities: { directorLoan: true, dividends: true, ownerEquity: false },
+          },
+          {
+            id: "uk-sole-trader",
+            label: "Sole trader",
+            defaultChartOfAccounts: () => createChartOfAccounts([]),
+            defaultFiscalYearEnd: mutableFye,
+            capabilities: { directorLoan: false, dividends: false, ownerEquity: true },
+          },
+        ],
+      }),
+    ]);
+    mutableFye.month = 12;
+    mutableFye.day = 31;
+
+    expect(registry.getDefaultFiscalYearEnd("GB")).toEqual({ month: 3, day: 31 });
+    expect(registry.getDefaultFiscalYearEnd("GB", "uk-ltd")).toEqual({ month: 3, day: 31 });
+    expect(registry.getDefaultFiscalYearEnd("GB", "uk-sole-trader")).toEqual({ month: 4, day: 5 });
+    expect(Object.isFrozen(registry.getDefaultFiscalYearEnd("GB", "uk-sole-trader"))).toBe(true);
+    expect(registry.getDefaultFiscalYearEnd("US")).toBeUndefined();
   });
 });

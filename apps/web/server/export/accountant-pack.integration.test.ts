@@ -56,7 +56,7 @@ maybeDescribe("Accountant export ZIP pack", () => {
 
     const company = await companies.createCompany(ownerId, "Northbridge Studio Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
 
     const seller = await invoices.saveSeller(ownerId, company.id, {
@@ -201,7 +201,7 @@ maybeDescribe("Accountant export ZIP pack", () => {
 
     const co = await companies.createCompany(ownerId, "Clean Balance Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
 
     // 1. Reconciled single-currency CSV with opening 0 -> balance-sheet.csv included!

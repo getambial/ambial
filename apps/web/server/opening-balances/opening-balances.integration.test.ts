@@ -68,7 +68,7 @@ describe.skipIf(!databaseUrl)(
       companyId = (
         await companies.createCompany(userId, "Migrating Ltd", {
           countryCode: "GB",
-          businessType: "limited-company",
+          businessType: "uk-ltd",
         })
       ).id;
     });
@@ -276,7 +276,7 @@ describe.skipIf(!databaseUrl)(
       // Concurrent first-time upserts serialize cleanly via ON CONFLICT instead of throwing PG 23505
       const ukCo = await companies.createCompany(userId, "Overdraft Ltd", {
         countryCode: "GB",
-        businessType: "limited-company",
+        businessType: "uk-ltd",
       });
       const [first, second] = await Promise.all([
         openings.saveOpeningBalance(userId, ukCo.id, {

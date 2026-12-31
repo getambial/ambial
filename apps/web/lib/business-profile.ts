@@ -1,49 +1,72 @@
-import { t } from "@/i18n";
-import { getCountryPack } from "./country-packs";
+import type { CountryPackRegistry } from "@ambial/core/country";
+import { countryPackRegistry } from "./country-packs";
 
-const gbPack = getCountryPack("GB");
+export type BusinessCountryOption = Readonly<{
+  code: string;
+  name: string;
+  businessTypes: readonly Readonly<{ value: string; label: string }>[];
+}>;
 
-export const businessCountries = [
-  {
-    code: "GB",
-    name: gbPack?.name ?? t("controls.unitedKingdom"),
-    businessTypes: [
-      { value: "limited-company", label: t("controls.limitedCompany") },
-      { value: "sole-trader", label: t("controls.soleTrader") },
-    ],
-  },
-] as const;
-
-type BusinessCountry = (typeof businessCountries)[number];
-export type BusinessProfile = {
-  [Country in BusinessCountry as Country["code"]]: {
-    countryCode: Country["code"];
-    businessType: Country["businessTypes"][number]["value"];
-  };
-}[BusinessCountry["code"]];
-
-export function isBusinessProfile(value: unknown): value is BusinessProfile {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "countryCode" in value &&
-    "businessType" in value &&
-    businessCountries.some(
-      (country) =>
-        country.code === value.countryCode &&
-        country.businessTypes.some((type) => type.value === value.businessType),
-    )
+export function getBusinessCountries(
+  registry: CountryPackRegistry = countryPackRegistry,
+): readonly BusinessCountryOption[] {
+  return registry.packs.map((pack) =>
+    Object.freeze({
+      code: pack.countryCode,
+      name: pack.name,
+      businessTypes: Object.freeze(
+        pack.entityTypes.map((entity) =>
+          Object.freeze({
+            value: entity.id,
+            label: entity.label,
+          }),
+        ),
+      ),
+    }),
   );
 }
 
-export function supportsDirectorLoan(profile: BusinessProfile | null | undefined): boolean {
-  return profile?.countryCode === "GB" && profile.businessType === "limited-company";
+export const businessCountries: readonly BusinessCountryOption[] = Object.freeze(
+  getBusinessCountries(countryPackRegistry),
+);
+
+export type BusinessProfile = {
+  countryCode: string;
+  businessType: string;
+};
+
+export function isBusinessProfile(
+  value: unknown,
+  registry: CountryPackRegistry = countryPackRegistry,
+): value is BusinessProfile {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.countryCode !== "string" || typeof candidate.businessType !== "string") {
+    return false;
+  }
+  const pack = registry.get(candidate.countryCode);
+  if (!pack) return false;
+  return pack.entityTypes.some((entity) => entity.id === candidate.businessType);
 }
 
-export function supportsOwnerEquity(profile: BusinessProfile | null | undefined): boolean {
-  return profile?.countryCode === "GB" && profile.businessType === "sole-trader";
+export function supportsDirectorLoan(
+  profile: BusinessProfile | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
+): boolean {
+  if (!profile) return false;
+  const entity = registry
+    .get(profile.countryCode)
+    ?.entityTypes.find((item) => item.id === profile.businessType);
+  return entity?.capabilities.directorLoan === true;
 }
 
-export function isSoleTrader(profile: BusinessProfile | null | undefined): boolean {
-  return profile?.businessType === "sole-trader";
+export function supportsOwnerEquity(
+  profile: BusinessProfile | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
+): boolean {
+  if (!profile) return false;
+  const entity = registry
+    .get(profile.countryCode)
+    ?.entityTypes.find((item) => item.id === profile.businessType);
+  return entity?.capabilities.ownerEquity === true;
 }

@@ -1,5 +1,6 @@
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { BusinessProfile } from "./business-profile";
-import { getCountryPack } from "./country-packs";
+import { countryPackRegistry } from "./country-packs";
 import { type AppCurrency, isAppCurrency } from "./currencies";
 
 export type FinancialYearEnd = {
@@ -87,19 +88,27 @@ export function sameFinancialYearEnd(a: FinancialYearEnd, b: FinancialYearEnd): 
 
 export function defaultFinancialYearEnd(
   profile: BusinessProfile | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): FinancialYearEnd {
-  if (profile?.countryCode === "GB" && profile.businessType === "sole-trader") {
-    return UK_TAX_YEAR_END;
-  }
-  const packFye = getCountryPack(profile?.countryCode)?.defaultFiscalYearEnd;
-  if (packFye && isValidFinancialYearEnd(packFye)) {
-    return { month: packFye.month, day: packFye.day };
+  if (profile?.countryCode) {
+    const fye = registry.getDefaultFiscalYearEnd(
+      profile.countryCode.trim().toUpperCase(),
+      profile.businessType,
+    );
+    if (fye && isValidFinancialYearEnd(fye)) {
+      return { month: fye.month, day: fye.day };
+    }
   }
   return CALENDAR_YEAR_END;
 }
 
-export function defaultReportingCurrency(profile: BusinessProfile | null | undefined): AppCurrency {
-  const packCurrency = getCountryPack(profile?.countryCode)?.defaultCurrency;
+export function defaultReportingCurrency(
+  profile: BusinessProfile | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
+): AppCurrency {
+  const packCurrency = profile?.countryCode
+    ? registry.get(profile.countryCode.trim().toUpperCase())?.defaultCurrency
+    : undefined;
   return isAppCurrency(packCurrency) ? packCurrency : "GBP";
 }
 

@@ -351,10 +351,16 @@ export function bankTreatmentStore(database: Pool) {
           net_minor_units: string | null;
           vat_minor_units: string | null;
           reverse_charge_vat_minor_units: string | null;
+          vat_rate_code: string | null;
+          vat_rate_name: string | null;
+          vat_rate_percentage: string | null;
+          vat_treatment: string | null;
+          vat_recoverable: boolean | null;
         }>(
           `SELECT e.category, c.name AS category_name, e.expense_description, e.evidence_hash,
                   e.currency, e.minor_units, e.expense_date::text, e.approved_by, e.approved_at,
-                  e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units
+                  e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units,
+                  e.vat_rate_code, e.vat_rate_name, e.vat_rate_percentage, e.vat_treatment, e.vat_recoverable
            FROM current_statement_expense e
            LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
            WHERE e.company_id = $1 AND e.transaction_id = $2`,
@@ -373,8 +379,9 @@ export function bankTreatmentStore(database: Pool) {
              id, company_id, transaction_id, previous_category, previous_category_name,
              previous_description, evidence_hash, currency, minor_units, expense_date,
              originally_approved_by, originally_approved_at, reason, reversed_by,
-             vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+             vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
+             vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
           [
             randomUUID(),
             companyId,
@@ -394,6 +401,11 @@ export function bankTreatmentStore(database: Pool) {
             expense.net_minor_units,
             expense.vat_minor_units,
             expense.reverse_charge_vat_minor_units,
+            expense.vat_rate_code,
+            expense.vat_rate_name,
+            expense.vat_rate_percentage,
+            expense.vat_treatment,
+            expense.vat_recoverable,
           ],
         );
       });

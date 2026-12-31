@@ -1,15 +1,18 @@
 import { t } from "@/i18n/server";
 import "server-only";
 
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Pool } from "pg";
 import { companyTransaction } from "../company-transaction";
 import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
+import { resolvePackEntity } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import { isAppCurrency } from "../../lib/currencies";
 import { isValidFinancialYearEnd } from "../../lib/financial-year";
 import { formatDate } from "../../lib/format";
-import { getCountryTaxSchedule, isVatSettings } from "../../lib/vat";
+import { isVatSettings } from "../../lib/vat";
 
 import { StoreError } from "@/server/store-error";
 
@@ -55,7 +58,7 @@ function validateCategories(categories: CategoryList) {
   });
 }
 
-export function categoryStore(database: Pool) {
+export function categoryStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
   const scoped = companyTransaction(
     database,
     () => new CategoryStoreError("not-found", t("server.companyUnavailable")),
@@ -90,30 +93,59 @@ export function categoryStore(database: Pool) {
       return scoped(userId, companyId, async (client) => {
         const saved: CompanySettingsInput = {};
         if (input.businessProfile !== undefined) {
-          if (!isBusinessProfile(input.businessProfile))
+          if (!isBusinessProfile(input.businessProfile, registry))
             throw new CategoryStoreError("validation", t("server.businessProfileUnsupported"));
-          const currentProfile = await client.query<{ business_type: string | null }>(
-            "SELECT business_type FROM company WHERE id = $1 FOR UPDATE",
+          const currentProfile = await client.query<{
+            country_code: string | null;
+            business_type: string | null;
+            vat_registered: boolean;
+          }>(
+            "SELECT country_code, business_type, vat_registered FROM company WHERE id = $1 FOR UPDATE",
             [companyId],
           );
-          const previousType = currentProfile.rows[0]?.business_type ?? null;
-          if (previousType && previousType !== input.businessProfile.businessType) {
-            if (previousType === "limited-company") {
-              const ltdRecords = await client.query<{ has_records: boolean }>(
+          const previousRow = currentProfile.rows[0];
+          const previousProfile =
+            previousRow?.country_code && previousRow.business_type
+              ? {
+                  countryCode: previousRow.country_code,
+                  businessType: previousRow.business_type,
+                }
+              : null;
+          if (
+            previousProfile &&
+            (previousProfile.countryCode !== input.businessProfile.countryCode ||
+              previousProfile.businessType !== input.businessProfile.businessType)
+          ) {
+            const prevEntity = resolvePackEntity(previousProfile, registry)?.entity ?? null;
+            const nextEntity = resolvePackEntity(input.businessProfile, registry)?.entity ?? null;
+            if (prevEntity?.capabilities.directorLoan && !nextEntity?.capabilities.directorLoan) {
+              const loanRecords = await client.query<{ has_records: boolean }>(
                 `SELECT (
                   EXISTS (SELECT 1 FROM active_director_loan_advance WHERE company_id = $1)
                   OR EXISTS (SELECT 1 FROM active_director_loan_repayment WHERE company_id = $1)
                   OR EXISTS (SELECT 1 FROM personal_expense p WHERE p.company_id = $1
                     AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id))
                   OR EXISTS (SELECT 1 FROM company_opening_balance WHERE company_id = $1 AND account_kind = 'director-loan')
-                  OR EXISTS (SELECT 1 FROM active_statement_treatment WHERE company_id = $1 AND kind = 'dividend')
                 ) AS has_records`,
                 [companyId],
               );
-              if (ltdRecords.rows[0]?.has_records) {
+              if (loanRecords.rows[0]?.has_records) {
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
-            } else if (previousType === "sole-trader") {
+            }
+            if (prevEntity?.capabilities.dividends && !nextEntity?.capabilities.dividends) {
+              const dividendRecords = await client.query<{ has_records: boolean }>(
+                `SELECT EXISTS (
+                  SELECT 1 FROM active_statement_treatment
+                  WHERE company_id = $1 AND kind = 'dividend'
+                ) AS has_records`,
+                [companyId],
+              );
+              if (dividendRecords.rows[0]?.has_records) {
+                throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
+              }
+            }
+            if (prevEntity?.capabilities.ownerEquity && !nextEntity?.capabilities.ownerEquity) {
               const soleRecords = await client.query<{ has_records: boolean }>(
                 `SELECT EXISTS (
                   SELECT 1 FROM active_statement_treatment
@@ -122,6 +154,49 @@ export function categoryStore(database: Pool) {
                 [companyId],
               );
               if (soleRecords.rows[0]?.has_records) {
+                throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
+              }
+            }
+            if (previousProfile.countryCode !== input.businessProfile.countryCode) {
+              if (previousRow?.vat_registered) {
+                throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
+              }
+              const vatRecords = await client.query<{ has_records: boolean }>(
+                `SELECT (
+                  EXISTS (SELECT 1 FROM statement_expense WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
+                  OR EXISTS (SELECT 1 FROM statement_expense_reversal WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
+                  OR EXISTS (SELECT 1 FROM personal_expense WHERE company_id = $1 AND vat_rate_id IS NOT NULL)
+                  OR EXISTS (
+                    SELECT 1 FROM invoice i
+                    WHERE i.company_id = $1
+                      AND i.number IS NOT NULL
+                      AND (
+                        i.tax_minor_units <> 0
+                        OR EXISTS (
+                          SELECT 1
+                          FROM jsonb_array_elements(COALESCE(i.terms->'sections', '[]'::jsonb)) AS s,
+                               jsonb_array_elements(COALESCE(s->'lines', '[]'::jsonb)) AS l
+                          WHERE l ? 'tax'
+                        )
+                      )
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM invoice_credit_note cn
+                    WHERE cn.company_id = $1
+                      AND (
+                        cn.tax_minor_units <> 0
+                        OR EXISTS (
+                          SELECT 1
+                          FROM jsonb_array_elements(COALESCE(cn.terms->'sections', '[]'::jsonb)) AS s,
+                               jsonb_array_elements(COALESCE(s->'lines', '[]'::jsonb)) AS l
+                          WHERE l ? 'tax'
+                        )
+                      )
+                  )
+                ) AS has_records`,
+                [companyId],
+              );
+              if (vatRecords.rows[0]?.has_records) {
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
             }
@@ -156,7 +231,10 @@ export function categoryStore(database: Pool) {
           );
           const current = companyRow.rows[0];
           const countryCode = current?.country_code ?? null;
-          if (normalizedVat.registered && !getCountryTaxSchedule(countryCode)) {
+          const taxSchedule = countryCode
+            ? registry.get(countryCode.trim().toUpperCase())?.taxSchedule
+            : undefined;
+          if (normalizedVat.registered && !taxSchedule) {
             throw new CategoryStoreError("validation", t("server.vatCountryRequired"));
           }
           const lockDate = current?.lock_date ?? null;

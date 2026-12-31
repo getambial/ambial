@@ -31,16 +31,14 @@ describe("financial-year helpers", () => {
   });
 
   it("derives sensible defaults per business profile", () => {
-    expect(defaultFinancialYearEnd({ countryCode: "GB", businessType: "limited-company" })).toEqual(
+    expect(defaultFinancialYearEnd({ countryCode: "GB", businessType: "uk-ltd" })).toEqual(
       UK_COMPANY_DEFAULT_YEAR_END,
     );
-    expect(defaultFinancialYearEnd({ countryCode: "GB", businessType: "sole-trader" })).toEqual(
+    expect(defaultFinancialYearEnd({ countryCode: "GB", businessType: "uk-sole-trader" })).toEqual(
       UK_TAX_YEAR_END,
     );
     expect(defaultFinancialYearEnd(null)).toEqual(CALENDAR_YEAR_END);
-    expect(defaultReportingCurrency({ countryCode: "GB", businessType: "limited-company" })).toBe(
-      "GBP",
-    );
+    expect(defaultReportingCurrency({ countryCode: "GB", businessType: "uk-ltd" })).toBe("GBP");
     expect(defaultReportingCurrency(null)).toBe("GBP");
   });
 

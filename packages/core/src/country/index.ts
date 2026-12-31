@@ -42,6 +42,8 @@ export type CountryEntityType = Readonly<{
   id: string;
   label: string;
   defaultChartOfAccounts(): ChartOfAccounts;
+  /** Optional entity-specific default fiscal year end (overrides `CountryPack.defaultFiscalYearEnd`). */
+  defaultFiscalYearEnd?: FiscalYearEnd;
   capabilities: EntityCapabilities;
   /** Optional entity-scoped module IDs namespaced by lowercase country code (e.g. "nl:urencriterium"). */
   modules?: readonly string[];
@@ -99,11 +101,13 @@ export type CountryPackRegistry = Readonly<{
   get(countryCode: string): CountryPack | undefined;
   has(countryCode: string): boolean;
   getFields(countryCode: string, scope?: FieldScope): readonly FieldSpec[];
+  getDefaultFiscalYearEnd(countryCode: string, entityTypeId?: string): FiscalYearEnd | undefined;
   getModules(countryCode: string, entityTypeId?: string): readonly string[];
   hasModule(countryCode: string, moduleId: string, entityTypeId?: string): boolean;
 }>;
 
 const DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const ENTITY_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MODULE_ID_RE = /^[a-z]{2}:[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function compareAscii(a: string, b: string): number {
@@ -278,10 +282,15 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
       }
       const entityId = typeof entity.id === "string" ? entity.id.trim() : "";
       const entityLabel = typeof entity.label === "string" ? entity.label.trim() : "";
-      if (!entityId || !entityLabel || typeof entity.defaultChartOfAccounts !== "function") {
+      if (
+        !entityId ||
+        !ENTITY_ID_RE.test(entityId) ||
+        !entityLabel ||
+        typeof entity.defaultChartOfAccounts !== "function"
+      ) {
         throw new CountryPackValidationError(
           "invalid-country-pack",
-          `Entity type on ${pack.countryCode} must define id, label, and defaultChartOfAccounts`,
+          `Entity type on ${pack.countryCode} must define lowercase kebab-case id, label, and defaultChartOfAccounts`,
         );
       }
       if (entityIds.has(entityId)) {
@@ -292,6 +301,14 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
       }
       entityIds.add(entityId);
       const ownerLabel = `${pack.countryCode}.${entityId}`;
+      let frozenEntityFye: FiscalYearEnd | undefined;
+      if (entity.defaultFiscalYearEnd !== undefined) {
+        validateFiscalYearEnd(entity.defaultFiscalYearEnd, ownerLabel);
+        frozenEntityFye = Object.freeze({
+          month: entity.defaultFiscalYearEnd.month,
+          day: entity.defaultFiscalYearEnd.day,
+        });
+      }
       const frozenCapabilities = validateEntityCapabilities(entity.capabilities, ownerLabel);
       const frozenEntityModules = validateModules(entity.modules, pack.countryCode, ownerLabel);
       for (const mod of frozenEntityModules) {
@@ -307,6 +324,7 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
           id: entityId,
           label: entityLabel,
           defaultChartOfAccounts: entity.defaultChartOfAccounts,
+          ...(frozenEntityFye ? { defaultFiscalYearEnd: frozenEntityFye } : {}),
           capabilities: frozenCapabilities,
           modules: frozenEntityModules,
         }),
@@ -397,6 +415,19 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
     return Object.freeze([...packModules, ...entityModules]);
   }
 
+  function getDefaultFiscalYearEnd(
+    countryCode: string,
+    entityTypeId?: string,
+  ): FiscalYearEnd | undefined {
+    const pack = byCode.get(countryCode);
+    if (!pack) return undefined;
+    if (entityTypeId) {
+      const entity = pack.entityTypes.find((item) => item.id === entityTypeId);
+      if (entity?.defaultFiscalYearEnd) return entity.defaultFiscalYearEnd;
+    }
+    return pack.defaultFiscalYearEnd;
+  }
+
   return Object.freeze({
     packs: sorted,
     get(countryCode: string) {
@@ -411,6 +442,7 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
       if (scope === undefined) return pack.fields;
       return Object.freeze(pack.fields.filter((field) => field.scope === scope));
     },
+    getDefaultFiscalYearEnd,
     getModules,
     hasModule(countryCode: string, moduleId: string, entityTypeId?: string) {
       return getModules(countryCode, entityTypeId).includes(moduleId);

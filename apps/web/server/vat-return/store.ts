@@ -11,7 +11,8 @@ import {
   serializeMoney,
 } from "@ambial/core/money";
 import { MAX_RATE_AGE_DAYS } from "@ambial/core/reporting";
-import { calculateUkVatReturn, type UkVatReturnEntry, ukVatSchedule } from "@ambial/countries/gb";
+import { createTaxRate, type TaxTreatment } from "@ambial/core/tax";
+import { calculateUkVatReturn, type UkVatReturnEntry } from "@ambial/countries/gb";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { isFeatureAccessible } from "../../lib/company-capabilities";
@@ -56,6 +57,11 @@ type ExpenseVatRow = {
   net_minor_units: string | null;
   vat_minor_units: string | null;
   reverse_charge_vat_minor_units: string | null;
+  vat_rate_code: string | null;
+  vat_rate_name: string | null;
+  vat_rate_percentage: string | null;
+  vat_treatment: TaxTreatment | null;
+  vat_recoverable: boolean | null;
 };
 
 export function vatReturnStore(
@@ -127,7 +133,8 @@ export function vatReturnStore(
           `SELECT e.transaction_id AS id, 'bank-expense'::text AS source_kind,
              coalesce(e.expense_description, e.description) AS label,
              e.expense_date::text, e.currency, e.minor_units,
-             e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units
+             e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units,
+             e.vat_rate_code, e.vat_rate_name, e.vat_rate_percentage, e.vat_treatment, e.vat_recoverable
            FROM current_statement_expense e
            JOIN statement_transaction t ON t.company_id = e.company_id AND t.id = e.transaction_id
            WHERE e.company_id = $1 AND e.expense_date BETWEEN $2::date AND $3::date
@@ -138,7 +145,8 @@ export function vatReturnStore(
            SELECT p.id, 'personal-expense'::text AS source_kind,
              p.supplier AS label,
              p.expense_date::text, p.currency, p.minor_units::text,
-             p.vat_rate_id, p.net_minor_units::text, p.vat_minor_units::text, p.reverse_charge_vat_minor_units::text
+             p.vat_rate_id, p.net_minor_units::text, p.vat_minor_units::text, p.reverse_charge_vat_minor_units::text,
+             p.vat_rate_code, p.vat_rate_name, p.vat_rate_percentage, p.vat_treatment, p.vat_recoverable
            FROM personal_expense p
            WHERE p.company_id = $1 AND p.expense_date BETWEEN $2::date AND $3::date
              AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id)
@@ -251,8 +259,8 @@ export function vatReturnStore(
         const pendingAudit: VatReturnAuditEntry[] = [];
 
         for (const group of summary.byRate) {
-          const ukRate = ukVatSchedule.get(group.rate.id);
-          if (!ukRate) continue;
+          // Use the immutable TaxRate snapshot persisted on the invoice rather than active schedule lookup.
+          const ukRate = group.rate;
           const netGbp = convertToGbp(group.net, row.terms.issueDate);
           const vatGbp = convertToGbp(group.tax, row.terms.issueDate);
           const rcGbp = convertToGbp(group.reverseChargeTax, row.terms.issueDate);
@@ -325,8 +333,8 @@ export function vatReturnStore(
         const pendingAudit: VatReturnAuditEntry[] = [];
 
         for (const group of summary.byRate) {
-          const ukRate = ukVatSchedule.get(group.rate.id);
-          if (!ukRate) continue;
+          // Use the immutable TaxRate snapshot persisted on the credit note rather than active schedule lookup.
+          const ukRate = group.rate;
           const netGbp = convertToGbp(group.net, row.issue_date);
           const vatGbp = convertToGbp(group.tax, row.issue_date);
           const rcGbp = convertToGbp(group.reverseChargeTax, row.issue_date);
@@ -386,7 +394,12 @@ export function vatReturnStore(
           !row.vat_rate_id ||
           row.net_minor_units === null ||
           row.vat_minor_units === null ||
-          row.reverse_charge_vat_minor_units === null
+          row.reverse_charge_vat_minor_units === null ||
+          !row.vat_rate_code ||
+          !row.vat_rate_name ||
+          row.vat_rate_percentage === null ||
+          !row.vat_treatment ||
+          row.vat_recoverable === null
         ) {
           unratedItems.push({
             sourceKind: row.source_kind,
@@ -397,8 +410,14 @@ export function vatReturnStore(
           });
           continue;
         }
-        const ukRate = ukVatSchedule.get(row.vat_rate_id);
-        if (!ukRate) continue;
+        const ukRate = createTaxRate({
+          id: row.vat_rate_id,
+          code: row.vat_rate_code,
+          name: row.vat_rate_name,
+          percentage: row.vat_rate_percentage,
+          treatment: row.vat_treatment,
+          recoverable: row.vat_recoverable,
+        });
 
         const netOrig = createMoney(BigInt(row.net_minor_units), row.currency);
         const vatOrig = createMoney(BigInt(row.vat_minor_units), row.currency);

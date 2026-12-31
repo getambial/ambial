@@ -48,7 +48,7 @@ function deposit(id: string, currency: "GBP" | "EUR" = "GBP"): ImportedStatement
 const company = {
   id: "studio",
   name: "Example Studio",
-  businessProfile: { countryCode: "GB", businessType: "limited-company" },
+  businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
 } as const;
 function table(rows: ImportedStatementRow[], review = true, onRecorded = vi.fn()) {
   return (

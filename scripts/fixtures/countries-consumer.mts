@@ -15,9 +15,14 @@ const defaultRegistry = createDefaultCountryPackRegistry();
 if (
   defaultRegistry.get("GB")?.defaultCurrency !== "GBP" ||
   defaultRegistry.get("GB")?.taxSystem !== "vat" ||
-  !defaultRegistry.hasModule("GB", "gb:vat-return")
+  !defaultRegistry.hasModule("GB", "gb:vat-return") ||
+  defaultRegistry.getDefaultFiscalYearEnd("GB", "uk-ltd")?.month !== 3 ||
+  defaultRegistry.getDefaultFiscalYearEnd("GB", "uk-sole-trader")?.month !== 4 ||
+  defaultRegistry.getDefaultFiscalYearEnd("GB", "uk-sole-trader")?.day !== 5
 ) {
-  throw new Error("Expected GB pack, VAT system, and gb:vat-return module in default registry.");
+  throw new Error(
+    "Expected GB pack, VAT system, fiscal year ends, and gb:vat-return module in default registry.",
+  );
 }
 if (allCountryPacks.length !== 1) {
   throw new Error("Expected 1 country pack.");

@@ -1,7 +1,7 @@
-import type { CountryEntityType, CountryPack } from "@ambial/core/country";
+import type { CountryEntityType, CountryPack, CountryPackRegistry } from "@ambial/core/country";
 import type { Currency } from "@ambial/core/money";
 import type { BusinessProfile } from "./business-profile";
-import { countryPackRegistry, getCountryPack } from "./country-packs";
+import { countryPackRegistry } from "./country-packs";
 import type { VatSettings } from "./vat";
 
 export const companyRoles = ["owner", "accountant", "bookkeeper", "viewer"] as const;
@@ -100,18 +100,6 @@ export type CompanyCapabilitySubject = Readonly<{
   vatSettings?: VatSettings | null;
 }>;
 
-/**
- * Maps legacy persisted GB business-type strings to their canonical `@ambial/countries` entity IDs.
- * Future countries store their pack's `entityType.id` directly.
- */
-const LEGACY_ENTITY_TYPE_MAP: Readonly<Record<string, Readonly<Record<string, string>>>> =
-  Object.freeze({
-    GB: Object.freeze({
-      "limited-company": "uk-ltd",
-      "sole-trader": "uk-sole-trader",
-    }),
-  });
-
 /** Registered country-pack module IDs that back the dedicated VAT return report. */
 const VAT_RETURN_MODULES: ReadonlySet<string> = new Set(["gb:vat-return"]);
 
@@ -125,13 +113,12 @@ export type ResolvedPackEntity = Readonly<{
  */
 export function resolvePackEntity(
   profile: BusinessProfile | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): ResolvedPackEntity | null {
   if (!profile) return null;
-  const pack = getCountryPack(profile.countryCode);
+  const pack = registry.get(profile.countryCode.trim().toUpperCase());
   if (!pack) return null;
-  const mappedId =
-    LEGACY_ENTITY_TYPE_MAP[pack.countryCode]?.[profile.businessType] ?? profile.businessType;
-  const entity = pack.entityTypes.find((item) => item.id === mappedId);
+  const entity = pack.entityTypes.find((item) => item.id === profile.businessType);
   if (!entity) return null;
   return { pack, entity };
 }
@@ -139,8 +126,12 @@ export function resolvePackEntity(
 /**
  * Resolves the default reporting currency from a company's country pack (falls back to `"GBP"`).
  */
-export function getPackDefaultCurrency(countryCode: string | null | undefined): Currency {
-  return getCountryPack(countryCode)?.defaultCurrency ?? "GBP";
+export function getPackDefaultCurrency(
+  countryCode: string | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
+): Currency {
+  if (!countryCode) return "GBP";
+  return registry.get(countryCode.trim().toUpperCase())?.defaultCurrency ?? "GBP";
 }
 
 export type CompanyCapabilities = Readonly<{
@@ -223,16 +214,22 @@ export function getCompanyCapabilities({
   company,
   role = "owner",
   history = EMPTY_HISTORICAL_SIGNALS,
+  registry = countryPackRegistry,
 }: {
   company: CompanyCapabilitySubject;
   role?: CompanyRole | string | null;
   history?: HistoricalSignals;
+  registry?: CountryPackRegistry;
 }): CompanyCapabilities {
   const normalizedRole = normalizeCompanyRole(role);
-  const resolved = resolvePackEntity(company.businessProfile);
-  const pack = resolved?.pack ?? getCountryPack(company.businessProfile?.countryCode);
+  const resolved = resolvePackEntity(company.businessProfile, registry);
+  const pack =
+    resolved?.pack ??
+    (company.businessProfile?.countryCode
+      ? registry.get(company.businessProfile.countryCode.trim().toUpperCase())
+      : undefined);
   const entity = resolved?.entity ?? null;
-  const modules = pack ? countryPackRegistry.getModules(pack.countryCode, entity?.id) : [];
+  const modules = pack ? registry.getModules(pack.countryCode, entity?.id) : [];
 
   const canWriteBooks = hasCompanyPermission(normalizedRole, "bookkeeping.write");
   const canManageSettings = hasCompanyPermission(normalizedRole, "settings.manage");
@@ -332,9 +329,10 @@ export function canRecordVatOn(
   company: CompanyCapabilitySubject,
   transactionDate: string,
   role: CompanyRole | string | null = "owner",
+  registry: CountryPackRegistry = countryPackRegistry,
 ): boolean {
   if (!isValidIsoCalendarDate(transactionDate)) return false;
-  const caps = getCompanyCapabilities({ company, role });
+  const caps = getCompanyCapabilities({ company, role, registry });
   if (caps.vat.record.status !== "allowed") return false;
   const effectiveFrom = company.vatSettings?.effectiveFrom;
   if (effectiveFrom) {

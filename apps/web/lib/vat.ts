@@ -12,6 +12,11 @@ export type VatSettings = {
 
 export type ExpenseVatBreakdown = {
   vatRateId: string;
+  vatRateCode: string;
+  vatRateName: string;
+  vatRatePercentage: string;
+  vatTreatment: TaxRate["treatment"];
+  vatRecoverable: boolean;
   netMinorUnits: string;
   vatMinorUnits: string;
   reverseChargeVatMinorUnits: string;
@@ -80,6 +85,11 @@ export function computeExpenseVat(gross: Money, rate: TaxRate): ExpenseVatBreakd
   });
   return {
     vatRateId: rate.id,
+    vatRateCode: rate.code,
+    vatRateName: rate.name,
+    vatRatePercentage: rate.percentage,
+    vatTreatment: rate.treatment,
+    vatRecoverable: rate.recoverable,
     netMinorUnits: result.net.minorUnits.toString(),
     vatMinorUnits: result.tax.minorUnits.toString(),
     reverseChargeVatMinorUnits: result.reverseChargeTax.minorUnits.toString(),

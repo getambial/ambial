@@ -1,10 +1,12 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { type BusinessProfile, isBusinessProfile } from "../lib/business-profile";
 import { type CompanyRole, parsePersistedCompanyRole } from "../lib/company-capabilities";
+import { countryPackRegistry } from "../lib/country-packs";
 import { type AppCurrency, isAppCurrency } from "../lib/currencies";
 import {
   defaultFinancialYearEnd,
@@ -13,6 +15,7 @@ import {
   isValidFinancialYearEnd,
 } from "../lib/financial-year";
 import type { VatSettings } from "../lib/vat";
+import { seedCompanyCategories } from "./categories/seed";
 
 export type Company = {
   id: string;
@@ -44,7 +47,7 @@ function mapCompanyRow(row: Omit<Company, "role"> & { role?: string }): Company 
   return role === undefined ? rest : { ...rest, role: parsePersistedCompanyRole(role) };
 }
 
-export function companyStore(database: Pool) {
+export function companyStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
   return {
     async listCompanies(userId: string): Promise<Company[]> {
       const { rows } = await database.query<Omit<Company, "role"> & { role: string }>(
@@ -70,19 +73,19 @@ export function companyStore(database: Pool) {
       businessProfile?: BusinessProfile,
       options?: CreateCompanyOptions,
     ): Promise<Company> {
-      if (businessProfile !== undefined && !isBusinessProfile(businessProfile))
+      if (businessProfile !== undefined && !isBusinessProfile(businessProfile, registry))
         throw new Error(t("server.businessProfileUnsupported"));
       const reportingCurrency =
         options?.reportingCurrency !== undefined
           ? options.reportingCurrency
-          : defaultReportingCurrency(businessProfile);
+          : defaultReportingCurrency(businessProfile, registry);
       if (!isAppCurrency(reportingCurrency)) {
         throw new Error(t("server.reportingCurrencyInvalid"));
       }
       const financialYearEnd =
         options?.financialYearEnd !== undefined
           ? options.financialYearEnd
-          : defaultFinancialYearEnd(businessProfile);
+          : defaultFinancialYearEnd(businessProfile, registry);
       if (!isValidFinancialYearEnd(financialYearEnd)) {
         throw new Error(t("server.financialYearEndInvalid"));
       }
@@ -121,6 +124,7 @@ export function companyStore(database: Pool) {
           "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
           [company.id, userId],
         );
+        await seedCompanyCategories(connection, company.id, company.businessProfile, registry);
         await connection.query("COMMIT");
         return company;
       } catch (error) {

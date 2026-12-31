@@ -57,7 +57,7 @@ maybeDescribe("Generic bank CSV import, classification and balance sheet", () =>
 
     const company = await companies.createCompany(ownerId, "Starling Studio Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
 
     const mapping: CsvColumnMapping = {
@@ -186,7 +186,7 @@ maybeDescribe("Generic bank CSV import, classification and balance sheet", () =>
     const statements = statementStore(database);
     const company = await companies.createCompany(ownerId, "Monzo Studio Ltd", {
       countryCode: "GB",
-      businessType: "limited-company",
+      businessType: "uk-ltd",
     });
     const mapping: CsvColumnMapping = {
       accountName: "Monzo GBP",

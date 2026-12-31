@@ -164,7 +164,8 @@ export async function insertExpense(
          SET active = true, evidence_hash = $3, approved_by = $4, approved_at = CURRENT_TIMESTAMP,
              expense_description = $5, vat_rate_id = $6, net_minor_units = $7, vat_minor_units = $8,
              reverse_charge_vat_minor_units = $9, bank_rule_id = $10, bank_rule_name = $11,
-             auto_approved = $12
+             auto_approved = $12, vat_rate_code = $13, vat_rate_name = $14,
+             vat_rate_percentage = $15, vat_treatment = $16, vat_recoverable = $17
          WHERE company_id = $1 AND transaction_id = $2`,
         [
           companyId,
@@ -179,6 +180,11 @@ export async function insertExpense(
           bankRuleId,
           bankRuleName,
           autoApproved,
+          vat?.vatRateCode ?? null,
+          vat?.vatRateName ?? null,
+          vat?.vatRatePercentage ?? null,
+          vat?.vatTreatment ?? null,
+          vat?.vatRecoverable ?? null,
         ],
       );
       if (latest.to_category !== input.category) {
@@ -223,7 +229,8 @@ export async function insertExpense(
              approved_at = CURRENT_TIMESTAMP, expense_description = $6,
              vat_rate_id = $7, net_minor_units = $8, vat_minor_units = $9,
              reverse_charge_vat_minor_units = $10, bank_rule_id = $11, bank_rule_name = $12,
-             auto_approved = $13
+             auto_approved = $13, vat_rate_code = $14, vat_rate_name = $15,
+             vat_rate_percentage = $16, vat_treatment = $17, vat_recoverable = $18
          WHERE company_id = $1 AND transaction_id = $2`,
         [
           companyId,
@@ -239,6 +246,11 @@ export async function insertExpense(
           bankRuleId,
           bankRuleName,
           autoApproved,
+          vat?.vatRateCode ?? null,
+          vat?.vatRateName ?? null,
+          vat?.vatRatePercentage ?? null,
+          vat?.vatTreatment ?? null,
+          vat?.vatRecoverable ?? null,
         ],
       );
     }
@@ -248,8 +260,9 @@ export async function insertExpense(
          transaction_id, company_id, evidence_hash, category, currency, minor_units,
          expense_date, description, approved_by, expense_description,
          vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
-         bank_rule_id, bank_rule_name, auto_approved
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+         bank_rule_id, bank_rule_name, auto_approved,
+         vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
       [
         input.transactionId,
         companyId,
@@ -268,6 +281,11 @@ export async function insertExpense(
         bankRuleId,
         bankRuleName,
         autoApproved,
+        vat?.vatRateCode ?? null,
+        vat?.vatRateName ?? null,
+        vat?.vatRatePercentage ?? null,
+        vat?.vatTreatment ?? null,
+        vat?.vatRecoverable ?? null,
       ],
     );
   }
