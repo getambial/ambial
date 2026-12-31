@@ -144,6 +144,18 @@ FROM _ambial_0039_known_vat_rates k
 WHERE r.vat_rate_id = k.vat_rate_id
   AND r.vat_rate_code IS NULL;
 
+-- Align legacy reversal timestamps that lost sub-millisecond precision when copied through JS Date
+-- before migration 0039, so existing reversed expenses remain cleanly reapprovable.
+UPDATE statement_expense_reversal r
+SET originally_approved_at = e.approved_at
+FROM statement_expense e
+WHERE NOT e.active
+  AND r.company_id = e.company_id
+  AND r.transaction_id = e.transaction_id
+  AND r.originally_approved_by = e.approved_by
+  AND r.originally_approved_at <> e.approved_at
+  AND date_trunc('milliseconds', e.approved_at) = r.originally_approved_at;
+
 ALTER TABLE statement_expense_reversal ENABLE TRIGGER statement_expense_reversal_immutable;
 
 DROP TABLE _ambial_0039_known_vat_rates;
@@ -304,9 +316,10 @@ ALTER TABLE statement_expense_reversal
     )
   );
 
--- Protect persisted tax snapshot columns and approval identity against silent in-place mutation.
--- Replacing an expense row on reactivation (OLD.active = false -> NEW.active = true) requires
--- both a strictly newer approved_at timestamp and an immutable reversal matching the previous approval.
+-- Protect persisted tax snapshot columns, approval identity, and active transitions against
+-- silent in-place mutation. Both deactivation (OLD.active = true -> NEW.active = false) and
+-- reactivation (OLD.active = false -> NEW.active = true) require an immutable reversal matching
+-- the previous approval; reactivation also requires a strictly newer approved_at timestamp.
 CREATE OR REPLACE FUNCTION prevent_booked_expense_vat_snapshot_mutation()
 RETURNS trigger AS $$
 DECLARE
@@ -321,6 +334,7 @@ DECLARE
     OR NEW.vat_treatment IS DISTINCT FROM OLD.vat_treatment
     OR NEW.vat_recoverable IS DISTINCT FROM OLD.vat_recoverable
   );
+  has_matching_reversal boolean;
 BEGIN
   IF NOT (NOT OLD.active AND NEW.active) THEN
     IF NEW.approved_at IS DISTINCT FROM OLD.approved_at
@@ -331,18 +345,32 @@ BEGIN
     IF vat_changed THEN
       RAISE EXCEPTION 'VAT snapshot columns on statement_expense are immutable; reverse and reapprove instead';
     END IF;
+    IF OLD.active AND NOT NEW.active THEN
+      SELECT EXISTS (
+        SELECT 1
+        FROM statement_expense_reversal r
+        WHERE r.company_id = OLD.company_id
+          AND r.transaction_id = OLD.transaction_id
+          AND r.originally_approved_by = OLD.approved_by
+          AND r.originally_approved_at = OLD.approved_at
+      ) INTO has_matching_reversal;
+      IF NOT has_matching_reversal THEN
+        RAISE EXCEPTION 'Deactivating statement_expense requires an immutable reversal for the current approval';
+      END IF;
+    END IF;
   ELSE
     IF NEW.approved_at <= OLD.approved_at THEN
       RAISE EXCEPTION 'Reactivating statement_expense requires a newer approved_at timestamp';
     END IF;
-    IF NOT EXISTS (
+    SELECT EXISTS (
       SELECT 1
       FROM statement_expense_reversal r
       WHERE r.company_id = OLD.company_id
         AND r.transaction_id = OLD.transaction_id
         AND r.originally_approved_by = OLD.approved_by
         AND r.originally_approved_at = OLD.approved_at
-    ) THEN
+    ) INTO has_matching_reversal;
+    IF NOT has_matching_reversal THEN
       RAISE EXCEPTION 'Reactivating statement_expense requires an immutable reversal for the previous approval';
     END IF;
   END IF;

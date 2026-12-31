@@ -410,10 +410,6 @@ export function bankTreatmentStore(
           throw new BankTreatmentError("conflict", t("server.expenseNotFoundToReverse"));
         }
         await client.query(
-          "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
-          [companyId, input.transactionId],
-        );
-        await client.query(
           `INSERT INTO statement_expense_reversal (
              id, company_id, transaction_id, previous_category, previous_category_name,
              previous_description, evidence_hash, currency, minor_units, expense_date,
@@ -446,6 +442,10 @@ export function bankTreatmentStore(
             expense.vat_treatment,
             expense.vat_recoverable,
           ],
+        );
+        await client.query(
+          "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
+          [companyId, input.transactionId],
         );
       });
     },

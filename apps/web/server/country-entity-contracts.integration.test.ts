@@ -1159,7 +1159,7 @@ describe.skipIf(!databaseUrl)(
         constraint: "statement_expense_vat_treatment_amounts_check",
       });
 
-      // Immutability triggers block in-place mutation AND unreversed deactivate->reactivate bypasses
+      // Immutability triggers block in-place mutation AND unreversed deactivation
       await expect(
         database.query(
           "UPDATE statement_expense SET vat_rate_name = 'Tampered' WHERE company_id = $1 AND transaction_id = $2",
@@ -1167,22 +1167,14 @@ describe.skipIf(!databaseUrl)(
         ),
       ).rejects.toThrow(/immutable/i);
 
-      // Direct deactivation without recording a statement_expense_reversal cannot unlock VAT snapshot mutation!
-      await database.query(
-        "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
-        [company.id, txHistoric.id],
-      );
+      // Direct deactivation without recording a matching statement_expense_reversal is immediately rejected!
       await expect(
         database.query(
-          `UPDATE statement_expense
-           SET active = true,
-               approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
-               vat_recoverable = false
-           WHERE company_id = $1 AND transaction_id = $2`,
+          "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
           [company.id, txHistoric.id],
         ),
       ).rejects.toThrow(/immutable reversal/i);
-      // Nor can an older reversal authorise a second unreversed reactivation after a genuine reapproval
+      // Nor can an older reversal authorise deactivating a subsequent approval without a fresh reversal
       await expenses.recordExpense(owner, company.id, {
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
@@ -1190,17 +1182,9 @@ describe.skipIf(!databaseUrl)(
         categoryName: cat.name,
         vatRateId: ukVatRates.standard20.id,
       });
-      await database.query(
-        "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
-        [company.id, txStd.id],
-      );
       await expect(
         database.query(
-          `UPDATE statement_expense
-           SET active = true,
-               approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
-               vat_recoverable = false
-           WHERE company_id = $1 AND transaction_id = $2`,
+          "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
           [company.id, txStd.id],
         ),
       ).rejects.toThrow(/immutable reversal/i);
@@ -1352,7 +1336,42 @@ describe.skipIf(!databaseUrl)(
           [rcPeId, jpyPeId, kwdPeId, ltdId, u, randomUUID(), randomUUID(), randomUUID()],
         );
 
+        // Pre-0039 reversed bank expense whose reversal lost sub-millisecond precision via JS Date
+        const preCsv = [
+          HEADER,
+          "2026-04-10,legacy-rev-tx,CARD_PAYMENT,COMPLETED,Legacy Vendor,,Main GBP,GBP,-50.00,-50.00,GBP,-50.00,0.00,GBP,950.00,",
+        ].join("\n");
+        const cleanStmts = statementStore(cleanDb);
+        const prePrev = await cleanStmts.preview(u, ltdId, preCsv);
+        await cleanStmts.confirm(u, ltdId, preCsv, prePrev.fileHash);
+        const preTx = (await cleanStmts.listTransactions(u, ltdId))[0];
+        if (!preTx) throw new Error("Expected pre-0039 tx");
+        await cleanDb.query(
+          `INSERT INTO statement_expense (
+             company_id, transaction_id, category, evidence_hash, currency, minor_units,
+             expense_date, description, approved_by, approved_at, active
+           ) VALUES ($1,$2,'office',$3,'GBP','5000','2026-04-10','Legacy Vendor',$4,'2026-04-10T12:00:00.123456Z'::timestamptz,false)`,
+          [ltdId, preTx.id, preTx.evidenceHash, u],
+        );
+        await cleanDb.query(
+          `INSERT INTO statement_expense_reversal (
+             id, company_id, transaction_id, previous_category, previous_category_name,
+             evidence_hash, currency, minor_units, expense_date,
+             originally_approved_by, originally_approved_at, reason, reversed_by
+           ) VALUES ($1,$2,$3,'office','Office & communications',$4,'GBP','5000','2026-04-10',$5,'2026-04-10T12:00:00.123000Z'::timestamptz,'Pre-0039 reversal',$5)`,
+          [randomUUID(), ltdId, preTx.id, preTx.evidenceHash, u],
+        );
+
         await migrate(cleanDb);
+
+        // Legacy reversed expense with sub-millisecond drift aligns on 0039 and reapproves cleanly!
+        const reapprovedLegacy = await expenseStore(cleanDb).recordExpense(u, ltdId, {
+          transactionId: preTx.id,
+          evidenceHash: preTx.evidenceHash,
+          category: "office",
+          categoryName: "Office & communications",
+        });
+        expect(reapprovedLegacy.category).toBe("office");
 
         const migratedCompanies = await cleanDb.query<{
           id: string;
