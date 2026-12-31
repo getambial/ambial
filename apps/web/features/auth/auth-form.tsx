@@ -23,11 +23,9 @@ const authErrors = new Map<string, MessageKey>([
 
 export function AuthForm({
   mode,
-  demoEnabled = false,
   signUpOpen = true,
 }: {
   mode: "login" | "signup";
-  demoEnabled?: boolean;
   signUpOpen?: boolean;
 }) {
   const router = useRouter();
@@ -113,13 +111,6 @@ export function AuthForm({
           {signup ? t("auth.createAccount") : t("auth.signIn")}
         </Button>
       </form>
-      {!signup && demoEnabled ? (
-        <form action="/app/api/demo" method="post">
-          <Button type="submit" variant="secondary" className="w-full" disabled={pending}>
-            {t("auth.tryLiveDemo")}
-          </Button>
-        </form>
-      ) : null}
       {signup || signUpOpen ? (
         <p className="text-center text-muted-foreground">
           {signup ? t("auth.alreadyHaveAnAccount") : t("auth.newToAmbial")}

@@ -9,7 +9,7 @@ export async function migrate(database) {
   const connection = await database.connect();
   try {
     await connection.query("BEGIN");
-    // Advisory lock namespace 524561: key 1 = schema migrations, key 42 = demo workspace seed.
+    // Advisory lock namespace 524561: key 1 = schema migrations.
     await connection.query("SELECT pg_advisory_xact_lock(524561, 1)");
     await connection.query(
       `CREATE TABLE IF NOT EXISTS ambial_migration (

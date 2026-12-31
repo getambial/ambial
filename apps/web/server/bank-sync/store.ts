@@ -18,7 +18,6 @@ import {
 } from "../../lib/bank-sync";
 import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
 import { companyReadOnly, companyTransaction } from "../company-transaction";
-import { DEMO_EMAIL } from "../demo/seed";
 import { BankSyncCryptoError, decryptCredentials, encryptCredentials } from "./crypto";
 import { ingestBankTransactions, ingestStripePayoutBatches } from "./ingest";
 import { getBankConnector } from "./registry";
@@ -183,27 +182,6 @@ function toRunView(row: RunRow): BankSyncRunView {
     startedAt: row.started_at.toISOString(),
     finishedAt: row.finished_at.toISOString(),
   };
-}
-
-async function isCompanySharedDemo(client: PoolClient, companyId: string): Promise<boolean> {
-  const res = await client.query(
-    `SELECT 1
-     FROM company_member m
-     JOIN "user" u ON u.id = m.user_id
-     WHERE m.company_id = $1 AND lower(u.email) = lower($2)
-     LIMIT 1`,
-    [companyId, DEMO_EMAIL],
-  );
-  return res.rows.length > 0;
-}
-
-async function assertNotSharedDemo(client: PoolClient, companyId: string): Promise<void> {
-  if (await isCompanySharedDemo(client, companyId)) {
-    throw new BankSyncError(
-      "validation",
-      "Live bank feeds cannot be connected to the shared public demo workspace.",
-    );
-  }
 }
 
 async function recordBalanceObservation(
@@ -500,7 +478,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
   ): Promise<BankSyncResultView> {
     // 1) Read connection, company reporting currency and accounts inside a short membership-checked transaction.
     const loaded = await readOnly(actorUserId, companyId, async (client) => {
-      await assertNotSharedDemo(client, companyId);
       const companyRes = await client.query<{ reporting_currency: string }>(
         "SELECT reporting_currency FROM company WHERE id = $1",
         [companyId],
@@ -611,7 +588,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
         // 3) Commit ingested rows, monotonic cursors, unresolved boundaries and audit run under company FOR UPDATE.
         return await scoped(actorUserId, companyId, async (client) => {
-          await assertNotSharedDemo(client, companyId);
           await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
           const connCheck = await client.query<{
             id: string;
@@ -896,7 +872,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           };
 
       return await scoped(actorUserId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const connCheck = await client.query<{
           id: string;
@@ -1215,10 +1190,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       return readOnly(userId, companyId, (client) => queryConnectionViews(client, companyId));
     },
 
-    async isSharedDemoWorkspace(userId: string, companyId: string): Promise<boolean> {
-      return readOnly(userId, companyId, (client) => isCompanySharedDemo(client, companyId));
-    },
-
     async connectTokenFeed(
       userId: string,
       companyId: string,
@@ -1246,9 +1217,8 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           : DEFAULT_INITIAL_SYNC_DAYS;
       const requestedLabel = typeof input.displayName === "string" ? input.displayName.trim() : "";
 
-      // Verify membership, block shared public demo and read reporting currency BEFORE any outbound HTTP call.
+      // Verify membership and read reporting currency BEFORE any outbound HTTP call.
       const reportingCurrency = await readOnly(userId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         const res = await client.query<{ reporting_currency: string }>(
           "SELECT reporting_currency FROM company WHERE id = $1",
           [companyId],
@@ -1290,7 +1260,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       const nextSyncAt = new Date(createdAt.getTime() + DEFAULT_SYNC_INTERVAL_MINUTES * 60_000);
 
       await scoped(userId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         await client.query(
           `INSERT INTO bank_connection (
@@ -1362,7 +1331,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       }
 
       const existing = await readOnly(userId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         const companyRes = await client.query<{ reporting_currency: string }>(
           "SELECT reporting_currency FROM company WHERE id = $1",
           [companyId],
@@ -1486,7 +1454,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       const capturedRevision = existing.conn.credentials_revision;
 
       await scoped(userId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const live = await client.query<{ id: string; credentials_revision: number }>(
           `SELECT id, credentials_revision
@@ -1585,7 +1552,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       enabled: boolean,
     ): Promise<void> {
       return scoped(userId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const res = await client.query(
           `UPDATE bank_connection_account a
@@ -1619,7 +1585,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       connectionId: string,
     ): Promise<void> {
       return scoped(userId, companyId, async (client) => {
-        await assertNotSharedDemo(client, companyId);
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const disconnectedAt = now();
         const res = await client.query(
@@ -1681,12 +1646,6 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                  AND (bc.next_sync_at IS NULL OR bc.next_sync_at <= $1)
                  AND (bc.lease_expires_at IS NULL OR bc.lease_expires_at <= $1)
                  AND NOT (bc.id = ANY($4::text[]))
-                 AND NOT EXISTS (
-                   SELECT 1
-                   FROM company_member m
-                   JOIN "user" u ON u.id = m.user_id
-                   WHERE m.company_id = bc.company_id AND lower(u.email) = lower($5)
-                 )
                ORDER BY bc.next_sync_at NULLS FIRST, bc.id
                LIMIT 1
                FOR UPDATE SKIP LOCKED
@@ -1697,7 +1656,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
              FROM due
              WHERE bc.id = due.id
              RETURNING bc.id, bc.company_id, bc.created_by, bc.credentials_revision`,
-            [claimTime, leaseToken, leaseUntil, [...attemptedIds], DEMO_EMAIL],
+            [claimTime, leaseToken, leaseUntil, [...attemptedIds]],
           );
           await client.query("COMMIT");
           claimed = res.rows[0] ?? null;

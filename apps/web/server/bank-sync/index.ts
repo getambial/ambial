@@ -14,10 +14,6 @@ export function listBankConnections(userId: string, companyId: string) {
   return bankSyncStore(getDatabase()).listConnections(userId, companyId);
 }
 
-export function isSharedDemoWorkspace(userId: string, companyId: string) {
-  return bankSyncStore(getDatabase()).isSharedDemoWorkspace(userId, companyId);
-}
-
 export function connectBankTokenFeed(
   userId: string,
   companyId: string,

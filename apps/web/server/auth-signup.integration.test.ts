@@ -3,7 +3,6 @@ import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { migrate } from "../scripts/migrate.mjs";
 import { createAuth, isSignUpOpen, withSignUpGate } from "./auth";
-import { DEMO_EMAIL } from "./demo/seed";
 
 vi.mock("server-only", () => ({}));
 
@@ -17,12 +16,7 @@ describe.skipIf(!databaseUrl)("Auth env vars and self-hoster signup gate", () =>
   const database = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
 
   const envBackup: Record<string, string | undefined> = {};
-  const envKeys = [
-    "AMBIAL_SECRET",
-    "AMBIAL_URL",
-    "AMBIAL_ALLOW_SIGNUP",
-    "AMBIAL_DEMO_ENABLED",
-  ] as const;
+  const envKeys = ["AMBIAL_SECRET", "AMBIAL_URL", "AMBIAL_ALLOW_SIGNUP"] as const;
 
   beforeAll(async () => {
     await admin.query(`CREATE SCHEMA ${schema}`);
@@ -40,7 +34,6 @@ describe.skipIf(!databaseUrl)("Auth env vars and self-hoster signup gate", () =>
     process.env.AMBIAL_SECRET = VALID_SECRET;
     process.env.AMBIAL_URL = VALID_URL;
     delete process.env.AMBIAL_ALLOW_SIGNUP;
-    delete process.env.AMBIAL_DEMO_ENABLED;
     await database.query('TRUNCATE "user" CASCADE');
   });
 
@@ -128,39 +121,6 @@ describe.skipIf(!databaseUrl)("Auth env vars and self-hoster signup gate", () =>
     expect(results.filter((r) => r === "closed")).toHaveLength(2);
     const users = await database.query('SELECT email FROM "user"');
     expect(users.rowCount).toBe(1);
-  });
-
-  it("still permits seeding the demo user when AMBIAL_DEMO_ENABLED=true", async () => {
-    process.env.AMBIAL_DEMO_ENABLED = "true";
-    const auth = createAuth(database);
-
-    await auth.api.signUpEmail({
-      body: {
-        email: "owner@example.test",
-        password: "correct-horse-battery-staple",
-        name: "Owner",
-      },
-    });
-    expect(await isSignUpOpen(database)).toBe(false);
-
-    const demo = await auth.api.signUpEmail({
-      body: {
-        email: DEMO_EMAIL,
-        password: "correct-horse-battery-staple",
-        name: "Alex Demo",
-      },
-    });
-    expect(demo.user.email).toBe(DEMO_EMAIL);
-
-    await expect(
-      auth.api.signUpEmail({
-        body: {
-          email: "stranger@example.test",
-          password: "correct-horse-battery-staple",
-          name: "Stranger",
-        },
-      }),
-    ).rejects.toThrow(/registration is closed/i);
   });
 
   it("keeps signup open for multiple users when AMBIAL_ALLOW_SIGNUP=true", async () => {

@@ -5,7 +5,6 @@ import { migrate } from "../../scripts/migrate.mjs";
 import { balanceSheetStore } from "../balance-sheet/store";
 import { categoryStore } from "../categories/store";
 import { companyStore } from "../company-store";
-import { DEMO_EMAIL } from "../demo/seed";
 import { expenseStore } from "../expenses/store";
 import { statementStore } from "../imports/statement-store";
 import { openingBalanceStore } from "../opening-balances/store";
@@ -45,24 +44,13 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
 
   const user = randomUUID();
   const outsider = randomUUID();
-  const demoUser = randomUUID();
 
   beforeAll(async () => {
     await admin.query(`CREATE SCHEMA ${schema}`);
     await migrate(database);
     await database.query(
-      'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($4, $5, $6, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($7, $8, $9, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
-      [
-        user,
-        "Founder",
-        "sync-owner@example.test",
-        outsider,
-        "Outsider",
-        "sync-other@example.test",
-        demoUser,
-        "Demo",
-        DEMO_EMAIL,
-      ],
+      'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($4, $5, $6, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [user, "Founder", "sync-owner@example.test", outsider, "Outsider", "sync-other@example.test"],
     );
   });
 
@@ -70,24 +58,6 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
     await database.end();
     await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     await admin.end();
-  });
-
-  it("blocks live feeds on the shared public demo before any outbound HTTP call", async () => {
-    const demoCompany = await companies.createCompany(demoUser, "Shared Demo Ltd", gbLtd);
-    const fetcher = vi.fn<typeof fetch>();
-    const sync = bankSyncStore(database, {
-      fetcher,
-      encryptionSecret: ENCRYPTION_SECRET,
-    });
-
-    expect(await sync.isSharedDemoWorkspace(demoUser, demoCompany.id)).toBe(true);
-    await expect(
-      sync.connectTokenFeed(demoUser, demoCompany.id, {
-        connectorId: "starling",
-        token: "real-starling-pat-secret",
-      }),
-    ).rejects.toMatchObject({ code: "validation" });
-    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("reconciles opening balance against observed balances, rejects stale balances on failed balance fetch, preserves historical valuations after later syncs and disconnect, and recovers locked rows reopened > 14 days later", async () => {

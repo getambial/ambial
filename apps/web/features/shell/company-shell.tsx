@@ -9,14 +9,12 @@ export function CompanyShell({
   companies,
   email,
   pendingReviewCount = 0,
-  isDemo = false,
   children,
 }: {
   company: ShellCompany;
   companies: { id: string; name: string }[];
   email: string;
   pendingReviewCount?: number;
-  isDemo?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -35,14 +33,6 @@ export function CompanyShell({
           <Sidebar />
         </aside>
         <main id="main" className="min-h-dvh min-w-0 bg-card print:min-h-0">
-          {isDemo ? (
-            <div
-              role="status"
-              className="border-b border-border bg-subtle px-5 py-2 text-caption text-muted-foreground sm:px-8 print:hidden"
-            >
-              {t("company.demoWorkspaceBanner", { companyName: company.name })}
-            </div>
-          ) : null}
           {children}
         </main>
       </div>

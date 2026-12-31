@@ -22,6 +22,5 @@ export default {
   alreadyHaveAnAccount: "Already have an account? ",
   newToAmbial: "New to Ambial? ",
   createAnAccount: "Create an account",
-  tryLiveDemo: "Try live demo",
   ambialHome: "Ambial home",
 } as const;
