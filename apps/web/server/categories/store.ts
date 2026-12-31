@@ -7,12 +7,13 @@ import { companyTransaction } from "../company-transaction";
 import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
-import { resolvePackEntity } from "../../lib/company-capabilities";
+import { getCompanyCapabilities, resolvePackEntity } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import { isAppCurrency } from "../../lib/currencies";
 import { isValidFinancialYearEnd } from "../../lib/financial-year";
 import { formatDate } from "../../lib/format";
 import { isVatSettings } from "../../lib/vat";
+import { reconcileSystemCategoriesForProfile } from "./seed";
 
 import { StoreError } from "@/server/store-error";
 
@@ -92,6 +93,10 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
     ): Promise<CompanySettingsInput> {
       return scoped(userId, companyId, async (client) => {
         const saved: CompanySettingsInput = {};
+        // Always lock the parent `company` row first so concurrent settings mutations
+        // (categories-only vs combined profile/VAT/categories saves) acquire locks in one order.
+        await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
+        let reconciledProfile: { countryCode: string; businessType: string } | null = null;
         if (input.businessProfile !== undefined) {
           if (!isBusinessProfile(input.businessProfile, registry))
             throw new CategoryStoreError("validation", t("server.businessProfileUnsupported"));
@@ -99,10 +104,9 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
             country_code: string | null;
             business_type: string | null;
             vat_registered: boolean;
-          }>(
-            "SELECT country_code, business_type, vat_registered FROM company WHERE id = $1 FOR UPDATE",
-            [companyId],
-          );
+          }>("SELECT country_code, business_type, vat_registered FROM company WHERE id = $1", [
+            companyId,
+          ]);
           const previousRow = currentProfile.rows[0];
           const previousProfile =
             previousRow?.country_code && previousRow.business_type
@@ -111,14 +115,17 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
                   businessType: previousRow.business_type,
                 }
               : null;
-          if (
-            previousProfile &&
-            (previousProfile.countryCode !== input.businessProfile.countryCode ||
-              previousProfile.businessType !== input.businessProfile.businessType)
-          ) {
-            const prevEntity = resolvePackEntity(previousProfile, registry)?.entity ?? null;
-            const nextEntity = resolvePackEntity(input.businessProfile, registry)?.entity ?? null;
-            if (prevEntity?.capabilities.directorLoan && !nextEntity?.capabilities.directorLoan) {
+          const profileChanged =
+            !previousProfile ||
+            previousProfile.countryCode !== input.businessProfile.countryCode ||
+            previousProfile.businessType !== input.businessProfile.businessType;
+          if (profileChanged) {
+            const nextResolved = resolvePackEntity(input.businessProfile, registry);
+            const nextEntity = nextResolved?.entity ?? null;
+            const nextPack = nextResolved?.pack ?? null;
+            // Enforce destination capability compatibility on both initial confirmation
+            // (including legacy unconfirmed companies) and profile switches.
+            if (!nextEntity?.capabilities.directorLoan) {
               const loanRecords = await client.query<{ has_records: boolean }>(
                 `SELECT (
                   EXISTS (SELECT 1 FROM active_director_loan_advance WHERE company_id = $1)
@@ -133,7 +140,7 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
             }
-            if (prevEntity?.capabilities.dividends && !nextEntity?.capabilities.dividends) {
+            if (!nextEntity?.capabilities.dividends) {
               const dividendRecords = await client.query<{ has_records: boolean }>(
                 `SELECT EXISTS (
                   SELECT 1 FROM active_statement_treatment
@@ -145,7 +152,7 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
             }
-            if (prevEntity?.capabilities.ownerEquity && !nextEntity?.capabilities.ownerEquity) {
+            if (!nextEntity?.capabilities.ownerEquity) {
               const soleRecords = await client.query<{ has_records: boolean }>(
                 `SELECT EXISTS (
                   SELECT 1 FROM active_statement_treatment
@@ -157,7 +164,11 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
             }
-            if (previousProfile.countryCode !== input.businessProfile.countryCode) {
+            const countryChanged =
+              previousProfile !== null &&
+              previousProfile.countryCode !== input.businessProfile.countryCode;
+            const losesVatSupport = nextPack?.taxSystem !== "vat";
+            if (countryChanged || losesVatSupport) {
               if (previousRow?.vat_registered) {
                 throw new CategoryStoreError("conflict", t("server.businessProfileSwitchConflict"));
               }
@@ -209,6 +220,9 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
             countryCode: input.businessProfile.countryCode,
             businessType: input.businessProfile.businessType,
           };
+          if (profileChanged) {
+            reconciledProfile = saved.businessProfile;
+          }
         }
         if (input.vatSettings !== undefined) {
           if (!isVatSettings(input.vatSettings)) {
@@ -220,21 +234,26 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
           };
           const companyRow = await client.query<{
             country_code: string | null;
+            business_type: string | null;
             vat_registered: boolean;
             vat_effective_from: string | null;
             lock_date: string | null;
           }>(
-            `SELECT country_code, vat_registered, vat_effective_from::text,
+            `SELECT country_code, business_type, vat_registered, vat_effective_from::text,
                     to_jsonb(c)->>'books_locked_through' AS lock_date
-             FROM company c WHERE c.id = $1 FOR UPDATE`,
+             FROM company c WHERE c.id = $1`,
             [companyId],
           );
           const current = companyRow.rows[0];
-          const countryCode = current?.country_code ?? null;
-          const taxSchedule = countryCode
-            ? registry.get(countryCode.trim().toUpperCase())?.taxSchedule
-            : undefined;
-          if (normalizedVat.registered && !taxSchedule) {
+          const currentProfile =
+            current?.country_code && current?.business_type
+              ? { countryCode: current.country_code, businessType: current.business_type }
+              : null;
+          const vatCaps = getCompanyCapabilities({
+            company: { businessProfile: currentProfile },
+            registry,
+          });
+          if (normalizedVat.registered && !vatCaps.vat.supported) {
             throw new CategoryStoreError("validation", t("server.vatCountryRequired"));
           }
           const lockDate = current?.lock_date ?? null;
@@ -272,7 +291,7 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
             lock_date: string | null;
           }>(
             `SELECT reporting_currency, to_jsonb(c)->>'books_locked_through' AS lock_date
-             FROM company c WHERE c.id = $1 FOR UPDATE`,
+             FROM company c WHERE c.id = $1`,
             [companyId],
           );
           const current = companyRow.rows[0];
@@ -293,7 +312,6 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
           if (!isValidFinancialYearEnd(input.financialYearEnd)) {
             throw new CategoryStoreError("validation", t("server.financialYearEndInvalid"));
           }
-          await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
           await client.query(
             "UPDATE company SET financial_year_end_month = $2, financial_year_end_day = $3 WHERE id = $1",
             [companyId, input.financialYearEnd.month, input.financialYearEnd.day],
@@ -355,6 +373,17 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
           const revision = updated.rows[0]?.revision;
           if (revision === undefined) throw new Error("Category save failed.");
           saved.categories = { revision, items };
+        }
+        if (reconciledProfile) {
+          const reconciled = await reconcileSystemCategoriesForProfile(
+            client,
+            companyId,
+            reconciledProfile,
+            registry,
+          );
+          if (reconciled) {
+            saved.categories = reconciled;
+          }
         }
         if (input.seller !== undefined)
           saved.seller = await persistSeller(client, companyId, input.seller);

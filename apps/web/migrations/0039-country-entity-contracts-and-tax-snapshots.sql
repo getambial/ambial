@@ -40,63 +40,118 @@ ALTER TABLE statement_expense
     CHECK (vat_treatment IS NULL OR vat_treatment IN ('standard', 'reduced', 'zero', 'exempt', 'reverse-charge', 'outside-scope')),
   ADD COLUMN IF NOT EXISTS vat_recoverable boolean NULL;
 
-UPDATE statement_expense
+ALTER TABLE personal_expense
+  ADD COLUMN IF NOT EXISTS vat_rate_code text NULL CHECK (vat_rate_code IS NULL OR btrim(vat_rate_code) <> ''),
+  ADD COLUMN IF NOT EXISTS vat_rate_name text NULL CHECK (vat_rate_name IS NULL OR btrim(vat_rate_name) <> ''),
+  ADD COLUMN IF NOT EXISTS vat_rate_percentage text NULL
+    CHECK (vat_rate_percentage IS NULL OR vat_rate_percentage ~ '^(0|[1-9][0-9]*)(\.[0-9]+)?$'),
+  ADD COLUMN IF NOT EXISTS vat_treatment text NULL
+    CHECK (vat_treatment IS NULL OR vat_treatment IN ('standard', 'reduced', 'zero', 'exempt', 'reverse-charge', 'outside-scope')),
+  ADD COLUMN IF NOT EXISTS vat_recoverable boolean NULL;
+
+ALTER TABLE statement_expense_reversal
+  ADD COLUMN IF NOT EXISTS vat_rate_code text NULL CHECK (vat_rate_code IS NULL OR btrim(vat_rate_code) <> ''),
+  ADD COLUMN IF NOT EXISTS vat_rate_name text NULL CHECK (vat_rate_name IS NULL OR btrim(vat_rate_name) <> ''),
+  ADD COLUMN IF NOT EXISTS vat_rate_percentage text NULL
+    CHECK (vat_rate_percentage IS NULL OR vat_rate_percentage ~ '^(0|[1-9][0-9]*)(\.[0-9]+)?$'),
+  ADD COLUMN IF NOT EXISTS vat_treatment text NULL
+    CHECK (vat_treatment IS NULL OR vat_treatment IN ('standard', 'reduced', 'zero', 'exempt', 'reverse-charge', 'outside-scope')),
+  ADD COLUMN IF NOT EXISTS vat_recoverable boolean NULL;
+
+-- Single authoritative mapping for known historical UK VAT rates. Any unmapped rate ID
+-- aborts migration rather than manufacturing accounting semantics.
+CREATE TEMP TABLE _ambial_0039_known_vat_rates (
+  vat_rate_id text PRIMARY KEY,
+  vat_rate_code text NOT NULL,
+  vat_rate_name text NOT NULL,
+  vat_rate_percentage text NOT NULL,
+  vat_treatment text NOT NULL,
+  vat_recoverable boolean NOT NULL
+);
+
+INSERT INTO _ambial_0039_known_vat_rates (
+  vat_rate_id, vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
+) VALUES
+  ('uk-std-20', 'STD20', 'Standard rate (20%)', '20', 'standard', true),
+  ('uk-red-5', 'RED5', 'Reduced rate (5%)', '5', 'reduced', true),
+  ('uk-zero', 'ZERO', 'Zero rated (0%)', '0', 'zero', true),
+  ('uk-exempt', 'EXEMPT', 'Exempt', '0', 'exempt', false),
+  ('uk-rc-20', 'RC20', 'Reverse charge (20%)', '20', 'reverse-charge', true),
+  ('uk-rc-5', 'RC5', 'Reverse charge (5%)', '5', 'reverse-charge', true),
+  ('uk-oos', 'OOS', 'Outside the scope of UK VAT', '0', 'outside-scope', false);
+
+DO $$
+DECLARE
+  unknown_rates text;
+BEGIN
+  SELECT string_agg(DISTINCT format('%s (%s)', tbl, rate_id), ', ' ORDER BY format('%s (%s)', tbl, rate_id))
+  INTO unknown_rates
+  FROM (
+    SELECT 'statement_expense' AS tbl, vat_rate_id AS rate_id
+    FROM statement_expense
+    WHERE vat_rate_id IS NOT NULL AND vat_rate_code IS NULL
+    UNION ALL
+    SELECT 'personal_expense' AS tbl, vat_rate_id AS rate_id
+    FROM personal_expense
+    WHERE vat_rate_id IS NOT NULL AND vat_rate_code IS NULL
+    UNION ALL
+    SELECT 'statement_expense_reversal' AS tbl, vat_rate_id AS rate_id
+    FROM statement_expense_reversal
+    WHERE vat_rate_id IS NOT NULL AND vat_rate_code IS NULL
+  ) pending
+  WHERE NOT EXISTS (
+    SELECT 1 FROM _ambial_0039_known_vat_rates k WHERE k.vat_rate_id = pending.rate_id
+  );
+
+  IF unknown_rates IS NOT NULL THEN
+    RAISE EXCEPTION 'Migration 0039 aborted: unmapped historical vat_rate_id values found (%). Backfill explicit tax snapshot metadata before applying this migration.', unknown_rates;
+  END IF;
+END
+$$;
+
+UPDATE statement_expense e
 SET
-  vat_rate_code = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'STD20'
-    WHEN 'uk-red-5' THEN 'RED5'
-    WHEN 'uk-zero' THEN 'ZERO'
-    WHEN 'uk-exempt' THEN 'EXEMPT'
-    WHEN 'uk-rc-20' THEN 'RC20'
-    WHEN 'uk-rc-5' THEN 'RC5'
-    WHEN 'uk-oos' THEN 'OOS'
-    ELSE upper(vat_rate_id)
-  END,
-  vat_rate_name = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'Standard rate (20%)'
-    WHEN 'uk-red-5' THEN 'Reduced rate (5%)'
-    WHEN 'uk-zero' THEN 'Zero rated (0%)'
-    WHEN 'uk-exempt' THEN 'Exempt'
-    WHEN 'uk-rc-20' THEN 'Reverse charge (20%)'
-    WHEN 'uk-rc-5' THEN 'Reverse charge (5%)'
-    WHEN 'uk-oos' THEN 'Outside the scope of UK VAT'
-    ELSE vat_rate_id
-  END,
-  vat_rate_percentage = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN '20'
-    WHEN 'uk-red-5' THEN '5'
-    WHEN 'uk-zero' THEN '0'
-    WHEN 'uk-exempt' THEN '0'
-    WHEN 'uk-rc-20' THEN '20'
-    WHEN 'uk-rc-5' THEN '5'
-    WHEN 'uk-oos' THEN '0'
-    ELSE '0'
-  END,
-  vat_treatment = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'standard'
-    WHEN 'uk-red-5' THEN 'reduced'
-    WHEN 'uk-zero' THEN 'zero'
-    WHEN 'uk-exempt' THEN 'exempt'
-    WHEN 'uk-rc-20' THEN 'reverse-charge'
-    WHEN 'uk-rc-5' THEN 'reverse-charge'
-    WHEN 'uk-oos' THEN 'outside-scope'
-    ELSE 'outside-scope'
-  END,
-  vat_recoverable = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN true
-    WHEN 'uk-red-5' THEN true
-    WHEN 'uk-zero' THEN true
-    WHEN 'uk-exempt' THEN false
-    WHEN 'uk-rc-20' THEN true
-    WHEN 'uk-rc-5' THEN true
-    WHEN 'uk-oos' THEN false
-    ELSE false
-  END
-WHERE vat_rate_id IS NOT NULL
-  AND vat_rate_code IS NULL;
+  vat_rate_code = k.vat_rate_code,
+  vat_rate_name = k.vat_rate_name,
+  vat_rate_percentage = k.vat_rate_percentage,
+  vat_treatment = k.vat_treatment,
+  vat_recoverable = k.vat_recoverable
+FROM _ambial_0039_known_vat_rates k
+WHERE e.vat_rate_id = k.vat_rate_id
+  AND e.vat_rate_code IS NULL;
+
+UPDATE personal_expense p
+SET
+  vat_rate_code = k.vat_rate_code,
+  vat_rate_name = k.vat_rate_name,
+  vat_rate_percentage = k.vat_rate_percentage,
+  vat_treatment = k.vat_treatment,
+  vat_recoverable = k.vat_recoverable
+FROM _ambial_0039_known_vat_rates k
+WHERE p.vat_rate_id = k.vat_rate_id
+  AND p.vat_rate_code IS NULL;
+
+ALTER TABLE statement_expense_reversal DISABLE TRIGGER statement_expense_reversal_immutable;
+
+UPDATE statement_expense_reversal r
+SET
+  vat_rate_code = k.vat_rate_code,
+  vat_rate_name = k.vat_rate_name,
+  vat_rate_percentage = k.vat_rate_percentage,
+  vat_treatment = k.vat_treatment,
+  vat_recoverable = k.vat_recoverable
+FROM _ambial_0039_known_vat_rates k
+WHERE r.vat_rate_id = k.vat_rate_id
+  AND r.vat_rate_code IS NULL;
+
+ALTER TABLE statement_expense_reversal ENABLE TRIGGER statement_expense_reversal_immutable;
+
+DROP TABLE _ambial_0039_known_vat_rates;
 
 ALTER TABLE statement_expense
   DROP CONSTRAINT IF EXISTS statement_expense_vat_fields_all_or_none,
+  DROP CONSTRAINT IF EXISTS statement_expense_vat_zero_treatment_percentage,
+  DROP CONSTRAINT IF EXISTS statement_expense_vat_treatment_amounts_check,
   ADD CONSTRAINT statement_expense_vat_fields_all_or_none CHECK (
     num_nonnulls(
       vat_rate_id,
@@ -114,74 +169,41 @@ ALTER TABLE statement_expense
     vat_treatment IS NULL
     OR vat_treatment NOT IN ('zero', 'exempt', 'outside-scope')
     OR vat_rate_percentage::numeric = 0
+  ),
+  ADD CONSTRAINT statement_expense_vat_treatment_amounts_check CHECK (
+    vat_treatment IS NULL
+    OR (
+      CASE vat_treatment
+        WHEN 'reverse-charge' THEN
+          vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'zero' THEN
+          vat_minor_units::numeric = 0
+          AND reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'exempt' THEN
+          vat_minor_units::numeric = 0
+          AND reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'outside-scope' THEN
+          vat_minor_units::numeric = 0
+          AND reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'standard' THEN
+          reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric + vat_minor_units::numeric = minor_units::numeric
+        WHEN 'reduced' THEN
+          reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric + vat_minor_units::numeric = minor_units::numeric
+        ELSE false
+      END
+    )
   );
 
 ALTER TABLE personal_expense
-  ADD COLUMN IF NOT EXISTS vat_rate_code text NULL CHECK (vat_rate_code IS NULL OR btrim(vat_rate_code) <> ''),
-  ADD COLUMN IF NOT EXISTS vat_rate_name text NULL CHECK (vat_rate_name IS NULL OR btrim(vat_rate_name) <> ''),
-  ADD COLUMN IF NOT EXISTS vat_rate_percentage text NULL
-    CHECK (vat_rate_percentage IS NULL OR vat_rate_percentage ~ '^(0|[1-9][0-9]*)(\.[0-9]+)?$'),
-  ADD COLUMN IF NOT EXISTS vat_treatment text NULL
-    CHECK (vat_treatment IS NULL OR vat_treatment IN ('standard', 'reduced', 'zero', 'exempt', 'reverse-charge', 'outside-scope')),
-  ADD COLUMN IF NOT EXISTS vat_recoverable boolean NULL;
-
-UPDATE personal_expense
-SET
-  vat_rate_code = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'STD20'
-    WHEN 'uk-red-5' THEN 'RED5'
-    WHEN 'uk-zero' THEN 'ZERO'
-    WHEN 'uk-exempt' THEN 'EXEMPT'
-    WHEN 'uk-rc-20' THEN 'RC20'
-    WHEN 'uk-rc-5' THEN 'RC5'
-    WHEN 'uk-oos' THEN 'OOS'
-    ELSE upper(vat_rate_id)
-  END,
-  vat_rate_name = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'Standard rate (20%)'
-    WHEN 'uk-red-5' THEN 'Reduced rate (5%)'
-    WHEN 'uk-zero' THEN 'Zero rated (0%)'
-    WHEN 'uk-exempt' THEN 'Exempt'
-    WHEN 'uk-rc-20' THEN 'Reverse charge (20%)'
-    WHEN 'uk-rc-5' THEN 'Reverse charge (5%)'
-    WHEN 'uk-oos' THEN 'Outside the scope of UK VAT'
-    ELSE vat_rate_id
-  END,
-  vat_rate_percentage = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN '20'
-    WHEN 'uk-red-5' THEN '5'
-    WHEN 'uk-zero' THEN '0'
-    WHEN 'uk-exempt' THEN '0'
-    WHEN 'uk-rc-20' THEN '20'
-    WHEN 'uk-rc-5' THEN '5'
-    WHEN 'uk-oos' THEN '0'
-    ELSE '0'
-  END,
-  vat_treatment = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'standard'
-    WHEN 'uk-red-5' THEN 'reduced'
-    WHEN 'uk-zero' THEN 'zero'
-    WHEN 'uk-exempt' THEN 'exempt'
-    WHEN 'uk-rc-20' THEN 'reverse-charge'
-    WHEN 'uk-rc-5' THEN 'reverse-charge'
-    WHEN 'uk-oos' THEN 'outside-scope'
-    ELSE 'outside-scope'
-  END,
-  vat_recoverable = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN true
-    WHEN 'uk-red-5' THEN true
-    WHEN 'uk-zero' THEN true
-    WHEN 'uk-exempt' THEN false
-    WHEN 'uk-rc-20' THEN true
-    WHEN 'uk-rc-5' THEN true
-    WHEN 'uk-oos' THEN false
-    ELSE false
-  END
-WHERE vat_rate_id IS NOT NULL
-  AND vat_rate_code IS NULL;
-
-ALTER TABLE personal_expense
   DROP CONSTRAINT IF EXISTS personal_expense_vat_fields_all_or_none,
+  DROP CONSTRAINT IF EXISTS personal_expense_vat_zero_treatment_percentage,
+  DROP CONSTRAINT IF EXISTS personal_expense_vat_treatment_amounts_check,
   ADD CONSTRAINT personal_expense_vat_fields_all_or_none CHECK (
     num_nonnulls(
       vat_rate_id,
@@ -199,78 +221,41 @@ ALTER TABLE personal_expense
     vat_treatment IS NULL
     OR vat_treatment NOT IN ('zero', 'exempt', 'outside-scope')
     OR vat_rate_percentage::numeric = 0
+  ),
+  ADD CONSTRAINT personal_expense_vat_treatment_amounts_check CHECK (
+    vat_treatment IS NULL
+    OR (
+      CASE vat_treatment
+        WHEN 'reverse-charge' THEN
+          vat_minor_units = 0
+          AND net_minor_units = minor_units
+        WHEN 'zero' THEN
+          vat_minor_units = 0
+          AND reverse_charge_vat_minor_units = 0
+          AND net_minor_units = minor_units
+        WHEN 'exempt' THEN
+          vat_minor_units = 0
+          AND reverse_charge_vat_minor_units = 0
+          AND net_minor_units = minor_units
+        WHEN 'outside-scope' THEN
+          vat_minor_units = 0
+          AND reverse_charge_vat_minor_units = 0
+          AND net_minor_units = minor_units
+        WHEN 'standard' THEN
+          reverse_charge_vat_minor_units = 0
+          AND net_minor_units + vat_minor_units = minor_units
+        WHEN 'reduced' THEN
+          reverse_charge_vat_minor_units = 0
+          AND net_minor_units + vat_minor_units = minor_units
+        ELSE false
+      END
+    )
   );
 
 ALTER TABLE statement_expense_reversal
-  ADD COLUMN IF NOT EXISTS vat_rate_code text NULL CHECK (vat_rate_code IS NULL OR btrim(vat_rate_code) <> ''),
-  ADD COLUMN IF NOT EXISTS vat_rate_name text NULL CHECK (vat_rate_name IS NULL OR btrim(vat_rate_name) <> ''),
-  ADD COLUMN IF NOT EXISTS vat_rate_percentage text NULL
-    CHECK (vat_rate_percentage IS NULL OR vat_rate_percentage ~ '^(0|[1-9][0-9]*)(\.[0-9]+)?$'),
-  ADD COLUMN IF NOT EXISTS vat_treatment text NULL
-    CHECK (vat_treatment IS NULL OR vat_treatment IN ('standard', 'reduced', 'zero', 'exempt', 'reverse-charge', 'outside-scope')),
-  ADD COLUMN IF NOT EXISTS vat_recoverable boolean NULL;
-
-ALTER TABLE statement_expense_reversal DISABLE TRIGGER statement_expense_reversal_immutable;
-
-UPDATE statement_expense_reversal
-SET
-  vat_rate_code = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'STD20'
-    WHEN 'uk-red-5' THEN 'RED5'
-    WHEN 'uk-zero' THEN 'ZERO'
-    WHEN 'uk-exempt' THEN 'EXEMPT'
-    WHEN 'uk-rc-20' THEN 'RC20'
-    WHEN 'uk-rc-5' THEN 'RC5'
-    WHEN 'uk-oos' THEN 'OOS'
-    ELSE upper(vat_rate_id)
-  END,
-  vat_rate_name = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'Standard rate (20%)'
-    WHEN 'uk-red-5' THEN 'Reduced rate (5%)'
-    WHEN 'uk-zero' THEN 'Zero rated (0%)'
-    WHEN 'uk-exempt' THEN 'Exempt'
-    WHEN 'uk-rc-20' THEN 'Reverse charge (20%)'
-    WHEN 'uk-rc-5' THEN 'Reverse charge (5%)'
-    WHEN 'uk-oos' THEN 'Outside the scope of UK VAT'
-    ELSE vat_rate_id
-  END,
-  vat_rate_percentage = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN '20'
-    WHEN 'uk-red-5' THEN '5'
-    WHEN 'uk-zero' THEN '0'
-    WHEN 'uk-exempt' THEN '0'
-    WHEN 'uk-rc-20' THEN '20'
-    WHEN 'uk-rc-5' THEN '5'
-    WHEN 'uk-oos' THEN '0'
-    ELSE '0'
-  END,
-  vat_treatment = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN 'standard'
-    WHEN 'uk-red-5' THEN 'reduced'
-    WHEN 'uk-zero' THEN 'zero'
-    WHEN 'uk-exempt' THEN 'exempt'
-    WHEN 'uk-rc-20' THEN 'reverse-charge'
-    WHEN 'uk-rc-5' THEN 'reverse-charge'
-    WHEN 'uk-oos' THEN 'outside-scope'
-    ELSE 'outside-scope'
-  END,
-  vat_recoverable = CASE vat_rate_id
-    WHEN 'uk-std-20' THEN true
-    WHEN 'uk-red-5' THEN true
-    WHEN 'uk-zero' THEN true
-    WHEN 'uk-exempt' THEN false
-    WHEN 'uk-rc-20' THEN true
-    WHEN 'uk-rc-5' THEN true
-    WHEN 'uk-oos' THEN false
-    ELSE false
-  END
-WHERE vat_rate_id IS NOT NULL
-  AND vat_rate_code IS NULL;
-
-ALTER TABLE statement_expense_reversal ENABLE TRIGGER statement_expense_reversal_immutable;
-
-ALTER TABLE statement_expense_reversal
   DROP CONSTRAINT IF EXISTS statement_expense_reversal_vat_fields_all_or_none,
+  DROP CONSTRAINT IF EXISTS statement_expense_reversal_vat_zero_treatment_percentage,
+  DROP CONSTRAINT IF EXISTS statement_expense_reversal_vat_treatment_amounts_check,
   ADD CONSTRAINT statement_expense_reversal_vat_fields_all_or_none CHECK (
     num_nonnulls(
       vat_rate_id,
@@ -288,7 +273,90 @@ ALTER TABLE statement_expense_reversal
     vat_treatment IS NULL
     OR vat_treatment NOT IN ('zero', 'exempt', 'outside-scope')
     OR vat_rate_percentage::numeric = 0
+  ),
+  ADD CONSTRAINT statement_expense_reversal_vat_treatment_amounts_check CHECK (
+    vat_treatment IS NULL
+    OR (
+      CASE vat_treatment
+        WHEN 'reverse-charge' THEN
+          vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'zero' THEN
+          vat_minor_units::numeric = 0
+          AND reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'exempt' THEN
+          vat_minor_units::numeric = 0
+          AND reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'outside-scope' THEN
+          vat_minor_units::numeric = 0
+          AND reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric = minor_units::numeric
+        WHEN 'standard' THEN
+          reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric + vat_minor_units::numeric = minor_units::numeric
+        WHEN 'reduced' THEN
+          reverse_charge_vat_minor_units::numeric = 0
+          AND net_minor_units::numeric + vat_minor_units::numeric = minor_units::numeric
+        ELSE false
+      END
+    )
   );
+
+-- Protect persisted tax snapshot columns against silent in-place mutation.
+-- Reapproving a previously reversed bank expense (OLD.active = false -> NEW.active = true)
+-- is the only permitted transition that may replace statement_expense tax snapshot fields.
+CREATE OR REPLACE FUNCTION prevent_booked_expense_vat_snapshot_mutation()
+RETURNS trigger AS $$
+BEGIN
+  IF NOT (NOT OLD.active AND NEW.active) AND (
+    NEW.vat_rate_id IS DISTINCT FROM OLD.vat_rate_id
+    OR NEW.net_minor_units IS DISTINCT FROM OLD.net_minor_units
+    OR NEW.vat_minor_units IS DISTINCT FROM OLD.vat_minor_units
+    OR NEW.reverse_charge_vat_minor_units IS DISTINCT FROM OLD.reverse_charge_vat_minor_units
+    OR NEW.vat_rate_code IS DISTINCT FROM OLD.vat_rate_code
+    OR NEW.vat_rate_name IS DISTINCT FROM OLD.vat_rate_name
+    OR NEW.vat_rate_percentage IS DISTINCT FROM OLD.vat_rate_percentage
+    OR NEW.vat_treatment IS DISTINCT FROM OLD.vat_treatment
+    OR NEW.vat_recoverable IS DISTINCT FROM OLD.vat_recoverable
+  ) THEN
+    RAISE EXCEPTION 'VAT snapshot columns on statement_expense are immutable; reverse and reapprove instead';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS statement_expense_vat_snapshot_immutable ON statement_expense;
+CREATE TRIGGER statement_expense_vat_snapshot_immutable
+  BEFORE UPDATE ON statement_expense
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_booked_expense_vat_snapshot_mutation();
+
+CREATE OR REPLACE FUNCTION prevent_personal_expense_vat_snapshot_mutation()
+RETURNS trigger AS $$
+BEGIN
+  IF NEW.vat_rate_id IS DISTINCT FROM OLD.vat_rate_id
+    OR NEW.net_minor_units IS DISTINCT FROM OLD.net_minor_units
+    OR NEW.vat_minor_units IS DISTINCT FROM OLD.vat_minor_units
+    OR NEW.reverse_charge_vat_minor_units IS DISTINCT FROM OLD.reverse_charge_vat_minor_units
+    OR NEW.vat_rate_code IS DISTINCT FROM OLD.vat_rate_code
+    OR NEW.vat_rate_name IS DISTINCT FROM OLD.vat_rate_name
+    OR NEW.vat_rate_percentage IS DISTINCT FROM OLD.vat_rate_percentage
+    OR NEW.vat_treatment IS DISTINCT FROM OLD.vat_treatment
+    OR NEW.vat_recoverable IS DISTINCT FROM OLD.vat_recoverable
+  THEN
+    RAISE EXCEPTION 'VAT snapshot columns on personal_expense are immutable; reverse the expense instead';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS personal_expense_vat_snapshot_immutable ON personal_expense;
+CREATE TRIGGER personal_expense_vat_snapshot_immutable
+  BEFORE UPDATE ON personal_expense
+  FOR EACH ROW
+  EXECUTE FUNCTION prevent_personal_expense_vat_snapshot_mutation();
 
 CREATE OR REPLACE VIEW current_statement_expense AS
 SELECT e.transaction_id, e.company_id, e.evidence_hash,

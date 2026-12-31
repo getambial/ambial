@@ -147,9 +147,13 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
     await expect(loans.recordDirectorLoan(user, company.id, input)).rejects.toMatchObject({
       code: "validation",
     });
-    expect(
-      await settings.saveCompanySettings(user, company.id, { businessProfile: profile }),
-    ).toEqual({ businessProfile: profile });
+    const confirmed = await settings.saveCompanySettings(user, company.id, {
+      businessProfile: profile,
+    });
+    expect(confirmed.businessProfile).toEqual(profile);
+    expect(confirmed.categories?.items.find((item) => item.id === "payroll")?.name).toBe(
+      "Director salary & payroll",
+    );
     expect((await companies.getCompany(user, company.id))?.businessProfile).toEqual(profile);
     expect(
       (

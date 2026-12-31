@@ -1,8 +1,9 @@
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { InvoiceLineTax } from "@ambial/core/invoices";
 import type { Currency, Money, SerializedMoney } from "@ambial/core/money";
 import { calculateLineTax, type TaxRate, type TaxSchedule } from "@ambial/core/tax";
 import type { UkVatReturnDirection } from "@ambial/countries/gb";
-import { getCountryPack } from "./country-packs";
+import { countryPackRegistry } from "./country-packs";
 import type { ReportPeriod } from "./reports";
 
 export type VatSettings = {
@@ -39,24 +40,33 @@ export function isVatSettings(value: unknown): value is VatSettings {
 
 export function getCountryTaxSchedule(
   countryCode: string | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): TaxSchedule | undefined {
-  return getCountryPack(countryCode)?.taxSchedule;
+  if (!countryCode) return undefined;
+  return registry.get(countryCode.trim().toUpperCase())?.taxSchedule;
 }
 
-export function getCountryVatRates(countryCode: string | null | undefined): readonly TaxRate[] {
-  return getCountryTaxSchedule(countryCode)?.rates ?? [];
+export function getCountryVatRates(
+  countryCode: string | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
+): readonly TaxRate[] {
+  return getCountryTaxSchedule(countryCode, registry)?.rates ?? [];
 }
 
 export function getCountryVatRate(
   countryCode: string | null | undefined,
   rateId: string | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): TaxRate | undefined {
   if (!rateId) return undefined;
-  return getCountryTaxSchedule(countryCode)?.get(rateId);
+  return getCountryTaxSchedule(countryCode, registry)?.get(rateId);
 }
 
-export function defaultSalesVatRate(countryCode: string | null | undefined): TaxRate | undefined {
-  const rates = getCountryVatRates(countryCode);
+export function defaultSalesVatRate(
+  countryCode: string | null | undefined,
+  registry: CountryPackRegistry = countryPackRegistry,
+): TaxRate | undefined {
+  const rates = getCountryVatRates(countryCode, registry);
   return rates.find((rate) => rate.treatment === "standard") ?? rates[0];
 }
 

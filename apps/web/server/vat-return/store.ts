@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { CountryPackRegistry } from "@ambial/core/country";
 import { type FxRateInput, createFxRateTable, tryConvertMoney } from "@ambial/core/fx";
 import { type Invoice, invoiceCurrency, invoiceTaxSummary } from "@ambial/core/invoices";
 import {
@@ -11,12 +12,12 @@ import {
   serializeMoney,
 } from "@ambial/core/money";
 import { MAX_RATE_AGE_DAYS } from "@ambial/core/reporting";
-import { createTaxRate, type TaxTreatment } from "@ambial/core/tax";
+import { createTaxRate, type TaxRate, type TaxTreatment } from "@ambial/core/tax";
 import { calculateUkVatReturn, type UkVatReturnEntry } from "@ambial/countries/gb";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { isFeatureAccessible } from "../../lib/company-capabilities";
-import { resolveAddressCountryCode } from "../../lib/country-packs";
+import { countryPackRegistry, resolveAddressCountryCode } from "../../lib/country-packs";
 import { isEcbBackedCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { ReportPeriod } from "../../lib/reports";
@@ -71,6 +72,7 @@ export function vatReturnStore(
     from: string,
     to: string,
   ) => Promise<readonly FxRateInput[]> = loadEcbRates,
+  registry: CountryPackRegistry = countryPackRegistry,
 ) {
   return {
     async loadUkVatReturn(
@@ -103,8 +105,15 @@ export function vatReturnStore(
         );
         const company = membership.rows[0];
         if (!company) throw new InvoiceStoreError("not-found", t("server.companyUnavailable"));
-        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId);
-        if (!capabilities || !isFeatureAccessible(capabilities.vat.report)) {
+        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId, registry);
+        const isUkFilingJurisdiction =
+          company.country_code === null ||
+          (company.country_code === "GB" && capabilities?.modules.includes("gb:vat-return"));
+        if (
+          !capabilities ||
+          !isUkFilingJurisdiction ||
+          !isFeatureAccessible(capabilities.vat.report)
+        ) {
           throw new InvoiceStoreError("not-found", t("server.companyUnavailable"));
         }
         if (!isValidDateRange(period, "9999-12-31")) {
@@ -238,6 +247,48 @@ export function vatReturnStore(
       const unratedItems: VatReturnUnratedItem[] = [];
       const missingFxItems: VatReturnMissingFxItem[] = [];
 
+      // Distinct historical snapshots that share a rate ID (e.g. after a schedule display-name
+      // rename or recoverability change) get separate internal aggregation IDs for the period
+      // calculator while preserving the original rate ID in audit rows.
+      const rateVariantsById = new Map<string, Map<string, TaxRate>>();
+      const usedCalculatorRateIds = new Set<string>();
+      function resolveCalculatorRate(rate: TaxRate): TaxRate {
+        const fingerprint = JSON.stringify([
+          rate.code,
+          rate.name,
+          rate.percentage,
+          rate.treatment,
+          rate.recoverable,
+        ]);
+        let variants = rateVariantsById.get(rate.id);
+        if (!variants) {
+          variants = new Map();
+          rateVariantsById.set(rate.id, variants);
+        }
+        const existing = variants.get(fingerprint);
+        if (existing) return existing;
+        let candidateId = rate.id;
+        let suffix = variants.size + 1;
+        while (usedCalculatorRateIds.has(candidateId)) {
+          candidateId = `${rate.id}#v${suffix}`;
+          suffix += 1;
+        }
+        usedCalculatorRateIds.add(candidateId);
+        const resolved =
+          candidateId === rate.id
+            ? rate
+            : createTaxRate({
+                id: candidateId,
+                code: rate.code,
+                name: rate.name,
+                percentage: rate.percentage,
+                treatment: rate.treatment,
+                recoverable: rate.recoverable,
+              });
+        variants.set(fingerprint, resolved);
+        return resolved;
+      }
+
       for (const row of snapshot.invoices) {
         const currency = invoiceCurrency(row.terms);
         const summary = invoiceTaxSummary(row.terms);
@@ -274,7 +325,7 @@ export function vatReturnStore(
             id: entryId,
             date: row.terms.issueDate,
             direction: "sale",
-            rate: ukRate,
+            rate: resolveCalculatorRate(ukRate),
             net: netGbp.gbp,
             tax: vatGbp.gbp,
             ...(rcGbp.gbp.minorUnits > 0n ? { reverseChargeTax: rcGbp.gbp } : {}),
@@ -351,7 +402,7 @@ export function vatReturnStore(
             id: entryId,
             date: row.issue_date,
             direction: "sale",
-            rate: ukRate,
+            rate: resolveCalculatorRate(ukRate),
             net: negatedNet,
             tax: negatedVat,
             ...(negatedRc.minorUnits !== 0n ? { reverseChargeTax: negatedRc } : {}),
@@ -441,7 +492,7 @@ export function vatReturnStore(
           id: entryId,
           date: row.expense_date,
           direction: "purchase",
-          rate: ukRate,
+          rate: resolveCalculatorRate(ukRate),
           net: netGbp.gbp,
           tax: vatGbp.gbp,
           ...(rcGbp.gbp.minorUnits > 0n ? { reverseChargeTax: rcGbp.gbp } : {}),

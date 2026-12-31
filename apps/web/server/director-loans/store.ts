@@ -1,9 +1,11 @@
 import { readLoanReport } from "./report";
 import { t } from "@/i18n/server";
 import "server-only";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { SerializedMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
 import { isFeatureAccessible } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   PreviewDirectorLoanRepaymentInput,
   RecordDirectorLoanRepaymentInput,
@@ -25,7 +27,10 @@ export { DirectorLoanError } from "./error";
 export type { RecordDirectorLoanInput } from "./record";
 export type { ReverseDirectorLoanInput } from "./reverse";
 
-export function directorLoanStore(database: Pool) {
+export function directorLoanStore(
+  database: Pool,
+  registry: CountryPackRegistry = countryPackRegistry,
+) {
   const scoped = companyTransaction(
     database,
     () => new DirectorLoanError("not-found", t("server.companyUnavailable")),
@@ -45,7 +50,7 @@ export function directorLoanStore(database: Pool) {
     listDirectorLoanTotals,
     loadDirectorLoanReport(userId: string, companyId: string, asOf: string) {
       return scoped(userId, companyId, async (client) => {
-        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId);
+        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId, registry);
         if (!capabilities || !isFeatureAccessible(capabilities.directorLoans.report)) {
           throw new DirectorLoanError("not-found", t("server.companyUnavailable"));
         }
@@ -54,12 +59,12 @@ export function directorLoanStore(database: Pool) {
     },
     async recordDirectorLoan(userId: string, companyId: string, input: RecordDirectorLoanInput) {
       return scoped(userId, companyId, (client) =>
-        recordDirectorLoans(client, userId, companyId, [input]),
+        recordDirectorLoans(client, userId, companyId, [input], registry),
       );
     },
     async recordDirectorLoans(userId: string, companyId: string, items: RecordDirectorLoanInput[]) {
       return scoped(userId, companyId, (client) =>
-        recordDirectorLoans(client, userId, companyId, items),
+        recordDirectorLoans(client, userId, companyId, items, registry),
       );
     },
     async previewDirectorLoanRepayment(
@@ -68,7 +73,7 @@ export function directorLoanStore(database: Pool) {
       input: PreviewDirectorLoanRepaymentInput,
     ) {
       return scoped(userId, companyId, (client) =>
-        previewDirectorLoanRepayment(client, userId, companyId, input),
+        previewDirectorLoanRepayment(client, userId, companyId, input, registry),
       );
     },
     async recordDirectorLoanRepayment(
@@ -77,7 +82,7 @@ export function directorLoanStore(database: Pool) {
       input: RecordDirectorLoanRepaymentInput,
     ) {
       return scoped(userId, companyId, (client) =>
-        recordDirectorLoanRepayment(client, userId, companyId, input),
+        recordDirectorLoanRepayment(client, userId, companyId, input, registry),
       );
     },
     async reverseDirectorLoanAdvance(

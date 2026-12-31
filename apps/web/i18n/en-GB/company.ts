@@ -3,7 +3,7 @@ export default {
   selectACountry: "Select a country",
   businessType: "Business type",
   selectABusinessType: "Select a business type",
-  supportedBusinessHint: "Ambial currently supports UK limited companies and sole traders.",
+  supportedBusinessHint: "Currently supported countries: {countries}.",
   companyName: "Company name",
   companyNameHint: "Use the name you want to see in your books.",
   createCompany: "Create company",

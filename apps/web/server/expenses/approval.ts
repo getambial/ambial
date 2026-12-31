@@ -2,10 +2,12 @@ import { t } from "@/i18n/server";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import { type Money, serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import { isBusinessProfile } from "../../lib/business-profile";
 import { canRecordVatOn, type CompanyRole } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import {
   type ApprovedExpense,
   MAX_EXPENSE_DESCRIPTION_LENGTH,
@@ -64,6 +66,7 @@ export async function resolveExpenseVat(
   vatRateId: string | undefined,
   expenseDate: string,
   role: CompanyRole,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<ExpenseVatBreakdown | null> {
   if (vatRateId === undefined) return null;
   if (typeof vatRateId !== "string") {
@@ -88,7 +91,7 @@ export async function resolveExpenseVat(
     company?.country_code && company?.business_type
       ? { countryCode: company.country_code, businessType: company.business_type }
       : null;
-  const businessProfile = isBusinessProfile(candidate) ? candidate : null;
+  const businessProfile = isBusinessProfile(candidate, registry) ? candidate : null;
   if (
     !company ||
     !canRecordVatOn(
@@ -101,11 +104,12 @@ export async function resolveExpenseVat(
       },
       expenseDate,
       role,
+      registry,
     )
   ) {
     throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
   }
-  const rate = getCountryVatRate(company.country_code, trimmed);
+  const rate = getCountryVatRate(company.country_code, trimmed, registry);
   if (!rate) {
     throw new ExpenseStoreError("validation", t("server.vatRateInvalid"));
   }
@@ -128,6 +132,7 @@ export async function insertExpense(
   categoryName: string,
   ruleAttribution: ExpenseRuleAttribution | undefined,
   role: CompanyRole,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<ApprovedExpense> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
@@ -138,6 +143,7 @@ export async function insertExpense(
     input.vatRateId,
     row.evidence.completedDate,
     role,
+    registry,
   );
   const serialized = serializeMoney(amount);
   const bankRuleId = ruleAttribution?.ruleId ?? null;

@@ -1,11 +1,14 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import { deserializeMoney } from "@ambial/core/money";
 import type { Currency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
-import { type BusinessProfile, supportsOwnerEquity } from "../../lib/business-profile";
+import { isBusinessProfile } from "../../lib/business-profile";
+import { type CompanyRole, getCompanyCapabilities } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import {
   type BankTreatment,
@@ -17,8 +20,6 @@ import {
   type ReverseBankTreatmentInput,
 } from "../../lib/treatments";
 import { companyTransaction } from "../company-transaction";
-import { requireLoanBusinessProfile } from "../director-loans/account";
-import { DirectorLoanError } from "../director-loans/error";
 import { activeExpenseCategory, ExpenseStoreError } from "../expenses/approval";
 import { findActiveClassification } from "../imports/classification-guard";
 import { eligibleBankTreatments } from "../imports/statement-treatment";
@@ -45,31 +46,48 @@ function validateReason(reason: unknown): string {
   return trimmed;
 }
 
-async function requireUkLtdProfile(client: PoolClient, companyId: string) {
-  try {
-    await requireLoanBusinessProfile(client, companyId);
-  } catch (error) {
-    if (error instanceof DirectorLoanError) {
-      throw new BankTreatmentError("validation", t("server.treatmentDividendProfileRequired"));
+async function loadCompanyProfileLocked(
+  client: PoolClient,
+  companyId: string,
+  registry: CountryPackRegistry,
+) {
+  const result = await client.query<{
+    country_code: string | null;
+    business_type: string | null;
+  }>("SELECT country_code, business_type FROM company WHERE id = $1 FOR SHARE", [companyId]);
+  const row = result.rows[0];
+  const candidate =
+    row?.country_code && row?.business_type
+      ? { countryCode: row.country_code, businessType: row.business_type }
+      : null;
+  return isBusinessProfile(candidate, registry) ? candidate : null;
+}
+
+function assertTreatmentCapability(
+  businessProfile: { countryCode: string; businessType: string } | null,
+  role: CompanyRole,
+  feature: "dividends" | "ownerEquity",
+  registry: CountryPackRegistry,
+) {
+  const caps = getCompanyCapabilities({ company: { businessProfile }, role, registry });
+  const action = feature === "dividends" ? caps.dividends.create : caps.ownerEquity.create;
+  if (action.status !== "allowed") {
+    if (action.reason === "insufficient-permission") {
+      throw new BankTreatmentError("validation", t("server.insufficientPermission"));
     }
-    throw error;
+    throw new BankTreatmentError(
+      "validation",
+      feature === "dividends"
+        ? t("server.treatmentDividendProfileRequired")
+        : t("server.treatmentOwnerEquityProfileRequired"),
+    );
   }
 }
 
-async function requireSoleTraderProfile(client: PoolClient, companyId: string) {
-  const result = await client.query<{ businessProfile: BusinessProfile | null }>(
-    `SELECT CASE WHEN country_code IS NULL THEN NULL
-       ELSE jsonb_build_object('countryCode', country_code, 'businessType', business_type)
-       END AS "businessProfile"
-     FROM company WHERE id = $1`,
-    [companyId],
-  );
-  if (!supportsOwnerEquity(result.rows[0]?.businessProfile)) {
-    throw new BankTreatmentError("validation", t("server.treatmentOwnerEquityProfileRequired"));
-  }
-}
-
-export function bankTreatmentStore(database: Pool) {
+export function bankTreatmentStore(
+  database: Pool,
+  registry: CountryPackRegistry = countryPackRegistry,
+) {
   const scoped = companyTransaction(
     database,
     () => new BankTreatmentError("not-found", t("server.companyUnavailable")),
@@ -81,7 +99,7 @@ export function bankTreatmentStore(database: Pool) {
       companyId: string,
       input: RecordBankTreatmentInput,
     ): Promise<BankTreatment> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
         if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim()) {
           throw new BankTreatmentError("validation", t("server.treatmentApprovalRequired"));
         }
@@ -148,6 +166,14 @@ export function bankTreatmentStore(database: Pool) {
           };
         }
 
+        // Acquire company FOR SHARE before statement_transaction FOR UPDATE to match global lock order.
+        const companyProfile =
+          input.kind === "dividend" ||
+          input.kind === "owner-drawings" ||
+          input.kind === "owner-capital"
+            ? await loadCompanyProfileLocked(client, companyId, registry)
+            : null;
+
         const lockDate = await readCompanyLockDate(client, companyId);
         const txResult = await client.query<{
           evidence: SerializedStatementRow;
@@ -174,10 +200,10 @@ export function bankTreatmentStore(database: Pool) {
         }
 
         if (input.kind === "dividend") {
-          await requireUkLtdProfile(client, companyId);
+          assertTreatmentCapability(companyProfile, role, "dividends", registry);
         }
         if (input.kind === "owner-drawings" || input.kind === "owner-capital") {
-          await requireSoleTraderProfile(client, companyId);
+          assertTreatmentCapability(companyProfile, role, "ownerEquity", registry);
         }
 
         let categoryId: string | null = null;

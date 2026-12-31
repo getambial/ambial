@@ -3,6 +3,7 @@ import "server-only";
 import type { CountryPackRegistry } from "@ambial/core/country";
 import type { PoolClient } from "pg";
 import type { BusinessProfile } from "../../lib/business-profile";
+import type { CategoryList } from "../../lib/categories";
 import { countryPackRegistry } from "../../lib/country-packs";
 
 export type SeedCategoryTemplate = Readonly<{
@@ -176,17 +177,43 @@ const UNIVERSAL_OWNER_EQUITY_CATEGORIES: readonly SeedCategoryTemplate[] = Objec
   UNIVERSAL_CATEGORIES.filter((item) => item.id !== "payroll"),
 );
 
+const ALL_SYSTEM_TEMPLATES: readonly (readonly SeedCategoryTemplate[])[] = Object.freeze([
+  UK_SOLE_TRADER_CATEGORIES,
+  UK_LTD_CATEGORIES,
+  UNIVERSAL_CATEGORIES,
+  UNIVERSAL_OWNER_EQUITY_CATEGORIES,
+]);
+
+function isUntouchedSystemCategory(row: {
+  id: string;
+  name: string;
+  description: string;
+  group_key: string;
+  archived: boolean;
+  is_custom: boolean;
+}): boolean {
+  if (row.is_custom || row.archived) return false;
+  return ALL_SYSTEM_TEMPLATES.some((list) =>
+    list.some(
+      (tpl) =>
+        tpl.id === row.id &&
+        tpl.name === row.name &&
+        tpl.description === row.description &&
+        tpl.groupKey === row.group_key,
+    ),
+  );
+}
+
 /**
  * Resolves default expense categories for a company's country pack and entity type.
- * Country-specific templates (such as UK SA103 sole trader or UK Ltd) are keyed by
- * canonical `(countryCode, entityId)`; other registered countries derive defaults
- * from their entity capabilities without falling back to UK-only terminology.
+ * Unconfirmed companies start with neutral universal defaults; country-specific templates
+ * (such as UK SA103 sole trader or UK Ltd) apply once a matching profile is confirmed.
  */
 export function defaultCategoriesForProfile(
   profile: BusinessProfile | null | undefined,
   registry: CountryPackRegistry = countryPackRegistry,
 ): readonly SeedCategoryTemplate[] {
-  if (!profile) return UK_LTD_CATEGORIES;
+  if (!profile) return UNIVERSAL_CATEGORIES;
   const countryCode = profile.countryCode.trim().toUpperCase();
   if (countryCode === "GB" && profile.businessType === "uk-sole-trader") {
     return UK_SOLE_TRADER_CATEGORIES;
@@ -231,4 +258,151 @@ export async function seedCompanyCategories(
      ON CONFLICT (company_id, id) DO NOTHING`,
     [companyId, ids, names, descriptions, groupKeys, positions],
   );
+}
+
+/**
+ * Reconciles untouched system categories inside the caller's transaction after confirming or
+ * changing a company's business profile. Customisations, archived categories, and any category
+ * referenced by historical expenses, treatments, category changes, or bank rules are preserved.
+ * Returns the updated `CategoryList` (with incremented revision) when any category changed, or
+ * `null` when no changes were needed.
+ */
+export async function reconcileSystemCategoriesForProfile(
+  client: PoolClient,
+  companyId: string,
+  nextProfile: BusinessProfile,
+  registry: CountryPackRegistry = countryPackRegistry,
+): Promise<CategoryList | null> {
+  await client.query(
+    "INSERT INTO company_category_settings(company_id) VALUES ($1) ON CONFLICT DO NOTHING",
+    [companyId],
+  );
+  await client.query(
+    "SELECT revision FROM company_category_settings WHERE company_id = $1 FOR UPDATE",
+    [companyId],
+  );
+  const existingRes = await client.query<{
+    id: string;
+    name: string;
+    description: string;
+    group_key: string;
+    archived: boolean;
+    is_custom: boolean;
+    position: number;
+  }>(
+    `SELECT id, name, description, group_key, archived, is_custom, position
+     FROM company_expense_category
+     WHERE company_id = $1
+     ORDER BY position, id`,
+    [companyId],
+  );
+
+  const templates = defaultCategoriesForProfile(nextProfile, registry);
+  const templateById = new Map(templates.map((item) => [item.id, item]));
+  const existingById = new Map(existingRes.rows.map((row) => [row.id, row]));
+
+  // Track active lowercase names of categories that will not be overwritten so renamed or
+  // newly inserted system defaults never collide with user-customised active categories.
+  const lockedActiveNames = new Set<string>();
+  for (const row of existingRes.rows) {
+    if (row.archived) continue;
+    if (!isUntouchedSystemCategory(row)) {
+      lockedActiveNames.add(row.name.trim().toLowerCase());
+    }
+  }
+
+  let changed = false;
+
+  // 1. Remove untouched, unreferenced obsolete system categories (e.g. `payroll` when confirming
+  //    a sole-trader profile) so new sole traders start with clean defaults.
+  for (const row of existingRes.rows) {
+    if (templateById.has(row.id) || !isUntouchedSystemCategory(row)) continue;
+    const refCheck = await client.query<{ referenced: boolean }>(
+      `SELECT (
+         EXISTS (SELECT 1 FROM statement_expense WHERE company_id = $1 AND category = $2)
+         OR EXISTS (SELECT 1 FROM personal_expense WHERE company_id = $1 AND category = $2)
+         OR EXISTS (SELECT 1 FROM statement_expense_category_change WHERE company_id = $1 AND (from_category = $2 OR to_category = $2))
+         OR EXISTS (SELECT 1 FROM statement_expense_reversal WHERE company_id = $1 AND previous_category = $2)
+         OR EXISTS (SELECT 1 FROM statement_treatment WHERE company_id = $1 AND category = $2)
+         OR EXISTS (SELECT 1 FROM bank_rule WHERE company_id = $1 AND category_id = $2)
+       ) AS referenced`,
+      [companyId, row.id],
+    );
+    if (!refCheck.rows[0]?.referenced) {
+      await client.query("DELETE FROM company_expense_category WHERE company_id = $1 AND id = $2", [
+        companyId,
+        row.id,
+      ]);
+      existingById.delete(row.id);
+      changed = true;
+    } else {
+      lockedActiveNames.add(row.name.trim().toLowerCase());
+    }
+  }
+
+  // 2. Update untouched existing system categories and insert missing template defaults.
+  let nextPosition = existingRes.rows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
+
+  for (const tpl of templates) {
+    const existing = existingById.get(tpl.id);
+    const desiredNameKey = tpl.name.trim().toLowerCase();
+    if (existing) {
+      if (!isUntouchedSystemCategory(existing)) continue;
+      if (
+        existing.name === tpl.name &&
+        existing.description === tpl.description &&
+        existing.group_key === tpl.groupKey
+      ) {
+        lockedActiveNames.add(desiredNameKey);
+        continue;
+      }
+      if (lockedActiveNames.has(desiredNameKey)) {
+        lockedActiveNames.add(existing.name.trim().toLowerCase());
+        continue;
+      }
+      await client.query(
+        `UPDATE company_expense_category
+         SET name = $3, description = $4, group_key = $5
+         WHERE company_id = $1 AND id = $2`,
+        [companyId, tpl.id, tpl.name, tpl.description, tpl.groupKey],
+      );
+      lockedActiveNames.add(desiredNameKey);
+      changed = true;
+    } else {
+      if (lockedActiveNames.has(desiredNameKey)) continue;
+      await client.query(
+        `INSERT INTO company_expense_category (company_id, id, name, description, group_key, position, is_custom)
+         VALUES ($1, $2, $3, $4, $5, $6, false)`,
+        [companyId, tpl.id, tpl.name, tpl.description, tpl.groupKey, nextPosition],
+      );
+      nextPosition += 1;
+      lockedActiveNames.add(desiredNameKey);
+      changed = true;
+    }
+  }
+
+  if (!changed) return null;
+
+  const updated = await client.query<{ revision: number }>(
+    "UPDATE company_category_settings SET revision = revision + 1 WHERE company_id = $1 RETURNING revision",
+    [companyId],
+  );
+  const revision = updated.rows[0]?.revision;
+  if (revision === undefined) throw new Error("Category reconciliation failed.");
+
+  const listResult = await client.query<CategoryList>(
+    `SELECT s.revision,
+       jsonb_agg(
+         jsonb_build_object(
+           'id', c.id, 'name', c.name, 'description', c.description,
+           'group', c.group_key, 'archived', c.archived
+         ) ORDER BY c.position, c.id
+       ) AS items
+     FROM company_category_settings s
+     JOIN company_expense_category c ON c.company_id = s.company_id
+     WHERE s.company_id = $1
+     GROUP BY s.revision`,
+    [companyId],
+  );
+  return listResult.rows[0] ?? null;
 }

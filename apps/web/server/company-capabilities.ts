@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Pool, PoolClient } from "pg";
 import { type BusinessProfile, isBusinessProfile } from "../lib/business-profile";
 import {
@@ -8,6 +9,7 @@ import {
   type HistoricalSignals,
   parsePersistedCompanyRole,
 } from "../lib/company-capabilities";
+import { countryPackRegistry } from "../lib/country-packs";
 import type { AppCurrency } from "../lib/currencies";
 import type { FinancialYearEnd } from "../lib/financial-year";
 import type { Company } from "./company-store";
@@ -92,6 +94,7 @@ export async function readCompanyWithCapabilitiesInTx(
   client: PoolClient,
   userId: string,
   companyId: string,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<{ company: Company; capabilities: CompanyCapabilities } | null> {
   const { rows } = await client.query<{
     id: string;
@@ -123,7 +126,7 @@ export async function readCompanyWithCapabilitiesInTx(
     row.country_code && row.business_type
       ? { countryCode: row.country_code, businessType: row.business_type }
       : null;
-  const businessProfile: BusinessProfile | null = isBusinessProfile(candidateProfile)
+  const businessProfile: BusinessProfile | null = isBusinessProfile(candidateProfile, registry)
     ? candidateProfile
     : null;
   const role = parsePersistedCompanyRole(row.role);
@@ -142,7 +145,7 @@ export async function readCompanyWithCapabilitiesInTx(
     role,
   };
   const history = await readCompanyHistoricalSignals(client, companyId);
-  const capabilities = getCompanyCapabilities({ company, role, history });
+  const capabilities = getCompanyCapabilities({ company, role, history, registry });
   return { company, capabilities };
 }
 
@@ -154,18 +157,22 @@ export async function readCompanyCapabilitiesInTx(
   client: PoolClient,
   userId: string,
   companyId: string,
+  registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<CompanyCapabilities | null> {
-  const result = await readCompanyWithCapabilitiesInTx(client, userId, companyId);
+  const result = await readCompanyWithCapabilitiesInTx(client, userId, companyId, registry);
   return result?.capabilities ?? null;
 }
 
-export function companyCapabilitiesStore(pool: Pool) {
+export function companyCapabilitiesStore(
+  pool: Pool,
+  registry: CountryPackRegistry = countryPackRegistry,
+) {
   const readOnly = companyReadOnly(pool, () => new MembershipNotFoundError());
   return {
     async loadCapabilities(userId: string, companyId: string): Promise<CompanyCapabilities | null> {
       try {
         return await readOnly(userId, companyId, (client) =>
-          readCompanyCapabilitiesInTx(client, userId, companyId),
+          readCompanyCapabilitiesInTx(client, userId, companyId, registry),
         );
       } catch (error) {
         if (error instanceof MembershipNotFoundError) return null;
@@ -178,7 +185,7 @@ export function companyCapabilitiesStore(pool: Pool) {
     ): Promise<{ company: Company; capabilities: CompanyCapabilities } | null> {
       try {
         return await readOnly(userId, companyId, (client) =>
-          readCompanyWithCapabilitiesInTx(client, userId, companyId),
+          readCompanyWithCapabilitiesInTx(client, userId, companyId, registry),
         );
       } catch (error) {
         if (error instanceof MembershipNotFoundError) return null;

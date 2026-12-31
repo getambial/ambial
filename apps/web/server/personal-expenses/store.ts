@@ -1,10 +1,12 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
+import type { CountryPackRegistry } from "@ambial/core/country";
 import { type Currency, deserializeMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
 import { hasCompanyPermission } from "../../lib/company-capabilities";
+import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   PersonalExpense,
   RecordPersonalExpenseInput,
@@ -62,7 +64,10 @@ function expense(row: ExpenseRow): PersonalExpense {
   };
 }
 
-export function personalExpenseStore(database: Pool) {
+export function personalExpenseStore(
+  database: Pool,
+  registry: CountryPackRegistry = countryPackRegistry,
+) {
   const scoped = companyTransaction(
     database,
     () => new PersonalExpenseError("not-found", t("personalStore.unavailable")),
@@ -110,7 +115,7 @@ export function personalExpenseStore(database: Pool) {
           details.date,
           (message) => new PersonalExpenseError("conflict", message),
         );
-        await requireLoanBusinessProfile(client, companyId);
+        await requireLoanBusinessProfile(client, companyId, registry);
         const categoryName = await activeExpenseCategory(client, companyId, details);
         await lockLoanAccount(client, companyId, userId, details.amount.currency);
         if (details.receiptId !== null) {
@@ -133,6 +138,7 @@ export function personalExpenseStore(database: Pool) {
           details.vatRateId,
           details.date,
           role,
+          registry,
         );
         const id = randomUUID();
         await client.query(

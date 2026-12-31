@@ -259,7 +259,7 @@ export function getCompanyCapabilities({
     ? "supported"
     : "unsupported";
 
-  const vatSupported = pack?.taxSystem === "vat";
+  const vatSupported = Boolean(entity && pack?.taxSystem === "vat");
   const vatRegistered = Boolean(company.vatSettings?.registered);
   const vatRecordSupport: CompanySupport = !vatSupported
     ? "unsupported"
@@ -268,11 +268,13 @@ export function getCompanyCapabilities({
       : "disabled-setting";
 
   const hasVatReturnModule = modules.some((id) => VAT_RETURN_MODULES.has(id));
-  const vatReportSupport: CompanySupport = !hasVatReturnModule
-    ? "unsupported"
-    : vatRegistered
-      ? "supported"
-      : "disabled-setting";
+  const vatReportSupport: CompanySupport = !pack
+    ? "unconfirmed"
+    : !hasVatReturnModule
+      ? "unsupported"
+      : vatRegistered
+        ? "supported"
+        : "disabled-setting";
 
   return Object.freeze({
     role: normalizedRole,
@@ -294,7 +296,9 @@ export function getCompanyCapabilities({
     vat: Object.freeze({
       supported: vatSupported,
       record: resolveAction(vatRecordSupport, canWriteBooks),
-      report: resolveFeature(vatReportSupport, history.vat),
+      // Historical VAT return access only applies when the company's pack provides a VAT
+      // return module (or the company is legacy/unconfirmed), never for foreign VAT packs.
+      report: resolveFeature(vatReportSupport, history.vat && (hasVatReturnModule || !pack)),
     }),
     settings: Object.freeze({
       edit: resolveAction("supported", canManageSettings),
