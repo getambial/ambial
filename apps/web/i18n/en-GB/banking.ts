@@ -211,4 +211,8 @@ export default {
   feedActionFailed: "The bank feed action could not be completed. Please try again.",
   connectFeedOrImportHint:
     "Connect a live bank feed above, or import a Revolut Business or bank statement CSV to see your wallets and transactions here.",
+  importAutoApprovedSummary:
+    "{count, plural, one {# auto-approved by bank rules.} other {# auto-approved by bank rules.}}",
+  importAutoApprovedFootnote:
+    "Auto-approved expenses are already recorded in your books and can be reversed or recategorised at any time. Any remaining transactions need review first.",
 } as const;

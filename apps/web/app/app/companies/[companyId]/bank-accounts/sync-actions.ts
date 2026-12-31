@@ -28,9 +28,15 @@ export type BankSyncActionResult<T> = { data: T } | { error: string };
 
 function revalidateBankPaths(companyId: string) {
   const base = `/app/companies/${companyId}`;
+  revalidatePath(base);
   revalidatePath(`${base}/bank-accounts`);
   revalidatePath(`${base}/transactions`);
   revalidatePath(`${base}/reports`);
+  revalidatePath(`${base}/reports/profit-and-loss`);
+  revalidatePath(`${base}/reports/balance-sheet`);
+  revalidatePath(`${base}/reports/vat-return`);
+  revalidatePath(`${base}/reports/director-loans`);
+  revalidatePath(`${base}/reports/bank-statements`);
 }
 
 function handleError(error: unknown): { error: string } {

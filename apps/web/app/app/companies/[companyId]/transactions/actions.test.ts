@@ -17,6 +17,11 @@ const boundary = vi.hoisted(() => ({
   listStripePayoutCandidates: vi.fn(),
   matchStripePayout: vi.fn(),
   reverseStripePayoutMatch: vi.fn(),
+  createBankRule: vi.fn(),
+  updateBankRule: vi.fn(),
+  deleteBankRule: vi.fn(),
+  reorderBankRules: vi.fn(),
+  applyBankRuleBatch: vi.fn(),
   revalidatePath: vi.fn(),
 }));
 vi.mock("@/server/session", () => ({ getUser: boundary.getUser }));
@@ -78,16 +83,35 @@ vi.mock("@/server/stripe-payouts", () => ({
     }
   },
 }));
+vi.mock("@/server/bank-rules", () => ({
+  createBankRule: boundary.createBankRule,
+  updateBankRule: boundary.updateBankRule,
+  deleteBankRule: boundary.deleteBankRule,
+  reorderBankRules: boundary.reorderBankRules,
+  applyBankRuleBatch: boundary.applyBankRuleBatch,
+  BankRuleError: class BankRuleError extends Error {
+    constructor(
+      public code: string,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
+}));
 vi.mock("next/cache", () => ({ revalidatePath: boundary.revalidatePath }));
 
+import { BankRuleError } from "@/server/bank-rules";
 import { DirectorLoanError } from "@/server/director-loans";
 import { PaymentMatchError } from "@/server/payments";
 import { StripePayoutError } from "@/server/stripe-payouts";
 import { BankTreatmentError } from "@/server/treatments";
 import {
+  applyBankRuleBatchAction,
   approveExpenseAction,
   approveExpensesAction,
   changeExpenseCategoriesAction,
+  createBankRuleAction,
+  deleteBankRuleAction,
   listPaymentCandidatesAction,
   listStripePayoutCandidatesAction,
   matchPaymentAction,
@@ -97,9 +121,11 @@ import {
   recordDirectorLoanAction,
   recordDirectorLoanRepaymentAction,
   recordDirectorLoansAction,
+  reorderBankRulesAction,
   reverseBankExpenseAction,
   reverseBankTreatmentAction,
   reverseStripePayoutMatchAction,
+  updateBankRuleAction,
 } from "./actions";
 
 const reportPaths = [
@@ -487,4 +513,66 @@ it("authenticates bank treatments and classification reversals and maps conflict
     }),
   ).toEqual({ success: true });
   expect(revalidated()).toEqual(expect.arrayContaining(reportPaths));
+});
+
+it("authenticates bank rule CRUD and batch application and keeps unexpected errors private", async () => {
+  const ruleInput = {
+    name: "Vercel",
+    matchValue: "vercel",
+    categoryId: "category-software",
+  };
+  boundary.getUser.mockResolvedValueOnce(null);
+  expect(await createBankRuleAction("company-one", ruleInput)).toHaveProperty("error");
+  expect(boundary.createBankRule).not.toHaveBeenCalled();
+
+  const savedRule = { id: "rule-1", ...ruleInput };
+  boundary.createBankRule.mockResolvedValueOnce(savedRule);
+  expect(await createBankRuleAction("company-one", ruleInput)).toEqual({ data: savedRule });
+  expect(boundary.revalidatePath).toHaveBeenCalledWith("/app/companies/company-one/transactions");
+
+  boundary.revalidatePath.mockReset();
+  boundary.updateBankRule.mockRejectedValueOnce(new Error("db failure"));
+  expect(await updateBankRuleAction("company-one", "rule-1", ruleInput)).toEqual({
+    error: "The bank rule could not be saved. Please try again.",
+  });
+  expect(boundary.revalidatePath).not.toHaveBeenCalled();
+
+  boundary.deleteBankRule.mockResolvedValueOnce(undefined);
+  expect(await deleteBankRuleAction("company-one", "rule-1")).toEqual({ success: true });
+  expect(boundary.revalidatePath).toHaveBeenCalledWith("/app/companies/company-one/transactions");
+
+  boundary.reorderBankRules.mockResolvedValueOnce([savedRule]);
+  expect(await reorderBankRulesAction("company-one", ["rule-2", "rule-1"])).toEqual({
+    data: [savedRule],
+  });
+
+  const batchInput = {
+    approvalId: "batch-1",
+    items: [
+      {
+        transactionId: "tx-1",
+        evidenceHash: "hash-1",
+        ruleId: "rule-1",
+        category: "category-software",
+        categoryName: "Software",
+      },
+    ],
+  };
+  boundary.revalidatePath.mockReset();
+  boundary.applyBankRuleBatch.mockRejectedValueOnce(
+    new BankRuleError("conflict", "Transaction changed."),
+  );
+  expect(await applyBankRuleBatchAction("company-one", batchInput)).toEqual({
+    error: "Transaction changed.",
+    stale: true,
+  });
+  expect(boundary.revalidatePath).not.toHaveBeenCalled();
+
+  boundary.applyBankRuleBatch.mockResolvedValueOnce({ recordedCount: 1 });
+  expect(await applyBankRuleBatchAction("company-one", batchInput)).toEqual({
+    recordedCount: 1,
+  });
+  expect(revalidated()).toEqual(
+    expect.arrayContaining([...reportPaths, "/app/companies/company-one/reports/vat-return"]),
+  );
 });

@@ -78,6 +78,12 @@ export async function resolveExpenseVat(
   return computeExpenseVat(gross, rate);
 }
 
+export type ExpenseRuleAttribution = {
+  ruleId: string;
+  ruleName: string;
+  autoApproved: boolean;
+};
+
 export async function insertExpense(
   client: PoolClient,
   userId: string,
@@ -86,11 +92,15 @@ export async function insertExpense(
   row: ExpenseTransaction,
   expenseDescription: string | null,
   categoryName: string,
+  ruleAttribution?: ExpenseRuleAttribution,
 ): Promise<ApprovedExpense> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
   const vat = await resolveExpenseVat(client, companyId, amount, input.vatRateId);
   const serialized = serializeMoney(amount);
+  const bankRuleId = ruleAttribution?.ruleId ?? null;
+  const bankRuleName = ruleAttribution?.ruleName ?? null;
+  const autoApproved = Boolean(ruleAttribution?.autoApproved);
   const previous = await client.query<{ active: boolean; category: string }>(
     "SELECT active, category FROM statement_expense WHERE company_id = $1 AND transaction_id = $2 FOR UPDATE",
     [companyId, input.transactionId],
@@ -111,7 +121,8 @@ export async function insertExpense(
         `UPDATE statement_expense
          SET active = true, evidence_hash = $3, approved_by = $4, approved_at = CURRENT_TIMESTAMP,
              expense_description = $5, vat_rate_id = $6, net_minor_units = $7, vat_minor_units = $8,
-             reverse_charge_vat_minor_units = $9
+             reverse_charge_vat_minor_units = $9, bank_rule_id = $10, bank_rule_name = $11,
+             auto_approved = $12
          WHERE company_id = $1 AND transaction_id = $2`,
         [
           companyId,
@@ -123,6 +134,9 @@ export async function insertExpense(
           vat?.netMinorUnits ?? null,
           vat?.vatMinorUnits ?? null,
           vat?.reverseChargeVatMinorUnits ?? null,
+          bankRuleId,
+          bankRuleName,
+          autoApproved,
         ],
       );
       if (latest.to_category !== input.category) {
@@ -166,7 +180,8 @@ export async function insertExpense(
          SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
              approved_at = CURRENT_TIMESTAMP, expense_description = $6,
              vat_rate_id = $7, net_minor_units = $8, vat_minor_units = $9,
-             reverse_charge_vat_minor_units = $10
+             reverse_charge_vat_minor_units = $10, bank_rule_id = $11, bank_rule_name = $12,
+             auto_approved = $13
          WHERE company_id = $1 AND transaction_id = $2`,
         [
           companyId,
@@ -179,6 +194,9 @@ export async function insertExpense(
           vat?.netMinorUnits ?? null,
           vat?.vatMinorUnits ?? null,
           vat?.reverseChargeVatMinorUnits ?? null,
+          bankRuleId,
+          bankRuleName,
+          autoApproved,
         ],
       );
     }
@@ -187,8 +205,9 @@ export async function insertExpense(
       `INSERT INTO statement_expense (
          transaction_id, company_id, evidence_hash, category, currency, minor_units,
          expense_date, description, approved_by, expense_description,
-         vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+         vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
+         bank_rule_id, bank_rule_name, auto_approved
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
         input.transactionId,
         companyId,
@@ -204,6 +223,9 @@ export async function insertExpense(
         vat?.netMinorUnits ?? null,
         vat?.vatMinorUnits ?? null,
         vat?.reverseChargeVatMinorUnits ?? null,
+        bankRuleId,
+        bankRuleName,
+        autoApproved,
       ],
     );
   }

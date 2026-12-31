@@ -18,6 +18,7 @@ import {
 } from "@/components/ui";
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import type { BankRuleMatch } from "@/lib/bank-rules";
 import { supportsDirectorLoan } from "@/lib/business-profile";
 import { isDateLocked } from "@/lib/period-locks";
 import { type CategorySuggestion, suggestCategoryForSelection } from "@/lib/category-suggestions";
@@ -42,6 +43,7 @@ export function TransactionTable({
   categories,
   categoryHistory,
   receiptReadyIds,
+  ruleMatchesByTxId,
   onRecorded,
   onDepositsRecorded,
   onCategoriesChanged,
@@ -55,6 +57,7 @@ export function TransactionTable({
   categories: ExpenseCategoryChoice[];
   categoryHistory?: ReadonlyMap<string, CategorySuggestion>;
   receiptReadyIds?: ReadonlySet<string>;
+  ruleMatchesByTxId?: ReadonlyMap<string, BankRuleMatch>;
   onRecorded: (count: number) => void;
   onDepositsRecorded?: (count: number) => void;
   onCategoriesChanged?: (count: number) => void;
@@ -235,103 +238,113 @@ export function TransactionTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  interactive
-                  selected={bulk ? checked.has(row.id) : row.id === selected?.id}
-                >
-                  {selectionEnabled && (
-                    <TableCell className="w-8 pr-0">
-                      {((review && canReviewExpense(row)) ||
-                        deposits.some((item) => item.id === row.id) ||
-                        approvedExpenses.some((item) => item.id === row.id)) && (
-                        <input
-                          type="checkbox"
-                          id={`${id}-${row.id}`}
-                          className="relative z-10 size-4 accent-foreground"
-                          aria-label={t("transactions.selectPayment", {
-                            description: row.description,
-                            date: formatDate(row.completedDate),
-                            amount: formatMoney(deserializeMoney(row.amount)),
-                          })}
-                          disabled={bulk && !eligible.some((item) => item.id === row.id)}
-                          checked={checked.has(row.id)}
+              {rows.map((row) => {
+                const ruleMatch = ruleMatchesByTxId?.get(row.id);
+                return (
+                  <TableRow
+                    key={row.id}
+                    interactive
+                    selected={bulk ? checked.has(row.id) : row.id === selected?.id}
+                  >
+                    {selectionEnabled && (
+                      <TableCell className="w-8 pr-0">
+                        {((review && canReviewExpense(row)) ||
+                          deposits.some((item) => item.id === row.id) ||
+                          approvedExpenses.some((item) => item.id === row.id)) && (
+                          <input
+                            type="checkbox"
+                            id={`${id}-${row.id}`}
+                            className="relative z-10 size-4 accent-foreground"
+                            aria-label={t("transactions.selectPayment", {
+                              description: row.description,
+                              date: formatDate(row.completedDate),
+                              amount: formatMoney(deserializeMoney(row.amount)),
+                            })}
+                            disabled={bulk && !eligible.some((item) => item.id === row.id)}
+                            checked={checked.has(row.id)}
+                            onMouseDown={(event) => {
+                              shiftKeyRef.current = event.shiftKey;
+                            }}
+                            onChange={(event) => {
+                              const shift = shiftKeyRef.current;
+                              shiftKeyRef.current = false;
+                              toggleRow(row.id, event.currentTarget.checked, shift);
+                            }}
+                          />
+                        )}
+                      </TableCell>
+                    )}
+                    <TableCell className="whitespace-nowrap text-muted-foreground max-sm:hidden">
+                      {formatDate(row.completedDate)}
+                    </TableCell>
+                    <TableCell className="min-w-0 [overflow-wrap:anywhere]">
+                      {bulk && !eligible.some((item) => item.id === row.id) ? (
+                        <span className="font-medium">{row.description}</span>
+                      ) : bulk ? (
+                        <label
+                          htmlFor={`${id}-${row.id}`}
                           onMouseDown={(event) => {
                             shiftKeyRef.current = event.shiftKey;
                           }}
-                          onChange={(event) => {
-                            const shift = shiftKeyRef.current;
-                            shiftKeyRef.current = false;
-                            toggleRow(row.id, event.currentTarget.checked, shift);
-                          }}
-                        />
+                          className="cursor-pointer font-medium text-foreground after:absolute after:inset-0"
+                        >
+                          {row.description}
+                        </label>
+                      ) : (
+                        <TableRowLink
+                          href={hrefFor(row)}
+                          scroll={false}
+                          current={row.id === selected?.id}
+                          onClick={rememberListPosition}
+                        >
+                          {row.description}
+                        </TableRowLink>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-muted-foreground">
+                        <span className="sm:hidden">{formatDate(row.completedDate)} ·</span>
+                        <span>{statementTypeLabels[row.type] ?? row.type}</span>
+                        <span className={cn("md:hidden", hasPanel && "lg:max-2xl:inline")}>
+                          · {row.amount.currency}
+                        </span>
+                        <span className="sm:hidden">· {transactionStatusLabel(row)}</span>
+                        {receiptReadyIds?.has(row.id) && (
+                          <Badge tone="accent">{t("transactions.receiptReadyBadge")}</Badge>
+                        )}
+                        {ruleMatch && (
+                          <Badge tone="neutral">
+                            {t("transactions.bankRuleRowBadge", {
+                              category: ruleMatch.rule.categoryName,
+                            })}
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell
+                      className={cn(
+                        "whitespace-nowrap text-muted-foreground max-md:hidden",
+                        hasPanel && "lg:max-2xl:hidden",
+                      )}
+                    >
+                      {new RegExp(`\\b${row.amount.currency}\\b`, "i").test(row.account)
+                        ? row.account
+                        : `${row.account} · ${row.amount.currency}`}
+                    </TableCell>
+                    <TableCell align="end">
+                      {BigInt(row.amount.minorUnits) > 0n ? "+" : ""}
+                      <MoneyAmount value={deserializeMoney(row.amount)} />
+                    </TableCell>
+                    <TableCell className="max-sm:hidden">
+                      {transactionStatus(row) === "unclassified" ? (
+                        <Badge tone="warning">{transactionStatusLabel(row)}</Badge>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">
+                          {transactionStatusLabel(row)}
+                        </span>
                       )}
                     </TableCell>
-                  )}
-                  <TableCell className="whitespace-nowrap text-muted-foreground max-sm:hidden">
-                    {formatDate(row.completedDate)}
-                  </TableCell>
-                  <TableCell className="min-w-0 [overflow-wrap:anywhere]">
-                    {bulk && !eligible.some((item) => item.id === row.id) ? (
-                      <span className="font-medium">{row.description}</span>
-                    ) : bulk ? (
-                      <label
-                        htmlFor={`${id}-${row.id}`}
-                        onMouseDown={(event) => {
-                          shiftKeyRef.current = event.shiftKey;
-                        }}
-                        className="cursor-pointer font-medium text-foreground after:absolute after:inset-0"
-                      >
-                        {row.description}
-                      </label>
-                    ) : (
-                      <TableRowLink
-                        href={hrefFor(row)}
-                        scroll={false}
-                        current={row.id === selected?.id}
-                        onClick={rememberListPosition}
-                      >
-                        {row.description}
-                      </TableRowLink>
-                    )}
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-muted-foreground">
-                      <span className="sm:hidden">{formatDate(row.completedDate)} ·</span>
-                      <span>{statementTypeLabels[row.type] ?? row.type}</span>
-                      <span className={cn("md:hidden", hasPanel && "lg:max-2xl:inline")}>
-                        · {row.amount.currency}
-                      </span>
-                      <span className="sm:hidden">· {transactionStatusLabel(row)}</span>
-                      {receiptReadyIds?.has(row.id) && (
-                        <Badge tone="accent">{t("transactions.receiptReadyBadge")}</Badge>
-                      )}
-                    </div>
-                  </TableCell>
-                  <TableCell
-                    className={cn(
-                      "whitespace-nowrap text-muted-foreground max-md:hidden",
-                      hasPanel && "lg:max-2xl:hidden",
-                    )}
-                  >
-                    {new RegExp(`\\b${row.amount.currency}\\b`, "i").test(row.account)
-                      ? row.account
-                      : `${row.account} · ${row.amount.currency}`}
-                  </TableCell>
-                  <TableCell align="end">
-                    {BigInt(row.amount.minorUnits) > 0n ? "+" : ""}
-                    <MoneyAmount value={deserializeMoney(row.amount)} />
-                  </TableCell>
-                  <TableCell className="max-sm:hidden">
-                    {transactionStatus(row) === "unclassified" ? (
-                      <Badge tone="warning">{transactionStatusLabel(row)}</Badge>
-                    ) : (
-                      <span className="text-caption text-muted-foreground">
-                        {transactionStatusLabel(row)}
-                      </span>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
