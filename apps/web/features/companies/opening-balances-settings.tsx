@@ -70,6 +70,7 @@ function WalletOpeningRow({
       currency: wallet.currency,
       amount,
       asOfDate: date,
+      expectedRevision: saved?.revision ?? null,
     });
     setPending(false);
     if ("error" in result) setError(result.error);
@@ -83,7 +84,7 @@ function WalletOpeningRow({
     if (!saved || pending) return;
     setPending(true);
     setError("");
-    const result = await deleteOpeningBalanceAction(companyId, saved.id);
+    const result = await deleteOpeningBalanceAction(companyId, saved.id, saved.revision);
     setPending(false);
     if ("error" in result) setError(result.error);
     else {
@@ -195,7 +196,7 @@ export function OpeningBalancesSettings({
   data: OpeningBalancesData;
   supportsDirectorLoan: boolean;
 }) {
-  const { company, parties, currentUserId } = useShell();
+  const { company, parties, partiesLoaded, currentUserId } = useShell();
   const companyId = company.id;
   const lockDate = company.lockDate ?? null;
   const router = useRouter();
@@ -206,7 +207,7 @@ export function OpeningBalancesSettings({
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const [dlPartyId, setDlPartyId] = useState(defaultParty?.id ?? "");
   const selectedParty = directorParties.find((party) => party.id === dlPartyId) ?? null;
-  const missingParty = directorParties.length > 0 && !selectedParty;
+  const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const [notice, setNotice] = useState("");
   const [dlCurrency, setDlCurrency] = useState<Currency>(company.reportingCurrency ?? "GBP");
   const [dlDate, setDlDate] = useState(
@@ -231,12 +232,17 @@ export function OpeningBalancesSettings({
     if (dlPending || missingParty) return;
     setDlPending(true);
     setDlError("");
+    const existingForTarget = directorBalances.find(
+      (item) =>
+        item.currency === dlCurrency && (selectedParty ? item.partyId === selectedParty.id : true),
+    );
     const result = await saveOpeningBalanceAction(companyId, {
       accountKind: "director-loan",
       currency: dlCurrency,
       amount: dlAmount,
       asOfDate: dlDate,
       ...(selectedParty ? { partyId: selectedParty.id } : {}),
+      expectedRevision: existingForTarget?.revision ?? null,
     });
     setDlPending(false);
     if ("error" in result) setDlError(result.error);
@@ -247,11 +253,11 @@ export function OpeningBalancesSettings({
     }
   }
 
-  async function removeDirectorLoan(balanceId: string) {
+  async function removeDirectorLoan(balanceId: string, revision: number) {
     if (dlPending) return;
     setDlPending(true);
     setDlError("");
-    const result = await deleteOpeningBalanceAction(companyId, balanceId);
+    const result = await deleteOpeningBalanceAction(companyId, balanceId, revision);
     setDlPending(false);
     if ("error" in result) setDlError(result.error);
     else {
@@ -335,7 +341,7 @@ export function OpeningBalancesSettings({
                             size="xs"
                             variant="ghost"
                             disabled={dlPending || itemLocked}
-                            onClick={() => void removeDirectorLoan(item.id)}
+                            onClick={() => void removeDirectorLoan(item.id, item.revision)}
                           >
                             {t("company.removeOpeningBalance")}
                           </Button>

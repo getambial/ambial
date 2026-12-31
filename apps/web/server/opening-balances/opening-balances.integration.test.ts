@@ -193,6 +193,7 @@ describe.skipIf(!databaseUrl)(
         evidenceHash: repayRow.evidenceHash,
         expectedBefore: repayPreview.before,
         partyId: repayPreview.partyId,
+        previewToken: repayPreview.previewToken,
       });
 
       // Balance Sheet as at 2026-04-30 is now 100% complete and balanced!
@@ -223,22 +224,28 @@ describe.skipIf(!databaseUrl)(
       ]);
 
       // Wrong opening balance still flags opening-balance instead of inventing a plug
-      await openings.saveOpeningBalance(userId, companyId, {
+      const updatedWallet = await openings.saveOpeningBalance(userId, companyId, {
         accountKind: "wallet",
         provider: "revolut",
         account: "Main GBP",
         currency: "GBP",
         amount: "4000.00",
         asOfDate: "2026-03-31",
+        expectedRevision: savedWallet.revision,
       });
       const mismatched = await balanceSheets.loadBalanceSheet(userId, companyId, "2026-04-30");
       expect(mismatched.issues).toContain("opening-balance");
 
       // Cleanup deletion works when no repayments depend on the opening balance
-      await openings.deleteOpeningBalance(userId, companyId, savedWallet.id);
+      await openings.deleteOpeningBalance(
+        userId,
+        companyId,
+        savedWallet.id,
+        updatedWallet.revision,
+      );
       // Director loan opening balance (£1,200) CANNOT be deleted or lowered below £500 because a £500 repayment depends on it!
       await expect(
-        openings.deleteOpeningBalance(userId, companyId, savedLoan.id),
+        openings.deleteOpeningBalance(userId, companyId, savedLoan.id, savedLoan.revision),
       ).rejects.toThrow();
       await expect(
         openings.saveOpeningBalance(userId, companyId, {
@@ -246,6 +253,7 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           amount: "400.00",
           asOfDate: "2026-03-31",
+          expectedRevision: savedLoan.revision,
         }),
       ).rejects.toThrow();
       // Updating it to £600 (still >= £500 repayment) succeeds cleanly!
@@ -254,6 +262,7 @@ describe.skipIf(!databaseUrl)(
         currency: "GBP",
         amount: "600.00",
         asOfDate: "2026-03-31",
+        expectedRevision: savedLoan.revision,
       });
       expect(updatedLoan.amount.minorUnits).toBe("60000");
     });
@@ -317,7 +326,9 @@ describe.skipIf(!databaseUrl)(
 
       // Outsider cannot read or delete opening balances
       await expect(openings.loadOpeningBalances(outsiderId, ukCo.id)).rejects.toThrow();
-      await expect(openings.deleteOpeningBalance(outsiderId, ukCo.id, dl.id)).rejects.toThrow();
+      await expect(
+        openings.deleteOpeningBalance(outsiderId, ukCo.id, dl.id, dl.revision),
+      ).rejects.toThrow();
     });
   },
 );

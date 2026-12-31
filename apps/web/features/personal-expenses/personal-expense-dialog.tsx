@@ -47,6 +47,7 @@ export function PersonalExpenseDialog({
   const lockDate = shell?.company.lockDate ?? null;
   const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
+  const partiesLoaded = Boolean(shell?.partiesLoaded);
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const today = new Date().toISOString().slice(0, 10);
@@ -100,7 +101,7 @@ export function PersonalExpenseDialog({
       !category ||
       !fields.supplier.trim() ||
       !fields.purpose.trim() ||
-      (directorParties.length > 0 && !selectedParty)
+      ((partiesLoaded || directorParties.length > 0) && !selectedParty)
     ) {
       setError(t("personal.validation"));
       return;

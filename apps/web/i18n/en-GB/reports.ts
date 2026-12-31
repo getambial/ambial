@@ -39,6 +39,7 @@ export default {
   type: "Type",
   noExpensesRecordedForThisPeriod: "No expenses recorded for this period.",
   directorLoans: "Director loans",
+  director: "Director",
   companyOwesDirectors: "Company owes directors",
   paidPersonally: "Paid personally",
   lentToCompany: "Lent to company",

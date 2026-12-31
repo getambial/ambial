@@ -13,7 +13,6 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
     other,
     outsider,
     company,
-    partyId,
     payment,
     advance,
     setup,
@@ -86,7 +85,8 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
   it("returns an overpayment preview, rejects confirmation and allows exact full repayment", async () => {
     const { companyId, input } = await setup();
     const tooMuch = await payment(companyId, "-100.01");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, tooMuch)).toMatchObject({
+    const tooMuchPreview = await loans.previewDirectorLoanRepayment(user, companyId, tooMuch);
+    expect(tooMuchPreview).toMatchObject({
       before: money("10000"),
       repayment: money("10001"),
       after: money("-1"),
@@ -98,13 +98,16 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
         ...tooMuch,
         expectedBefore: money("10000"),
         partyId: input.partyId,
+        previewToken: tooMuchPreview.previewToken,
       }),
     ).rejects.toMatchObject({ code: "validation" });
     const full = await payment(companyId, "-100.00");
+    const fullPreview = await loans.previewDirectorLoanRepayment(user, companyId, full);
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...full,
-      expectedBefore: input.expectedBefore,
-      partyId: input.partyId,
+      expectedBefore: fullPreview.before,
+      partyId: fullPreview.partyId,
+      previewToken: fullPreview.previewToken,
     });
     expect(await loans.listDirectorLoanBalances(user, companyId, "2026-11-30")).toEqual([
       money("0"),
@@ -113,7 +116,6 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
 
   it("only uses this lender's advances in this company and currency through the payment date", async () => {
     const companyId = await company();
-    const userPartyId = await partyId(companyId);
     await advance(companyId, "900.00", "2026-11-01", other);
     await advance(companyId, "900.00", "2026-11-01", user, "EUR");
     await advance(await company(), "900.00");
@@ -124,10 +126,12 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
       eligible: false,
     });
     await advance(companyId, "30.00");
+    const txPreview = await loans.previewDirectorLoanRepayment(user, companyId, transaction);
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...transaction,
-      expectedBefore: money("3000"),
-      partyId: userPartyId,
+      expectedBefore: txPreview.before,
+      partyId: txPreview.partyId,
+      previewToken: txPreview.previewToken,
     });
     expect(await loans.listDirectorLoanBalances(user, companyId, "2026-11-10")).toEqual([
       { currency: "EUR", minorUnits: "90000" },
@@ -137,18 +141,20 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
 
   it("protects future historical balances when a repayment is backdated", async () => {
     const companyId = await company();
-    const userPartyId = await partyId(companyId);
     await advance(companyId);
     const earlier = await payment(companyId, "-30.00", "2026-11-10");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, earlier)).toMatchObject({
+    const earlierPreview = await loans.previewDirectorLoanRepayment(user, companyId, earlier);
+    expect(earlierPreview).toMatchObject({
       before: money("10000"),
       eligible: true,
     });
     const later = await payment(companyId, "-80.00", "2026-11-20");
+    const laterPreview = await loans.previewDirectorLoanRepayment(user, companyId, later);
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...later,
-      expectedBefore: money("10000"),
-      partyId: userPartyId,
+      expectedBefore: laterPreview.before,
+      partyId: laterPreview.partyId,
+      previewToken: laterPreview.previewToken,
     });
     await advance(companyId, "100.00", "2026-11-25");
     expect(await loans.previewDirectorLoanRepayment(user, companyId, earlier)).toMatchObject({
@@ -159,8 +165,9 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
     await expect(
       loans.recordDirectorLoanRepayment(user, companyId, {
         ...earlier,
-        expectedBefore: money("10000"),
-        partyId: userPartyId,
+        expectedBefore: earlierPreview.before,
+        partyId: earlierPreview.partyId,
+        previewToken: earlierPreview.previewToken,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     expect(await saved(companyId)).toHaveLength(1);
@@ -169,12 +176,14 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
   it("rejects stale reviews and serializes competing repayments and identical retries", async () => {
     const { companyId, input } = await setup();
     const second = await payment(companyId, "-80.00");
+    const secondPreview = await loans.previewDirectorLoanRepayment(user, companyId, second);
     const results = await Promise.allSettled([
       loans.recordDirectorLoanRepayment(user, companyId, input),
       loans.recordDirectorLoanRepayment(user, companyId, {
         ...second,
-        expectedBefore: money("10000"),
-        partyId: input.partyId,
+        expectedBefore: secondPreview.before,
+        partyId: secondPreview.partyId,
+        previewToken: secondPreview.previewToken,
       }),
     ]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
@@ -243,11 +252,11 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
 
   it("keeps high-value amounts exact without rounding", async () => {
     const companyId = await company();
-    const userPartyId = await partyId(companyId);
     await advance(companyId, "9007199254740993.01");
     const transaction = await payment(companyId, "-9007199254740993.00");
     const expectedBefore = money("900719925474099301");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, transaction)).toMatchObject({
+    const txPreview = await loans.previewDirectorLoanRepayment(user, companyId, transaction);
+    expect(txPreview).toMatchObject({
       before: expectedBefore,
       after: money("1"),
       eligible: true,
@@ -255,7 +264,8 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...transaction,
       expectedBefore,
-      partyId: userPartyId,
+      partyId: txPreview.partyId,
+      previewToken: txPreview.previewToken,
     });
     expect(await loans.listDirectorLoanBalances(user, companyId, "2026-11-30")).toEqual([
       money("1"),

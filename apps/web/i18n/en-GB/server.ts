@@ -196,4 +196,7 @@ export default {
   partyKindInvalid: "Choose a valid counterparty type.",
   partyLinkedUserInvalid: "The linked user must be an active member of this company.",
   partyLinkedUserConflict: "That user is already linked to another counterparty in this company.",
+  openingBalanceChanged:
+    "This opening balance changed while you were reviewing it. Refresh and try again.",
+  loanReversalRecordRequired: "Reload the transaction before reversing this director’s loan entry.",
 } as const;

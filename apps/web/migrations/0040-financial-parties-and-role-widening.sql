@@ -201,9 +201,10 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- 5. Company opening balances: link director-loan opening balances to company_party.
+-- 5. Company opening balances: link director-loan opening balances to company_party and add revision tracking.
 ALTER TABLE company_opening_balance
-  ADD COLUMN IF NOT EXISTS party_id text NULL;
+  ADD COLUMN IF NOT EXISTS party_id text NULL,
+  ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1);
 
 UPDATE company_opening_balance o
 SET party_id = p.id

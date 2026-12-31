@@ -34,9 +34,10 @@ export function DirectorLoanDialog({
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const [partyId, setPartyId] = useState(defaultParty?.id ?? "");
   const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
+  const partiesLoaded = Boolean(shell?.partiesLoaded);
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
-  const missingParty = directorParties.length > 0 && !selectedParty;
+  const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const [confirmed, setConfirmed] = useState(false);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState("");

@@ -49,6 +49,7 @@ type StoredOpeningRow = {
   currency: Currency;
   minor_units: string;
   as_of_date: string;
+  revision: number;
 };
 
 function mapRow(row: StoredOpeningRow): OpeningBalance {
@@ -62,6 +63,7 @@ function mapRow(row: StoredOpeningRow): OpeningBalance {
       currency: row.currency,
       amount,
       asOfDate: row.as_of_date,
+      revision: row.revision,
     };
   }
   if (!row.party_id) {
@@ -76,6 +78,7 @@ function mapRow(row: StoredOpeningRow): OpeningBalance {
     currency: row.currency,
     amount,
     asOfDate: row.as_of_date,
+    revision: row.revision,
   };
 }
 
@@ -137,7 +140,7 @@ export function openingBalanceStore(database: Pool) {
         const saved = await client.query<StoredOpeningRow>(
           `SELECT o.id, o.account_kind, o.provider, o.account, o.payer_user_id,
                   o.party_id, cp.display_name AS party_name,
-                  o.currency, o.minor_units::text, o.as_of_date::text
+                  o.currency, o.minor_units::text, o.as_of_date::text, o.revision
            FROM company_opening_balance o
            LEFT JOIN company_party cp ON cp.company_id = o.company_id AND cp.id = o.party_id
            WHERE o.company_id = $1
@@ -243,30 +246,64 @@ export function openingBalanceStore(database: Pool) {
           if (!provider || !account) {
             throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
           }
-          const existingWallet = await client.query<{ as_of_date: string }>(
-            `SELECT as_of_date::text FROM company_opening_balance
+          const existingWallet = await client.query<StoredOpeningRow>(
+            `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision
+             FROM company_opening_balance
              WHERE company_id = $1 AND account_kind = 'wallet' AND provider = $2 AND account = $3 AND currency = $4
              FOR UPDATE`,
             [companyId, provider, account, input.currency],
           );
-          if (existingWallet.rows[0]) {
+          const currentWallet = existingWallet.rows[0];
+          if (currentWallet) {
+            if (
+              (input.expectedRevision === undefined || input.expectedRevision === null) &&
+              currentWallet.revision === 1 &&
+              currentWallet.minor_units === parsed.minorUnits.toString() &&
+              currentWallet.as_of_date === input.asOfDate
+            ) {
+              return mapRow(currentWallet);
+            }
+            if (input.expectedRevision !== currentWallet.revision) {
+              throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+            }
             assertDatesAfterLock(
               lockDate,
-              existingWallet.rows[0].as_of_date,
+              currentWallet.as_of_date,
               (message) => new OpeningBalanceError("conflict", message),
             );
+            const updated = await client.query<StoredOpeningRow>(
+              `UPDATE company_opening_balance
+               SET minor_units = $3,
+                   as_of_date = $4::date,
+                   recorded_by = $5,
+                   recorded_at = CURRENT_TIMESTAMP,
+                   revision = revision + 1
+               WHERE company_id = $1 AND id = $2 AND revision = $6
+               RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision`,
+              [
+                companyId,
+                currentWallet.id,
+                parsed.minorUnits.toString(),
+                input.asOfDate,
+                userId,
+                currentWallet.revision,
+              ],
+            );
+            if (!updated.rows[0]) {
+              throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+            }
+            return mapRow(updated.rows[0]);
           }
-          const upserted = await client.query<StoredOpeningRow>(
+          if (input.expectedRevision !== undefined && input.expectedRevision !== null) {
+            throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+          }
+          const inserted = await client.query<StoredOpeningRow>(
             `INSERT INTO company_opening_balance
                (id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by)
              VALUES ($1,$2,'wallet',$3,$4,$5,$6,$7::date,$8)
              ON CONFLICT (company_id, provider, account, currency) WHERE account_kind = 'wallet'
-             DO UPDATE SET
-               minor_units = EXCLUDED.minor_units,
-               as_of_date = EXCLUDED.as_of_date,
-               recorded_by = EXCLUDED.recorded_by,
-               recorded_at = CURRENT_TIMESTAMP
-             RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text`,
+             DO NOTHING
+             RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision`,
             [
               randomUUID(),
               companyId,
@@ -278,37 +315,90 @@ export function openingBalanceStore(database: Pool) {
               userId,
             ],
           );
-          return mapRow(upserted.rows[0] as StoredOpeningRow);
+          if (inserted.rows[0]) {
+            return mapRow(inserted.rows[0]);
+          }
+          const raced = await client.query<StoredOpeningRow>(
+            `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision
+             FROM company_opening_balance
+             WHERE company_id = $1 AND account_kind = 'wallet' AND provider = $2 AND account = $3 AND currency = $4`,
+            [companyId, provider, account, input.currency],
+          );
+          const winner = raced.rows[0];
+          if (
+            winner &&
+            winner.minor_units === parsed.minorUnits.toString() &&
+            winner.as_of_date === input.asOfDate
+          ) {
+            return mapRow(winner);
+          }
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }
 
         await requireUkLtd(client, companyId);
         const party = await resolveCompanyParty(client, companyId, userId, input.partyId);
         await lockLoanAccount(client, companyId, party.id, input.currency);
-        const existingLoan = await client.query<{ as_of_date: string }>(
-          `SELECT as_of_date::text FROM company_opening_balance
+        const existingLoan = await client.query<StoredOpeningRow>(
+          `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision
+           FROM company_opening_balance
            WHERE company_id = $1 AND account_kind = 'director-loan' AND party_id = $2 AND currency = $3
            FOR UPDATE`,
           [companyId, party.id, input.currency],
         );
-        if (existingLoan.rows[0]) {
+        const currentLoan = existingLoan.rows[0];
+        if (currentLoan) {
+          if (
+            (input.expectedRevision === undefined || input.expectedRevision === null) &&
+            currentLoan.revision === 1 &&
+            currentLoan.minor_units === parsed.minorUnits.toString() &&
+            currentLoan.as_of_date === input.asOfDate
+          ) {
+            return mapRow({ ...currentLoan, party_name: party.displayName });
+          }
+          if (input.expectedRevision !== currentLoan.revision) {
+            throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+          }
           assertDatesAfterLock(
             lockDate,
-            existingLoan.rows[0].as_of_date,
+            currentLoan.as_of_date,
             (message) => new OpeningBalanceError("conflict", message),
           );
+          const updated = await client.query<StoredOpeningRow>(
+            `UPDATE company_opening_balance
+             SET payer_user_id = $3,
+                 minor_units = $4,
+                 as_of_date = $5::date,
+                 recorded_by = $6,
+                 recorded_at = CURRENT_TIMESTAMP,
+                 revision = revision + 1
+             WHERE company_id = $1 AND id = $2 AND revision = $7
+             RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision`,
+            [
+              companyId,
+              currentLoan.id,
+              party.linkedUserId,
+              parsed.minorUnits.toString(),
+              input.asOfDate,
+              userId,
+              currentLoan.revision,
+            ],
+          );
+          if (!updated.rows[0]) {
+            throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+          }
+          await assertRepaymentsStayCovered(client, companyId, party.id, input.currency);
+          return mapRow({ ...updated.rows[0], party_name: party.displayName });
         }
-        const upserted = await client.query<StoredOpeningRow>(
+        if (input.expectedRevision !== undefined && input.expectedRevision !== null) {
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+        }
+        const insertedLoan = await client.query<StoredOpeningRow>(
           `INSERT INTO company_opening_balance
              (id, company_id, account_kind, payer_user_id, party_id, currency, minor_units, as_of_date, recorded_by)
            VALUES ($1,$2,'director-loan',$3,$4,$5,$6,$7::date,$8)
            ON CONFLICT (company_id, party_id, currency) WHERE account_kind = 'director-loan'
-           DO UPDATE SET
-             payer_user_id = EXCLUDED.payer_user_id,
-             minor_units = EXCLUDED.minor_units,
-             as_of_date = EXCLUDED.as_of_date,
-             recorded_by = EXCLUDED.recorded_by,
-             recorded_at = CURRENT_TIMESTAMP
-           RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text`,
+           DO NOTHING
+           RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text, revision`,
           [
             randomUUID(),
             companyId,
@@ -320,13 +410,24 @@ export function openingBalanceStore(database: Pool) {
             userId,
           ],
         );
+        if (!insertedLoan.rows[0]) {
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+        }
         await assertRepaymentsStayCovered(client, companyId, party.id, input.currency);
-        return mapRow({ ...(upserted.rows[0] as StoredOpeningRow), party_name: party.displayName });
+        return mapRow({ ...insertedLoan.rows[0], party_name: party.displayName });
       });
     },
 
-    async deleteOpeningBalance(userId: string, companyId: string, id: string): Promise<void> {
+    async deleteOpeningBalance(
+      userId: string,
+      companyId: string,
+      id: string,
+      expectedRevision: number,
+    ): Promise<void> {
       return write(userId, companyId, "settings.manage", async (client) => {
+        if (!Number.isInteger(expectedRevision) || expectedRevision < 1) {
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+        }
         // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
         const lockDate = await readCompanyLockDate(client, companyId);
         const peek = await client.query<{
@@ -352,13 +453,17 @@ export function openingBalanceStore(database: Pool) {
           party_id: string | null;
           currency: Currency;
           as_of_date: string;
+          revision: number;
         }>(
-          "SELECT account_kind, party_id, currency, as_of_date::text FROM company_opening_balance WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          "SELECT account_kind, party_id, currency, as_of_date::text, revision FROM company_opening_balance WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, id],
         );
         const row = existing.rows[0];
         if (!row) {
           throw new OpeningBalanceError("not-found", t("server.openingNotFound"));
+        }
+        if (row.revision !== expectedRevision) {
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }
         assertDatesAfterLock(
           lockDate,

@@ -11,6 +11,7 @@ export type RecordDirectorLoanRepaymentInput = {
   evidenceHash: string;
   expectedBefore: SerializedMoney;
   partyId: string;
+  previewToken: string;
 };
 
 export type DirectorLoanRepaymentPreview = {
@@ -20,6 +21,7 @@ export type DirectorLoanRepaymentPreview = {
   eligible: boolean;
   partyId: string;
   partyName: string;
+  previewToken: string;
 };
 
 export type DirectorLoanEntry = {

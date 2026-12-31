@@ -304,6 +304,7 @@ const repaymentInput = {
   evidenceHash: "outgoing-evidence",
   expectedBefore: { currency: "GBP", minorUnits: "12000" } as const,
   partyId: "party-one",
+  previewToken: "a".repeat(64),
 };
 
 it("authenticates repayment previews and loads the exact company evidence without writing", async () => {
@@ -321,6 +322,7 @@ it("authenticates repayment previews and loads the exact company evidence withou
     eligible: true,
     partyId: "party-one",
     partyName: "Founder",
+    previewToken: repaymentInput.previewToken,
   };
   boundary.previewDirectorLoanRepayment.mockResolvedValueOnce(preview);
   expect(await previewDirectorLoanRepaymentAction("company-one", evidence)).toEqual({

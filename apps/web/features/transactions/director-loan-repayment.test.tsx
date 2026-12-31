@@ -61,6 +61,7 @@ const preview: DirectorLoanRepaymentPreview = {
   eligible: true,
   partyId: "party-founder",
   partyName: "Founder",
+  previewToken: "a".repeat(64),
 };
 const company = { id: "studio", name: "Example Studio" };
 function ui(row = outgoing, confirmed = true) {
@@ -143,6 +144,7 @@ it("fetches repayment preview lazily, gates submission on consent, and resets co
     evidenceHash: outgoing.evidenceHash,
     expectedBefore: preview.before,
     partyId: preview.partyId,
+    previewToken: preview.previewToken,
   });
   expect(screen.queryByRole("button", { name: "Review repayment" })).toBeNull();
   expect(boundary.refresh).toHaveBeenCalled();
@@ -277,6 +279,156 @@ it("requires explicit director selection for delegated actors with multiple dire
       evidenceHash: outgoing.evidenceHash,
       expectedBefore: preview.before,
       partyId: bobParty.id,
+      previewToken: preview.previewToken,
     }),
   );
+});
+
+it("discards out-of-order late preview responses so switching directors never submits the wrong party", async () => {
+  const aliceParty = {
+    id: "party-alice",
+    companyId: company.id,
+    kind: "director" as const,
+    displayName: "Alice Director",
+    linkedUserId: "user-alice",
+    archived: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const bobParty = {
+    id: "party-bob",
+    companyId: company.id,
+    kind: "director" as const,
+    displayName: "Bob Director",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  let resolveAlice!: (value: { data: DirectorLoanRepaymentPreview }) => void;
+  let resolveBob!: (value: { data: DirectorLoanRepaymentPreview }) => void;
+  boundary.preview
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAlice = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveBob = resolve;
+        }),
+    );
+
+  render(
+    <ShellProvider
+      value={{
+        company: {
+          ...company,
+          businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
+          role: "bookkeeper",
+        },
+        companies: [company],
+        email: "bookkeeper@example.test",
+        currentUserId: "user-bookkeeper",
+        parties: [aliceParty, bobParty],
+      }}
+    >
+      <TransactionsScreen
+        companyId={company.id}
+        transactions={[outgoing]}
+        categories={[{ id: "software", name: "Software" }]}
+      />
+    </ShellProvider>,
+  );
+
+  chooseRepayment();
+  const dialog = within(await screen.findByRole("dialog"));
+
+  // 1) Select Alice (slow preview), then switch to Bob (fast preview)
+  fireEvent.change(dialog.getByLabelText("Director"), { target: { value: aliceParty.id } });
+  fireEvent.change(dialog.getByLabelText("Director"), { target: { value: bobParty.id } });
+
+  // 2) Bob's preview arrives first -> user checks consent for Bob
+  resolveBob({
+    data: {
+      ...preview,
+      partyId: bobParty.id,
+      partyName: bobParty.displayName,
+      previewToken: "b".repeat(64),
+    },
+  });
+  const consent = (await dialog.findByRole("checkbox")) as HTMLInputElement;
+  fireEvent.click(consent);
+  expect(consent.checked).toBe(true);
+
+  // 3) Alice's earlier preview arrives late -> MUST be discarded!
+  resolveAlice({
+    data: {
+      ...preview,
+      partyId: aliceParty.id,
+      partyName: aliceParty.displayName,
+      previewToken: "a".repeat(64),
+    },
+  });
+  await waitFor(() => expect(boundary.preview).toHaveBeenCalledTimes(2));
+
+  // 4) Submitting MUST still send Bob's partyId and Bob's previewToken!
+  fireEvent.click(dialog.getByRole("button", { name: "Confirm repayment" }));
+  await waitFor(() =>
+    expect(boundary.record).toHaveBeenCalledWith("studio", {
+      transactionId: outgoing.id,
+      evidenceHash: outgoing.evidenceHash,
+      expectedBefore: preview.before,
+      partyId: bobParty.id,
+      previewToken: "b".repeat(64),
+    }),
+  );
+});
+
+it("does not silently default to another director when the actor is linked to an archived or employee party", async () => {
+  const archivedOwner = {
+    id: "party-archived-owner",
+    companyId: company.id,
+    kind: "director" as const,
+    displayName: "Archived Owner",
+    linkedUserId: "user-archived",
+    archived: true,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const soleActiveDirector = {
+    id: "party-beta",
+    companyId: company.id,
+    kind: "director" as const,
+    displayName: "Director Beta",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  render(
+    <ShellProvider
+      value={{
+        company: {
+          ...company,
+          businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
+          role: "owner",
+        },
+        companies: [company],
+        email: "archived@example.test",
+        currentUserId: "user-archived",
+        parties: [archivedOwner, soleActiveDirector],
+      }}
+    >
+      <TransactionsScreen
+        companyId={company.id}
+        transactions={[outgoing]}
+        categories={[{ id: "software", name: "Software" }]}
+      />
+    </ShellProvider>,
+  );
+  chooseRepayment();
+  const dialog = within(await screen.findByRole("dialog"));
+  // Picker MUST be shown and empty (not auto-previewing Director Beta!)
+  expect((dialog.getByLabelText("Director") as HTMLSelectElement).value).toBe("");
+  expect(boundary.preview).not.toHaveBeenCalled();
 });

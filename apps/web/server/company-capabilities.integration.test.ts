@@ -787,6 +787,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       evidenceHash: repayTx.evidenceHash,
       expectedBefore: { currency: "GBP", minorUnits: "50000" },
       partyId: repayPreview.partyId,
+      previewToken: repayPreview.previewToken,
     });
 
     // Clear profile to simulate legacy unconfirmed company with a fully repaid (zero-balance) loan.
@@ -830,7 +831,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       reason: "profile-unconfirmed",
     });
     await expect(
-      openings.deleteOpeningBalance(owner, legacy.id, savedOpening.id),
+      openings.deleteOpeningBalance(owner, legacy.id, savedOpening.id, savedOpening.revision),
     ).rejects.toMatchObject({ code: "validation" });
     const openingReport = await loans.loadDirectorLoanReport(owner, legacy.id, "2026-06-30");
     expect(openingReport.totals[0]?.owed.minorUnits).toBe("50000");

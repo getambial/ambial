@@ -236,13 +236,19 @@ describe.skipIf(!databaseUrl)(
         evidenceHash: rep.evidenceHash,
         expectedBefore: preview.before,
         partyId: preview.partyId,
+        previewToken: preview.previewToken,
       });
+      const refreshedLoans = await statements.listTransactions(userId, companyId);
+      const advRecordId = refreshedLoans.find((row) => row.id === adv.id)?.directorLoanId ?? "";
+      const repRecordId =
+        refreshedLoans.find((row) => row.id === rep.id)?.directorLoanRepaymentId ?? "";
 
       // Reversing the advance while the £400 repayment depends on it must be rejected.
       await expect(
         loans.reverseDirectorLoanAdvance(userId, companyId, {
           transactionId: adv.id,
           evidenceHash: adv.evidenceHash,
+          recordId: advRecordId,
           reason: "Entered by mistake",
         }),
       ).rejects.toMatchObject({ code: "conflict" });
@@ -251,6 +257,7 @@ describe.skipIf(!databaseUrl)(
       await loans.reverseDirectorLoanRepayment(userId, companyId, {
         transactionId: rep.id,
         evidenceHash: rep.evidenceHash,
+        recordId: repRecordId,
         reason: "Was a dividend instead",
       });
       const afterRepReverse = await loans.listDirectorLoanTotals(userId, companyId, "2026-07-31");
@@ -260,6 +267,7 @@ describe.skipIf(!databaseUrl)(
       await loans.reverseDirectorLoanAdvance(userId, companyId, {
         transactionId: adv.id,
         evidenceHash: adv.evidenceHash,
+        recordId: advRecordId,
         reason: "Not a director loan",
       });
       const afterAdvReverse = await loans.listDirectorLoanTotals(userId, companyId, "2026-07-31");

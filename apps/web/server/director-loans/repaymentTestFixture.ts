@@ -99,10 +99,12 @@ export function repaymentTestFixture() {
     const companyId = await company();
     await advance(companyId);
     const transaction = await payment(companyId);
+    const preview = await loans.previewDirectorLoanRepayment(user, companyId, transaction);
     const input: RecordDirectorLoanRepaymentInput = {
       ...transaction,
-      expectedBefore: money("10000"),
-      partyId: await partyId(companyId),
+      expectedBefore: preview.before,
+      partyId: preview.partyId,
+      previewToken: preview.previewToken,
     };
     return { companyId, input };
   }

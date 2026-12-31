@@ -37,6 +37,7 @@ type ShellValue = {
 type ResolvedShellValue = Omit<ShellValue, "capabilities" | "parties" | "currentUserId"> & {
   currentUserId: string;
   parties: CompanyParty[];
+  partiesLoaded: boolean;
   capabilities: CompanyCapabilities;
 };
 
@@ -49,6 +50,7 @@ export function ShellProvider({ value, children }: { value: ShellValue; children
       ...value,
       currentUserId: value.currentUserId ?? "",
       parties: value.parties ?? [],
+      partiesLoaded: value.parties !== undefined,
       capabilities:
         value.capabilities ??
         getCompanyCapabilities({

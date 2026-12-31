@@ -47,14 +47,15 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
     "corrects the original expense period and preserves the %s bank repayment",
     async (repaid) => {
       const companyId = await company();
-      const userPartyId = await partyId(companyId);
       const first = await record(companyId);
       const second = await record(companyId, "2026-11-04");
       const repayment = await payment(companyId, `-${repaid}`);
+      const repPreview = await loans.previewDirectorLoanRepayment(user, companyId, repayment);
       await loans.recordDirectorLoanRepayment(user, companyId, {
         ...repayment,
-        expectedBefore: money("4800"),
-        partyId: userPartyId,
+        expectedBefore: repPreview.before,
+        partyId: repPreview.partyId,
+        previewToken: repPreview.previewToken,
       });
       const bankBefore = await statements.listTransactions(user, companyId);
       const repaymentsBefore = (
@@ -104,10 +105,12 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
     const reversed = await record(companyId);
     await record(companyId);
     const repaid = await payment(companyId, "-48.00");
+    const repaidPreview = await loans.previewDirectorLoanRepayment(user, companyId, repaid);
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...repaid,
-      expectedBefore: money("4800"),
-      partyId: userPartyId,
+      expectedBefore: repaidPreview.before,
+      partyId: repaidPreview.partyId,
+      previewToken: repaidPreview.previewToken,
     });
     await reverse(companyId, reversed.id);
     const earlier = await payment(companyId, "-1.00", "2026-11-05");
@@ -116,20 +119,23 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
       eligible: false,
     });
     const negative = await payment(companyId, "-1.00", "2026-11-15");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, negative)).toMatchObject({
+    const negPreview = await loans.previewDirectorLoanRepayment(user, companyId, negative);
+    expect(negPreview).toMatchObject({
       before: money("-2400"),
       eligible: false,
     });
     await expect(
       loans.recordDirectorLoanRepayment(user, companyId, {
         ...negative,
-        expectedBefore: money("-2400"),
-        partyId: userPartyId,
+        expectedBefore: negPreview.before,
+        partyId: negPreview.partyId,
+        previewToken: negPreview.previewToken,
       }),
     ).rejects.toMatchObject({ code: "validation" });
     await record(companyId, "2026-11-20", user, "GBP", "4800");
     const recovered = await payment(companyId, "-24.00", "2026-11-21");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, recovered)).toMatchObject({
+    const recPreview = await loans.previewDirectorLoanRepayment(user, companyId, recovered);
+    expect(recPreview).toMatchObject({
       before: money("2400"),
       repayment: money("2400"),
       after: money("0"),
@@ -138,8 +144,9 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
     });
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...recovered,
-      expectedBefore: money("2400"),
-      partyId: userPartyId,
+      expectedBefore: recPreview.before,
+      partyId: recPreview.partyId,
+      previewToken: recPreview.previewToken,
     });
     expect(await loans.listDirectorLoanTotals(user, companyId, period.to)).toEqual([
       { lent: money("0"), paidPersonally: money("7200"), repaid: money("7200"), owed: money("0") },
@@ -148,15 +155,16 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
 
   it("keeps each payer's overpayment separate from other payers' credit in each currency and company", async () => {
     const companyId = await company();
-    const userPartyId = await partyId(companyId);
     for (const currency of ["GBP", "EUR"] as const) {
       const reversed = await record(companyId, "2026-11-03", user, currency);
       await record(companyId, "2026-11-03", user, currency);
       const repayment = await payment(companyId, "-48.00", "2026-11-10", currency);
+      const repPreview = await loans.previewDirectorLoanRepayment(user, companyId, repayment);
       await loans.recordDirectorLoanRepayment(user, companyId, {
         ...repayment,
-        expectedBefore: { currency, minorUnits: "4800" },
-        partyId: userPartyId,
+        expectedBefore: repPreview.before,
+        partyId: repPreview.partyId,
+        previewToken: repPreview.previewToken,
       });
       await reverse(companyId, reversed.id);
       await record(companyId, "2026-11-03", other, currency, currency === "GBP" ? "2400" : "4800");

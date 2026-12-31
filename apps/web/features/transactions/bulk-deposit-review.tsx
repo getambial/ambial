@@ -27,7 +27,7 @@ export function BulkDepositReview({
   onBack: () => void;
 }) {
   const { companyId, companyName } = useCompany();
-  const { capabilities, parties, currentUserId } = useShell();
+  const { capabilities, parties, partiesLoaded, currentUserId } = useShell();
   const router = useRouter();
   const id = useId();
   const directorParties = eligibleDirectorLoanParties(parties);
@@ -36,7 +36,7 @@ export function BulkDepositReview({
   const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
-  const missingParty = directorParties.length > 0 && !selectedParty;
+  const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const actorIsSelectedParty = Boolean(
     selectedParty && currentUserId && selectedParty.linkedUserId === currentUserId,
   );

@@ -85,7 +85,7 @@ export default {
   theCompanyPaidMeBack: "The company paid me back",
   loanRepaymentRecorded: "Loan repayment recorded",
   repaymentReviewHelp:
-    "Review the loan balance before recording this payment as a repayment to you.",
+    "Review the loan balance before recording this payment as a director’s loan repayment.",
   approvedCategory: "Approved category",
   categoryUnavailable: "Category unavailable",
   expenseDescription: "Expense description",

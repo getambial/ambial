@@ -240,7 +240,10 @@ export function ImportedPaymentDetail({
           </div>
         }
         footer={
-          locked ? undefined : activeTreatment || matchedStripe || matched || directorLoan ? (
+          locked ? undefined : activeTreatment ||
+            matchedStripe ||
+            matched ||
+            (directorLoan && row.directorLoanId) ? (
             <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
               {t("transactions.reverseClassification")}
             </Button>
@@ -648,7 +651,8 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {reversing && (activeTreatment || matchedStripe || matched || directorLoan) ? (
+      {reversing &&
+      (activeTreatment || matchedStripe || matched || (directorLoan && row.directorLoanId)) ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
@@ -658,11 +662,8 @@ export function ImportedPaymentDetail({
               ? { kind: "stripe-payout", matchId: matchedStripe.matchId }
               : matched
                 ? { kind: "invoice-payment" }
-                : directorLoan
-                  ? {
-                      kind: "director-loan",
-                      ...(row.directorLoanId ? { recordId: row.directorLoanId } : {}),
-                    }
+                : directorLoan && row.directorLoanId
+                  ? { kind: "director-loan", recordId: row.directorLoanId }
                   : { kind: "treatment", treatmentId: activeTreatment?.id ?? "" }
           }
           onClose={() => setReversing(false)}

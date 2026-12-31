@@ -336,10 +336,13 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
         currency: "GBP",
         amount: "999.00",
         asOfDate: "2026-04-01", // Existing wallet opening is on 2026-03-01 (locked!)
+        expectedRevision: opening.revision,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    await expect(openings.deleteOpeningBalance(user, companyId, opening.id)).rejects.toMatchObject({
+    await expect(
+      openings.deleteOpeningBalance(user, companyId, opening.id, opening.revision),
+    ).rejects.toMatchObject({
       code: "conflict",
     });
 
@@ -543,7 +546,12 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
       evidenceHash: txRepay.evidenceHash,
       expectedBefore: repayPreview.before,
       partyId: repayPreview.partyId,
+      previewToken: repayPreview.previewToken,
     });
+    const refreshedLoanRows = await statements.listTransactions(user, c2);
+    const txLoanRecordId = refreshedLoanRows.find((t) => t.id === txLoan.id)?.directorLoanId ?? "";
+    const txRepayRecordId =
+      refreshedLoanRows.find((t) => t.id === txRepay.id)?.directorLoanRepaymentId ?? "";
     const dlOpening = await openings.saveOpeningBalance(user, c2, {
       accountKind: "director-loan",
       currency: "GBP",
@@ -600,6 +608,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
       loans.reverseDirectorLoanAdvance(user, c2, {
         transactionId: txLoan.id,
         evidenceHash: txLoan.evidenceHash,
+        recordId: txLoanRecordId,
         reason: "Locked advance reversal",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -608,6 +617,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
       loans.reverseDirectorLoanRepayment(user, c2, {
         transactionId: txRepay.id,
         evidenceHash: txRepay.evidenceHash,
+        recordId: txRepayRecordId,
         reason: "Locked repayment reversal",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -622,6 +632,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
         evidenceHash: txRepayOpen.evidenceHash,
         expectedBefore: repayOpenPreview.before,
         partyId: repayOpenPreview.partyId,
+        previewToken: repayOpenPreview.previewToken,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
@@ -641,10 +652,13 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
         currency: "GBP",
         amount: "300.00",
         asOfDate: "2026-04-05",
+        expectedRevision: dlOpening.revision,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    await expect(openings.deleteOpeningBalance(user, c2, dlOpening.id)).rejects.toMatchObject({
+    await expect(
+      openings.deleteOpeningBalance(user, c2, dlOpening.id, dlOpening.revision),
+    ).rejects.toMatchObject({
       code: "conflict",
     });
 
@@ -828,11 +842,14 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
     const deadlockCodes: string[] = [];
 
     for (let round = 0; round < 5; round++) {
+      const existingBalances = (await openings.loadOpeningBalances(user, c5)).balances;
+      const existingDl = existingBalances.find((b) => b.accountKind === "director-loan");
       const opening = await openings.saveOpeningBalance(user, c5, {
         accountKind: "director-loan",
         currency: "GBP",
         amount: `${100 + round}.00`,
         asOfDate: "2026-03-01",
+        expectedRevision: existingDl?.revision ?? null,
       });
 
       const ops = [
@@ -841,8 +858,9 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
           currency: "GBP",
           amount: `${200 + round}.00`,
           asOfDate: "2026-03-02",
+          expectedRevision: opening.revision,
         }),
-        openings.deleteOpeningBalance(user, c5, opening.id),
+        openings.deleteOpeningBalance(user, c5, opening.id, opening.revision),
         locks.updateLockDate(user, c5, { lockDate: "2026-03-31" }),
       ];
 

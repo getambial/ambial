@@ -243,7 +243,7 @@ function ImportedOtherTransactionDetail({
           </div>
         }
         footer={
-          locked ? undefined : activeTreatment || repayment ? (
+          locked ? undefined : activeTreatment || (repayment && row.directorLoanRepaymentId) ? (
             <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
               {t("transactions.reverseClassification")}
             </Button>
@@ -650,7 +650,8 @@ function ImportedOtherTransactionDetail({
           }}
         />
       ) : null}
-      {reversing && (activeTreatment || row.expenseCategory || repayment) ? (
+      {reversing &&
+      (activeTreatment || row.expenseCategory || (repayment && row.directorLoanRepaymentId)) ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
@@ -658,13 +659,8 @@ function ImportedOtherTransactionDetail({
           mode={
             activeTreatment
               ? { kind: "treatment", treatmentId: activeTreatment.id }
-              : repayment
-                ? {
-                    kind: "loan-repayment",
-                    ...(row.directorLoanRepaymentId
-                      ? { recordId: row.directorLoanRepaymentId }
-                      : {}),
-                  }
+              : repayment && row.directorLoanRepaymentId
+                ? { kind: "loan-repayment", recordId: row.directorLoanRepaymentId }
                 : { kind: "expense" }
           }
           onClose={() => setReversing(false)}

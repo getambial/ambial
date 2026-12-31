@@ -233,8 +233,8 @@ export function ReverseClassificationDialog({
     | { kind: "treatment"; treatmentId: string }
     | { kind: "stripe-payout"; matchId: string }
     | { kind: "invoice-payment" }
-    | { kind: "director-loan"; recordId?: string }
-    | { kind: "loan-repayment"; recordId?: string };
+    | { kind: "director-loan"; recordId: string }
+    | { kind: "loan-repayment"; recordId: string };
   onClose: () => void;
   onReversed: () => void;
 }) {
@@ -264,12 +264,12 @@ export function ReverseClassificationDialog({
               : mode.kind === "director-loan"
                 ? await reverseDirectorLoanAction(companyId, {
                     ...base,
-                    ...(mode.recordId ? { recordId: mode.recordId } : {}),
+                    recordId: mode.recordId,
                   })
                 : mode.kind === "loan-repayment"
                   ? await reverseDirectorLoanRepaymentAction(companyId, {
                       ...base,
-                      ...(mode.recordId ? { recordId: mode.recordId } : {}),
+                      recordId: mode.recordId,
                     })
                   : await reverseBankTreatmentAction(companyId, {
                       ...base,

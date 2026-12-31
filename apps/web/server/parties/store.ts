@@ -12,6 +12,7 @@ import {
   type CompanyPartyKind,
   type CreateCompanyPartyInput,
   isCompanyPartyKind,
+  isDirectorLoanPartyKind,
   type UpdateCompanyPartyInput,
 } from "../../lib/parties";
 import { companyReadOnly, companyWrite } from "../company-transaction";
@@ -128,17 +129,18 @@ export async function resolveCompanyParty(
     }
     const res = await client.query<{
       id: string;
+      kind: CompanyPartyKind;
       display_name: string;
       linked_user_id: string | null;
       archived: boolean;
     }>(
-      `SELECT id, display_name, linked_user_id, archived
+      `SELECT id, kind, display_name, linked_user_id, archived
        FROM company_party
        WHERE company_id = $1 AND id = $2${lockClause}`,
       [companyId, trimmed],
     );
     const party = res.rows[0];
-    if (!party || party.archived) {
+    if (!party || party.archived || !isDirectorLoanPartyKind(party.kind)) {
       throw new PartyStoreError("validation", t("server.partyUnavailable"));
     }
     return {
@@ -148,14 +150,15 @@ export async function resolveCompanyParty(
     };
   }
 
-  // 1) Actor's own linked party. Never fall through if their linked party is archived.
+  // 1) Actor's own linked party. Never fall through if their linked party is archived or ineligible.
   const linked = await client.query<{
     id: string;
+    kind: CompanyPartyKind;
     display_name: string;
     linked_user_id: string | null;
     archived: boolean;
   }>(
-    `SELECT id, display_name, linked_user_id, archived
+    `SELECT id, kind, display_name, linked_user_id, archived
      FROM company_party
      WHERE company_id = $1 AND linked_user_id = $2${lockClause}`,
     [companyId, actorUserId],
@@ -164,6 +167,9 @@ export async function resolveCompanyParty(
   if (linkedParty) {
     if (linkedParty.archived) {
       throw new PartyStoreError("validation", t("server.partyUnavailable"));
+    }
+    if (!isDirectorLoanPartyKind(linkedParty.kind)) {
+      throw new PartyStoreError("validation", t("server.partyRequired"));
     }
     return {
       id: linkedParty.id,

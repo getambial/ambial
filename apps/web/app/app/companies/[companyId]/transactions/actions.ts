@@ -383,7 +383,7 @@ export async function reversePaymentMatchAction(
 
 export async function reverseDirectorLoanAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string; recordId?: string },
+  input: { transactionId: string; evidenceHash: string; reason: string; recordId: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };
@@ -401,7 +401,7 @@ export async function reverseDirectorLoanAction(
 
 export async function reverseDirectorLoanRepaymentAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string; recordId?: string },
+  input: { transactionId: string; evidenceHash: string; reason: string; recordId: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };

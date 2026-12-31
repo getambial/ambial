@@ -39,11 +39,12 @@ export async function saveOpeningBalanceAction(
 export async function deleteOpeningBalanceAction(
   companyId: string,
   id: string,
+  expectedRevision: number,
 ): Promise<{ success: true } | { error: string }> {
   const user = await getUser();
   if (!user) return { error: t("company.sessionExpired") };
   try {
-    await deleteOpeningBalance(user.id, companyId, id);
+    await deleteOpeningBalance(user.id, companyId, id, expectedRevision);
     refreshOpeningPaths(companyId);
     return { success: true };
   } catch (error) {

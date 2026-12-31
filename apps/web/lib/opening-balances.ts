@@ -9,6 +9,7 @@ export type OpeningBalance =
       currency: Currency;
       amount: SerializedMoney;
       asOfDate: string;
+      revision: number;
     }
   | {
       id: string;
@@ -20,6 +21,7 @@ export type OpeningBalance =
       currency: Currency;
       amount: SerializedMoney;
       asOfDate: string;
+      revision: number;
     };
 
 export type SuggestedWalletOpening = {
@@ -43,6 +45,8 @@ export type SaveOpeningBalanceInput =
       currency: Currency;
       amount: string;
       asOfDate: string;
+      /** Current revision when replacing an existing opening balance, or `null` when creating one. */
+      expectedRevision?: number | null;
     }
   | {
       accountKind: "director-loan";
@@ -50,4 +54,6 @@ export type SaveOpeningBalanceInput =
       amount: string;
       asOfDate: string;
       partyId?: string;
+      /** Current revision when replacing an existing opening balance, or `null` when creating one. */
+      expectedRevision?: number | null;
     };

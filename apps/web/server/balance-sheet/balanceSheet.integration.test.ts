@@ -169,6 +169,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
       evidenceHash: repayment.evidenceHash,
       expectedBefore: money("4800"),
       partyId: repayPreview.partyId,
+      previewToken: repayPreview.previewToken,
     });
     await personal.reversePersonalExpense(user, companyId, {
       expenseId: first.id,

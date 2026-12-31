@@ -3,7 +3,7 @@
 import { t } from "@/i18n";
 
 import { deserializeMoney } from "@ambial/core/money";
-import { useCallback, useEffect, useId, useState, useTransition } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useTransition } from "react";
 import {
   previewDirectorLoanRepaymentAction,
   recordDirectorLoanRepaymentAction,
@@ -36,16 +36,19 @@ export function DirectorLoanRepaymentDialog({
   const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const [selectedPartyId, setSelectedPartyId] = useState(defaultParty?.id ?? "");
+  const partiesLoaded = Boolean(shell?.partiesLoaded);
   const showPartyPicker =
     directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
-  const awaitingPartySelection = directorParties.length > 0 && !selectedPartyId;
+  const awaitingPartySelection = (partiesLoaded || directorParties.length > 0) && !selectedPartyId;
   const [preview, setPreview] = useState<DirectorLoanRepaymentPreview | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [loading, startLoading] = useTransition();
   const [pending, startRecording] = useTransition();
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
+  const previewRequestId = useRef(0);
   const load = useCallback(() => {
+    const reqId = ++previewRequestId.current;
     setError("");
     setPreview(null);
     setConfirmed(false);
@@ -57,32 +60,43 @@ export function DirectorLoanRepaymentDialog({
           evidenceHash: row.evidenceHash,
           ...(selectedPartyId ? { partyId: selectedPartyId } : {}),
         });
+        if (reqId !== previewRequestId.current) return;
         if ("error" in result) {
           setError(result.error);
           setStale(Boolean(result.stale));
-        } else setPreview(result.data);
+        } else {
+          setConfirmed(false);
+          setPreview(result.data);
+        }
       } catch {
+        if (reqId !== previewRequestId.current) return;
         setError(t("transactions.repaymentLoadFailed"));
       }
     });
   }, [awaitingPartySelection, companyId, row.id, row.evidenceHash, selectedPartyId]);
   useEffect(() => load(), [load]);
 
+  const previewMatchesSelection = Boolean(
+    preview && (!selectedPartyId || preview.partyId === selectedPartyId),
+  );
+  const activePreview = previewMatchesSelection ? preview : null;
+
   const resolvedPartyName =
-    preview?.partyName ??
+    activePreview?.partyName ??
     directorParties.find((party) => party.id === selectedPartyId)?.displayName ??
     null;
 
   function record() {
-    if (!confirmed || !preview?.eligible || pending || stale) return;
+    if (!confirmed || !activePreview?.eligible || pending || stale) return;
     setError("");
     startRecording(async () => {
       try {
         const result = await recordDirectorLoanRepaymentAction(companyId, {
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
-          expectedBefore: preview.before,
-          partyId: preview.partyId,
+          expectedBefore: activePreview.before,
+          partyId: activePreview.partyId,
+          previewToken: activePreview.previewToken,
         });
         if ("error" in result) {
           setError(result.error);
@@ -140,35 +154,35 @@ export function DirectorLoanRepaymentDialog({
               : []),
             { label: t("transactions.payment"), value: row.description },
             { label: t("transactions.date"), value: formatDate(row.completedDate) },
-            ...(preview
+            ...(activePreview
               ? [
                   {
                     label: resolvedPartyName
                       ? t("transactions.owedToPartyBefore", { partyName: resolvedPartyName })
                       : t("transactions.owedToYouBefore"),
-                    value: <MoneyAmount value={deserializeMoney(preview.before)} />,
+                    value: <MoneyAmount value={deserializeMoney(activePreview.before)} />,
                   },
                   {
                     label: t("transactions.repayment"),
-                    value: <MoneyAmount value={deserializeMoney(preview.repayment)} />,
+                    value: <MoneyAmount value={deserializeMoney(activePreview.repayment)} />,
                   },
                   {
                     label: resolvedPartyName
                       ? t("transactions.owedToPartyAfter", { partyName: resolvedPartyName })
                       : t("transactions.owedToYouAfter"),
-                    value: <MoneyAmount value={deserializeMoney(preview.after)} />,
+                    value: <MoneyAmount value={deserializeMoney(activePreview.after)} />,
                   },
                 ]
               : []),
           ]}
         />
         {loading && <p role="status">{t("transactions.loadingRepaymentBalance")}</p>}
-        {preview && !preview.eligible && (
+        {activePreview && !activePreview.eligible && (
           <Feedback tone="warning" title={t("transactions.repaymentCannotBeRecorded")}>
             {t("transactions.repaymentBalanceInsufficient")}
           </Feedback>
         )}
-        {preview?.eligible && (
+        {activePreview?.eligible && (
           <label htmlFor={id} className="flex items-start gap-2 text-body">
             <input
               id={id}
@@ -199,11 +213,11 @@ export function DirectorLoanRepaymentDialog({
             <Button variant="primary" onClick={onStale}>
               {t("transactions.reloadTransaction")}
             </Button>
-          ) : !preview && !loading && !awaitingPartySelection ? (
+          ) : !activePreview && !loading && !awaitingPartySelection ? (
             <Button variant="primary" onClick={load}>
               {t("transactions.retryLoadingRepayment")}
             </Button>
-          ) : preview?.eligible ? (
+          ) : activePreview?.eligible ? (
             <Button variant="primary" loading={pending} disabled={!confirmed} onClick={record}>
               {t("transactions.confirmRepayment")}
             </Button>

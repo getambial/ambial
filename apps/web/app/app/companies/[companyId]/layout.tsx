@@ -23,7 +23,7 @@ export default async function CompanyLayout({
   const [companies, pendingReviewCount, parties] = await Promise.all([
     listCompanies(user.id),
     countPendingReview(user.id, companyId),
-    listCompanyParties(user.id, companyId),
+    listCompanyParties(user.id, companyId, { includeArchived: true }),
   ]);
   return (
     <CompanyShell

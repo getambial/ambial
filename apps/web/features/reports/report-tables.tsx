@@ -126,6 +126,7 @@ export function DirectorLoans({
             <TableHeader>
               <TableRow>
                 <TableHead>{t("reports.item")}</TableHead>
+                <TableHead>{t("reports.director")}</TableHead>
                 <TableHead>{t("reports.date")}</TableHead>
                 <TableHead>{t("reports.type")}</TableHead>
                 <TableHead align="end">{t("reports.signedAmount")}</TableHead>
@@ -146,6 +147,7 @@ export function DirectorLoans({
                       {row.label}
                     </Link>
                   </TableCell>
+                  <TableCell>{row.partyName ?? t("reports.notAvailable")}</TableCell>
                   <TableCell>{formatDate(row.date)}</TableCell>
                   <TableCell>
                     {t(

@@ -12,7 +12,7 @@ export type ReverseDirectorLoanInput = {
   evidenceHash: string;
   reason: string;
   /** Immutable ID of the specific advance or repayment record being reversed. */
-  recordId?: string;
+  recordId: string;
 };
 
 function validateReason(reason: unknown): string {
@@ -46,14 +46,9 @@ export async function reverseDirectorLoanAdvance(
     (message) => new DirectorLoanError("conflict", message),
   );
 
-  const requestedRecordId =
-    input.recordId !== undefined
-      ? typeof input.recordId === "string"
-        ? input.recordId.trim()
-        : ""
-      : undefined;
-  if (requestedRecordId !== undefined && !requestedRecordId) {
-    throw new DirectorLoanError("validation", t("server.loanAdvanceNotActive"));
+  const requestedRecordId = typeof input.recordId === "string" ? input.recordId.trim() : "";
+  if (!requestedRecordId) {
+    throw new DirectorLoanError("validation", t("server.loanReversalRecordRequired"));
   }
 
   const activeResult = await client.query<{
@@ -68,18 +63,16 @@ export async function reverseDirectorLoanAdvance(
     [companyId, input.transactionId],
   );
   const advance = activeResult.rows[0];
-  if (!advance || (requestedRecordId !== undefined && advance.id !== requestedRecordId)) {
-    if (requestedRecordId !== undefined) {
-      const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
-        `SELECT reversed_by, reason
-         FROM director_loan_advance_reversal
-         WHERE company_id = $1 AND advance_id = $2 AND transaction_id = $3`,
-        [companyId, requestedRecordId, input.transactionId],
-      );
-      const existing = priorReversal.rows[0];
-      if (existing && existing.reversed_by === userId && existing.reason === reason) {
-        return;
-      }
+  if (!advance || advance.id !== requestedRecordId) {
+    const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
+      `SELECT reversed_by, reason
+       FROM director_loan_advance_reversal
+       WHERE company_id = $1 AND advance_id = $2 AND transaction_id = $3`,
+      [companyId, requestedRecordId, input.transactionId],
+    );
+    const existing = priorReversal.rows[0];
+    if (existing && existing.reversed_by === userId && existing.reason === reason) {
+      return;
     }
     throw new DirectorLoanError("conflict", t("server.loanAdvanceNotActive"));
   }
@@ -157,14 +150,9 @@ export async function reverseDirectorLoanRepayment(
     (message) => new DirectorLoanError("conflict", message),
   );
 
-  const requestedRecordId =
-    input.recordId !== undefined
-      ? typeof input.recordId === "string"
-        ? input.recordId.trim()
-        : ""
-      : undefined;
-  if (requestedRecordId !== undefined && !requestedRecordId) {
-    throw new DirectorLoanError("validation", t("server.loanRepaymentNotActive"));
+  const requestedRecordId = typeof input.recordId === "string" ? input.recordId.trim() : "";
+  if (!requestedRecordId) {
+    throw new DirectorLoanError("validation", t("server.loanReversalRecordRequired"));
   }
 
   const activeResult = await client.query<{
@@ -179,18 +167,16 @@ export async function reverseDirectorLoanRepayment(
     [companyId, input.transactionId],
   );
   const repayment = activeResult.rows[0];
-  if (!repayment || (requestedRecordId !== undefined && repayment.id !== requestedRecordId)) {
-    if (requestedRecordId !== undefined) {
-      const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
-        `SELECT reversed_by, reason
-         FROM director_loan_repayment_reversal
-         WHERE company_id = $1 AND repayment_id = $2 AND transaction_id = $3`,
-        [companyId, requestedRecordId, input.transactionId],
-      );
-      const existing = priorReversal.rows[0];
-      if (existing && existing.reversed_by === userId && existing.reason === reason) {
-        return;
-      }
+  if (!repayment || repayment.id !== requestedRecordId) {
+    const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
+      `SELECT reversed_by, reason
+       FROM director_loan_repayment_reversal
+       WHERE company_id = $1 AND repayment_id = $2 AND transaction_id = $3`,
+      [companyId, requestedRecordId, input.transactionId],
+    );
+    const existing = priorReversal.rows[0];
+    if (existing && existing.reversed_by === userId && existing.reason === reason) {
+      return;
     }
     throw new DirectorLoanError("conflict", t("server.loanRepaymentNotActive"));
   }

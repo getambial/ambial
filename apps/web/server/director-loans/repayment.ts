@@ -1,8 +1,9 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { t } from "@/i18n/server";
 import "server-only";
 import type { CountryPackRegistry } from "@ambial/core/country";
 import { previewLoanRepayment } from "@ambial/core/loans";
-import { createMoney, deserializeMoney } from "@ambial/core/money";
+import { type Currency, createMoney, deserializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type {
@@ -17,6 +18,54 @@ import { PartyStoreError, resolveCompanyParty, type ResolvedCompanyParty } from 
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { lockLoanAccount, requireLoanBusinessProfile } from "./account";
 import { DirectorLoanError } from "./error";
+
+function previewSigningSecret(): string {
+  const configured =
+    process.env.AMBIAL_AUTH_SECRET?.trim() ||
+    process.env.AMBIAL_ENCRYPTION_KEY?.trim() ||
+    process.env.AMBIAL_TEST_DATABASE_URL?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("AMBIAL_AUTH_SECRET must be configured to sign repayment previews.");
+  }
+  return "ambial-local-repayment-preview-key";
+}
+
+function signRepaymentPreview(params: {
+  companyId: string;
+  userId: string;
+  transactionId: string;
+  evidenceHash: string;
+  partyId: string;
+  currency: Currency;
+  beforeMinorUnits: string;
+}): string {
+  return createHmac("sha256", previewSigningSecret())
+    .update(
+      JSON.stringify([
+        "director-loan-repayment-preview-v1",
+        params.companyId,
+        params.userId,
+        params.transactionId,
+        params.evidenceHash,
+        params.partyId,
+        params.currency,
+        params.beforeMinorUnits,
+      ]),
+    )
+    .digest("hex");
+}
+
+function verifyRepaymentPreview(
+  token: string,
+  params: Parameters<typeof signRepaymentPreview>[0],
+): boolean {
+  if (!/^[a-f0-9]{64}$/.test(token)) return false;
+  const expected = signRepaymentPreview(params);
+  const actualBuf = Buffer.from(token, "hex");
+  const expectedBuf = Buffer.from(expected, "hex");
+  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+}
 
 type RepaymentTransaction = {
   evidence: SerializedStatementRow;
@@ -47,6 +96,7 @@ async function repaymentTransaction(
 
 async function computeRepaymentPreview(
   client: PoolClient,
+  userId: string,
   companyId: string,
   input: PreviewDirectorLoanRepaymentInput,
   transaction: RepaymentTransaction,
@@ -125,6 +175,15 @@ async function computeRepaymentPreview(
     ...computed,
     partyId: party.id,
     partyName: party.displayName,
+    previewToken: signRepaymentPreview({
+      companyId,
+      userId,
+      transactionId: input.transactionId,
+      evidenceHash: input.evidenceHash,
+      partyId: party.id,
+      currency: computed.before.currency,
+      beforeMinorUnits: computed.before.minorUnits,
+    }),
   };
 }
 
@@ -151,7 +210,16 @@ export async function previewDirectorLoanRepayment(
     }
     throw error;
   }
-  return computeRepaymentPreview(client, companyId, input, transaction, party, registry, true);
+  return computeRepaymentPreview(
+    client,
+    userId,
+    companyId,
+    input,
+    transaction,
+    party,
+    registry,
+    true,
+  );
 }
 
 export async function recordDirectorLoanRepayment(
@@ -173,6 +241,20 @@ export async function recordDirectorLoanRepayment(
   }
   const lockDate = await readCompanyLockDate(client, companyId);
   const transaction = await repaymentTransaction(client, companyId, input, false);
+  const previewToken = typeof input.previewToken === "string" ? input.previewToken.trim() : "";
+  if (
+    !verifyRepaymentPreview(previewToken, {
+      companyId,
+      userId,
+      transactionId: input.transactionId,
+      evidenceHash: input.evidenceHash,
+      partyId: requestedPartyId,
+      currency: expectedBefore.currency,
+      beforeMinorUnits: expectedBefore.minorUnits.toString(),
+    })
+  ) {
+    throw new DirectorLoanError("conflict", t("server.loanBalanceChanged"));
+  }
   const existing = await client.query<{
     party_id: string;
     approved_by: string;
@@ -221,6 +303,7 @@ export async function recordDirectorLoanRepayment(
   }
   const reviewed = await computeRepaymentPreview(
     client,
+    userId,
     companyId,
     input,
     transaction,
