@@ -533,6 +533,9 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     const holder = await database.connect();
     try {
       await holder.query("BEGIN");
+      const holderPid = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"))
+        .rows[0]?.pid;
+      if (!holderPid) throw new Error("Expected PostgreSQL backend PID");
       await holder.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [company.id]);
 
       // Start saveDraft while holder owns company FOR UPDATE.
@@ -546,9 +549,22 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
         (reason) => ({ status: "rejected" as const, reason }),
       );
 
-      // Give saveDraft time to reach its first blocking lock, then verify invoice row is STILL unlocked
-      // (proving saveDraft blocks on company FOR SHARE before touching invoice FOR UPDATE).
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Deterministically wait until PostgreSQL reports saveDraft is blocked by holderPid,
+      // then verify invoice row is STILL unlocked (proving company FOR SHARE precedes invoice FOR UPDATE).
+      let blockedByHolder = false;
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const waiters = await admin.query<{ pid: number }>(
+          "SELECT pid FROM pg_stat_activity WHERE pid <> $1 AND $1 = ANY(pg_blocking_pids(pid))",
+          [holderPid],
+        );
+        if (waiters.rows.length > 0) {
+          blockedByHolder = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(blockedByHolder).toBe(true);
       const invoiceLock = await holder.query<{ id: string }>(
         "SELECT id FROM invoice WHERE company_id = $1 AND id = $2 FOR UPDATE NOWAIT",
         [company.id, draft.id],
