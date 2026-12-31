@@ -135,6 +135,7 @@ export default {
     "Total value of acquisitions of goods in Northern Ireland from EU Member States excluding VAT (whole pounds)",
   vatReturnExactNet: "Exact net total: {amount}",
   vatReturnExportCsv: "Download VAT return CSV",
+  vatReturnExportIncompleteCsv: "Download incomplete draft CSV",
   vatReturnPrint: "Print",
   vatReturnUnratedTitle:
     "{count, plural, one {# entry in this period has no VAT rate} other {# entries in this period have no VAT rate}}",

@@ -189,7 +189,7 @@ export function reportingStore(database: Pool, readRates = loadEcbRates) {
       );
       const valuation = isAppCurrency(reportingCurrency)
         ? await reportingValuation(report, reportingCurrency, (from, to) =>
-            readRates(database, from, to, reportingCurrency),
+            readRates(database, from, to),
           )
         : null;
       return { ...report, valuation };

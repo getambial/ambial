@@ -36,13 +36,38 @@ function formatWholePounds(pounds: string): string {
   return n < 0n ? `-£${formatted}` : `£${formatted}`;
 }
 
+function safeCsvText(value: string): string {
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
 export function vatReturnCsv(report: UkVatReturnView): string {
   const money = (value: UkVatReturnView["boxes"]["box1VatDueSales"]) =>
     moneyDecimal(deserializeMoney(value));
+  const incompleteReasons: string[] = [];
+  if (report.missingFxItems.length > 0) {
+    incompleteReasons.push(
+      `${report.missingFxItems.length} missing GBP exchange ${report.missingFxItems.length === 1 ? "rate" : "rates"}`,
+    );
+  }
+  if (report.unratedItems.length > 0) {
+    incompleteReasons.push(
+      `${report.unratedItems.length} unrated ${report.unratedItems.length === 1 ? "item" : "items"}`,
+    );
+  }
+  if (report.pendingReviewCount > 0) {
+    incompleteReasons.push(
+      `${report.pendingReviewCount} unreviewed ${report.pendingReviewCount === 1 ? "transaction" : "transactions"}`,
+    );
+  }
+  const status =
+    incompleteReasons.length > 0
+      ? `INCOMPLETE (${incompleteReasons.join("; ")}) - do not file until resolved`
+      : "Complete";
   const rows: string[][] = [
     ["HMRC UK VAT Return", ""],
     ["Period from", formatDate(report.period.from)],
     ["Period to", formatDate(report.period.to)],
+    ["Status", status],
     ["Box", "Description", "Amount (GBP)"],
     ["Box 1", t("reports.vatReturnBox1"), money(report.boxes.box1VatDueSales)],
     ["Box 2", t("reports.vatReturnBox2"), money(report.boxes.box2VatDueAcquisitions)],
@@ -54,26 +79,43 @@ export function vatReturnCsv(report: UkVatReturnView): string {
     ["Box 8", t("reports.vatReturnBox8"), report.boxes.box8TotalValueGoodsSuppliedExVat],
     ["Box 9", t("reports.vatReturnBox9"), report.boxes.box9TotalAcquisitionsExVat],
   ];
+  if (report.missingFxItems.length > 0) {
+    rows.push(
+      [""],
+      ["Excluded items (missing GBP exchange rate)"],
+      ["Source", "Reference", "Date", "Currency"],
+      ...report.missingFxItems.map((item) => [
+        item.sourceKind,
+        safeCsvText(item.label),
+        formatDate(item.date),
+        item.currency,
+      ]),
+    );
+  }
   return `${rows
     .map((row) => row.map((cell) => `"${cell.replaceAll('"', '""')}"`).join(","))
     .join("\r\n")}\r\n`;
 }
 
 export function VatReturnActions({ report }: { report: UkVatReturnView }) {
+  const hasMissingFx = report.missingFxItems.length > 0;
+  const isIncomplete =
+    hasMissingFx || report.unratedItems.length > 0 || report.pendingReviewCount > 0;
   function downloadCsv() {
     const csv = vatReturnCsv(report);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `vat-return-${report.period.from}-to-${report.period.to}.csv`;
+    const suffix = hasMissingFx ? "-incomplete" : isIncomplete ? "-draft" : "";
+    link.download = `vat-return-${report.period.from}-to-${report.period.to}${suffix}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
   return (
     <div className="flex flex-wrap items-center gap-2 print:hidden">
       <Button size="sm" variant="secondary" leadingIcon={<Download />} onClick={downloadCsv}>
-        {t("reports.vatReturnExportCsv")}
+        {hasMissingFx ? t("reports.vatReturnExportIncompleteCsv") : t("reports.vatReturnExportCsv")}
       </Button>
       <Button size="sm" variant="ghost" leadingIcon={<Printer />} onClick={() => window.print()}>
         {t("reports.vatReturnPrint")}
@@ -203,7 +245,22 @@ export function VatReturn({ report }: { report: UkVatReturnView }) {
           tone="warning"
           title={t("reports.vatReturnMissingFxTitle", { count: report.missingFxItems.length })}
         >
-          <p>{t("reports.vatReturnMissingFxHelp")}</p>
+          <p className="mb-2">{t("reports.vatReturnMissingFxHelp")}</p>
+          <ul className="m-0 grid list-none gap-1 p-0 text-caption">
+            {report.missingFxItems.slice(0, 10).map((item) => (
+              <li key={`${item.sourceKind}-${item.id}`} className="flex items-center gap-2">
+                <Link
+                  href={sourceHref(path, item.sourceKind, item.id)}
+                  className="font-medium underline"
+                >
+                  {item.label}
+                </Link>
+                <span className="text-muted-foreground">
+                  {formatDate(item.date)} · {item.currency}
+                </span>
+              </li>
+            ))}
+          </ul>
         </Feedback>
       )}
 

@@ -102,11 +102,30 @@ it("creates the selected company profile under the signed-in person", async () =
       financialYearEnd: { month: 6, day: 30 },
     },
   );
+  const chf = form("GB", "limited-company");
+  chf.set("reportingCurrency", "CHF");
+  chf.set("financialYearEndMonth", "12");
+  chf.set("financialYearEndDay", "31");
+  await expect(createCompanyAction({ error: "" }, chf)).rejects.toThrow(
+    "redirect:/app/companies/new-company",
+  );
+  expect(boundary.createCompany).toHaveBeenLastCalledWith(
+    "signed-in-user",
+    "Synthetic company",
+    {
+      countryCode: "GB",
+      businessType: "limited-company",
+    },
+    {
+      reportingCurrency: "CHF",
+      financialYearEnd: { month: 12, day: 31 },
+    },
+  );
 });
 
-it("rejects invalid reporting currencies and impossible or partial financial year-end dates", async () => {
+it("rejects non-ECB or invalid reporting currencies and impossible or partial financial year-end dates", async () => {
   const badCurrency = form("GB", "limited-company");
-  badCurrency.set("reportingCurrency", "JPY");
+  badCurrency.set("reportingCurrency", "KWD");
   expect(await createCompanyAction({ error: "" }, badCurrency)).toEqual({
     error: "Choose a valid reporting currency and financial year-end date.",
   });

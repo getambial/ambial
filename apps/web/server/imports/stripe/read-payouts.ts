@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
-import { isAppCurrency } from "@/lib/currencies";
+import { isVerifiedConnectorCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
@@ -195,7 +195,7 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
     }
 
     const rawCurrency = (row.currency ?? "").trim().toUpperCase();
-    if (!isAppCurrency(rawCurrency)) {
+    if (!isVerifiedConnectorCurrency(rawCurrency)) {
       throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "currency" }));
     }
     const currency: Currency = rawCurrency;

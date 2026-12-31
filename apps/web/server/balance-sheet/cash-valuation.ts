@@ -1,15 +1,21 @@
-import { MAX_RATE_AGE_DAYS, type ReportingRate, valueCashBalances } from "@ambial/core/reporting";
-import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
+import {
+  MAX_RATE_AGE_DAYS,
+  type ValuationRateInput,
+  valueCashBalances,
+} from "@ambial/core/reporting";
+import { type ReportingCurrency, isReportingCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
 import { isSyncedBankProvider } from "../../lib/statement-import";
 import { balanceObservationCoversWallet, syncedWalletId, walletId } from "./evidence";
 import type { BankRow, SyncedWalletBalanceRow } from "./queries";
 
+const ECB_PIVOT_CURRENCIES = ["EUR"] as const;
+
 export async function cashValuation(
   rows: readonly BankRow[],
   asOf: string,
-  readRates: (from: string, to: string) => Promise<ReportingRate[]>,
-  reportingCurrency: AppCurrency = "GBP",
+  readRates: (from: string, to: string) => Promise<readonly ValuationRateInput[]>,
+  reportingCurrency: ReportingCurrency = "GBP",
   syncedBalances: readonly SyncedWalletBalanceRow[] = [],
 ): Promise<CashValuation> {
   const syncedByWallet = new Map<string, SyncedWalletBalanceRow>();
@@ -60,7 +66,7 @@ export async function cashValuation(
     let issue: CashValuation["wallets"][number]["issue"] = null;
     if (!rowHasBalance && !synced) {
       issue = "missing-balance";
-    } else if (!amount || !isAppCurrency(amount.currency)) {
+    } else if (!amount || !isReportingCurrency(amount.currency)) {
       issue = "unsupported-currency";
     } else if (
       rowHasBalance &&
@@ -93,7 +99,7 @@ export async function cashValuation(
   for (const [id, synced] of syncedByWallet) {
     if (grouped.has(id)) continue;
     const hasObservation = synced.minor_units !== null && Boolean(synced.observed_date);
-    const supported = isAppCurrency(synced.currency);
+    const supported = isReportingCurrency(synced.currency);
     const issue: CashValuation["wallets"][number]["issue"] = !hasObservation
       ? "missing-balance"
       : supported
@@ -114,7 +120,7 @@ export async function cashValuation(
     });
   }
 
-  let rates: ReportingRate[] = [];
+  let rates: readonly ValuationRateInput[] = [];
   if (
     wallets.some(
       (wallet) =>
@@ -138,6 +144,7 @@ export async function cashValuation(
     asOf,
     reportingCurrency,
     rates,
+    { maxAgeDays: MAX_RATE_AGE_DAYS, pivotCurrencies: ECB_PIVOT_CURRENCIES },
   );
   const valued = new Map(result.entries.map((entry) => [entry.id, entry]));
   for (const wallet of wallets) {

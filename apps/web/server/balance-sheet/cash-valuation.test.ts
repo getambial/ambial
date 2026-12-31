@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import type { FxRateInput } from "@ambial/core/fx";
 import type { Currency } from "@ambial/core/money";
-import type { ReportingRate } from "@ambial/core/reporting";
+import { describe, expect, it, vi } from "vitest";
 import { cashValuation } from "./cash-valuation";
 import type { BankRow } from "./queries";
 
@@ -38,12 +38,12 @@ function row(
     },
   };
 }
-const rate = (date = "2026-11-27", value = "0.85"): ReportingRate => ({
+const rate = (date = "2026-11-27", value = "0.85", to: Currency = "GBP"): FxRateInput => ({
   date,
-  currency: "EUR",
-  baseCurrency: "GBP",
-  baseUnitsPerUnit: value,
-  sourceUrl: "https://example.test/ecb",
+  from: "EUR",
+  to,
+  rate: value,
+  source: "https://example.test/ecb",
 });
 
 describe("cash valuation at the balance sheet cutoff", () => {
@@ -65,7 +65,14 @@ describe("cash valuation at the balance sheet cutoff", () => {
       amount: { currency: "EUR", minorUnits: "10000" },
       observedDate: "2026-11-01",
       converted: { currency: "GBP", minorUnits: "8500" },
-      rate: rate(),
+      rate: expect.objectContaining({
+        date: "2026-11-27",
+        currency: "EUR",
+        baseCurrency: "GBP",
+        baseUnitsPerUnit: "0.85",
+        sourceUrl: "https://example.test/ecb",
+        method: "direct",
+      }),
     });
     expect(result.wallets).toHaveLength(3);
   });
@@ -131,44 +138,40 @@ describe("cash valuation at the balance sheet cutoff", () => {
     },
   );
 
-  it("values GBP, EUR and USD wallets into any configured reporting currency (EUR, USD, GBP)", async () => {
-    const eurRates: ReportingRate[] = [
-      {
-        date: "2026-11-27",
-        currency: "GBP",
-        baseCurrency: "EUR",
-        baseUnitsPerUnit: "1.20",
-        sourceUrl: "https://example.test/ecb",
-      },
-      {
-        date: "2026-11-27",
-        currency: "USD",
-        baseCurrency: "EUR",
-        baseUnitsPerUnit: "0.90",
-        sourceUrl: "https://example.test/ecb",
-      },
+  it("values multi-currency wallets (GBP, EUR, USD, CHF, JPY) into any ECB reporting currency via exact EUR triangulation", async () => {
+    const ecbRates: FxRateInput[] = [
+      rate("2026-11-27", "0.80", "GBP"),
+      rate("2026-11-27", "1.25", "USD"),
+      rate("2026-11-27", "0.96", "CHF"),
+      rate("2026-11-27", "160", "JPY"),
     ];
     const result = await cashValuation(
-      [row("EUR", "10000"), row("GBP", "10000"), row("USD", "10000")],
+      [
+        row("EUR", "10000"), // €100.00
+        row("GBP", "8000"), // £80.00 = €100.00
+        row("USD", "12500"), // $125.00 = €100.00
+        row("CHF", "9600"), // CHF 96.00 = €100.00
+        row("JPY", "16000"), // ¥16,000 = €100.00
+      ],
       "2026-11-29",
-      async () => eurRates,
-      "EUR",
+      async () => ecbRates,
+      "GBP",
     );
-    expect(result.currency).toBe("EUR");
+    expect(result.currency).toBe("GBP");
     expect(result.missingCount).toBe(0);
-    // 100.00 EUR + (100.00 * 1.20 = 120.00 EUR) + (100.00 * 0.90 = 90.00 EUR) = 310.00 EUR
-    expect(result.total).toEqual({ currency: "EUR", minorUnits: "31000" });
+    // 5 wallets each worth €100.00 (= £80.00) -> £400.00 exact
+    expect(result.total).toEqual({ currency: "GBP", minorUnits: "40000" });
   });
 
-  it("withholds cash without evidence, for unsupported currencies or conflicting latest-day files", async () => {
+  it("withholds cash without evidence, for non-ECB currencies (KWD) or conflicting latest-day files", async () => {
     expect((await cashValuation([], "2026-11-30", async () => [])).total).toBeNull();
-    const chf = await cashValuation(
-      [row("GBP", "100"), row("CHF", "100")],
+    const kwd = await cashValuation(
+      [row("GBP", "100"), row("KWD", "1000")],
       "2026-11-30",
       async () => [],
     );
-    expect(chf.total).toBeNull();
-    expect(chf.wallets[1]?.issue).toBe("unsupported-currency");
+    expect(kwd.total).toBeNull();
+    expect(kwd.wallets[1]?.issue).toBe("unsupported-currency");
     const first = row("GBP", "100");
     const second = row("GBP", "200");
     second.source_file_hash = "independent";

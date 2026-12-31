@@ -259,17 +259,38 @@ describe.skipIf(!databaseUrl)("Smart receipt matching persistence and concurrenc
 
   it("loads cached ECB FX observations without remote network calls", async () => {
     await database.query(
-      `INSERT INTO ecb_reference_rate (rate_date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url)
-       VALUES ('2026-05-04', '0.850000', '0.780000', '1.089744', 'https://ecb.example.test')`,
+      `INSERT INTO fx_reference_rate (source, rate_date, base_currency, quote_currency, rate, source_url)
+       VALUES
+         ('ecb', '2026-05-04', 'EUR', 'GBP', 0.850000, 'https://ecb.example.test'),
+         ('ecb', '2026-05-04', 'EUR', 'USD', 1.089744, 'https://ecb.example.test'),
+         ('ecb', '2026-05-04', 'EUR', 'CHF', 0.9312, 'https://ecb.example.test')`,
     );
     const observations = await ecbRateStore(database).loadCachedFxObservations(
       "2026-05-01",
       "2026-05-10",
     );
     expect(observations).toEqual([
-      { date: "2026-05-04", from: "EUR", to: "GBP", rate: "0.850000" },
-      { date: "2026-05-04", from: "USD", to: "GBP", rate: "0.780000" },
-      { date: "2026-05-04", from: "EUR", to: "USD", rate: "1.089744" },
+      {
+        date: "2026-05-04",
+        from: "EUR",
+        to: "CHF",
+        rate: "0.9312",
+        source: "https://ecb.example.test",
+      },
+      {
+        date: "2026-05-04",
+        from: "EUR",
+        to: "GBP",
+        rate: "0.850000",
+        source: "https://ecb.example.test",
+      },
+      {
+        date: "2026-05-04",
+        from: "EUR",
+        to: "USD",
+        rate: "1.089744",
+        source: "https://ecb.example.test",
+      },
     ]);
   });
 });

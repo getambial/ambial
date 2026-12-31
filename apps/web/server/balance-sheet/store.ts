@@ -184,7 +184,7 @@ export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
               cashValuation: await cashValuation(
                 snapshot.bank,
                 asOf,
-                (from, to) => readRates(database, from, to, reportingCurrency),
+                (from, to) => readRates(database, from, to),
                 reportingCurrency,
                 snapshot.syncedBalances,
               ),

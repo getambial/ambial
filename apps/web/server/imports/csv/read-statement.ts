@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createMoney, type Currency, type Money, parseMoney } from "@ambial/core/money";
-import { isAppCurrency } from "@/lib/currencies";
+import { isVerifiedConnectorCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type {
@@ -76,7 +76,7 @@ function detectCurrency(headers: string[], sampleRows: string[][]): Currency {
   if (currencyIdx >= 0) {
     for (const row of sampleRows) {
       const value = row[currencyIdx]?.trim().toUpperCase();
-      if (value && isAppCurrency(value)) return value;
+      if (value && isVerifiedConnectorCurrency(value)) return value;
     }
   }
   return "GBP";
@@ -277,7 +277,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   if (!accountName || accountName.length > 80) {
     throw new Error(t("server.genericCsvAccountRequired"));
   }
-  if (!isAppCurrency(mapping.currency)) {
+  if (!isVerifiedConnectorCurrency(mapping.currency)) {
     throw new Error(t("server.genericCsvCurrencyRequired"));
   }
 

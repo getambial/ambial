@@ -1,7 +1,15 @@
 import {
+  type FxLookupOptions,
+  type FxRate,
+  type FxRateInput,
+  type FxRateResolution,
+  createFxRateTable,
+  tryConvertMoney,
+} from "../fx/index.ts";
+import { parseIsoCalendarDay } from "../fx/rates.ts";
+import {
   type Currency,
   createMoney,
-  currencyDecimals,
   deserializeMoney,
   type SerializedMoney,
   serializeMoney,
@@ -18,9 +26,24 @@ export type ReportingRate = {
   date: string;
   currency: Currency;
   baseCurrency: Currency;
+  /**
+   * Effective units of `baseCurrency` per 1 unit of `currency` for reporting display.
+   * Exact for direct rates; for inverse or triangulated conversions, monetary amounts are
+   * always calculated directly from the exact rational ratio with single final rounding.
+   */
   baseUnitsPerUnit: string;
   sourceUrl: string;
+  method?: "direct" | "inverse" | "triangulated";
+  pivotCurrency?: Currency;
+  legs?: readonly FxRate[];
 };
+
+export type ValuationRateInput = FxRateInput | ReportingRate;
+
+export type ValuationOptions = Pick<
+  FxLookupOptions,
+  "maxAgeDays" | "allowInverse" | "pivotCurrencies"
+>;
 
 export type ValuedProfitAndLossEntry = ProfitAndLossEntry & {
   converted: SerializedMoney | null;
@@ -36,23 +59,107 @@ export type ValuedProfitAndLoss = {
   entries: ValuedProfitAndLossEntry[];
 };
 
-type ParsedRate = { rate: ReportingRate; numerator: bigint; denominator: bigint };
-
 export const MAX_RATE_AGE_DAYS = 7;
+
+function toFxRateInput(rate: ValuationRateInput): FxRateInput {
+  if ("from" in rate) {
+    return rate;
+  }
+  return {
+    date: rate.date,
+    from: rate.currency,
+    to: rate.baseCurrency,
+    rate: rate.baseUnitsPerUnit,
+    ...(rate.sourceUrl ? { source: rate.sourceUrl } : {}),
+  };
+}
+
+function terminatingDecimal(
+  numerator: bigint,
+  denominator: bigint,
+  maxDecimals: number,
+): string | null {
+  const factor = 10n ** BigInt(maxDecimals);
+  const scaled = numerator * factor;
+  if (scaled % denominator !== 0n) return null;
+  const quotient = scaled / denominator;
+  const digits = quotient.toString().padStart(maxDecimals + 1, "0");
+  const whole = digits.slice(0, digits.length - maxDecimals);
+  const frac = digits.slice(digits.length - maxDecimals).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
+function formatRationalRate(numerator: bigint, denominator: bigint): string {
+  const exact = terminatingDecimal(numerator, denominator, 8);
+  if (exact !== null) return exact;
+
+  let decimals = 6;
+  if (numerator < denominator) {
+    let leadingZeroes = 0;
+    let scaled = numerator * 10n;
+    while (scaled < denominator) {
+      leadingZeroes += 1;
+      scaled *= 10n;
+    }
+    decimals = Math.max(6, leadingZeroes + 4);
+  }
+  const factor = 10n ** BigInt(decimals);
+  const scaledNum = numerator * factor;
+  const rounded =
+    scaledNum / denominator + ((scaledNum % denominator) * 2n >= denominator ? 1n : 0n);
+  const digits = rounded.toString().padStart(decimals + 1, "0");
+  const whole = digits.slice(0, digits.length - decimals);
+  const frac = digits.slice(digits.length - decimals).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
+function reportingRateFromResolution(resolution: FxRateResolution): ReportingRate | null {
+  if (resolution.method === "identity") return null;
+  const sourceUrl =
+    resolution.legs.find((leg) => typeof leg.source === "string" && leg.source.length > 0)
+      ?.source ?? "";
+  const baseUnitsPerUnit =
+    resolution.method === "direct" && resolution.legs[0]
+      ? resolution.legs[0].rate
+      : formatRationalRate(resolution.numerator, resolution.denominator);
+  return {
+    date: resolution.effectiveDate,
+    currency: resolution.from,
+    baseCurrency: resolution.to,
+    baseUnitsPerUnit,
+    sourceUrl,
+    method: resolution.method,
+    ...(resolution.pivotCurrency ? { pivotCurrency: resolution.pivotCurrency } : {}),
+    legs: resolution.legs,
+  };
+}
+
+function resolveLookupOptions(options?: ValuationOptions): FxLookupOptions {
+  return {
+    maxAgeDays: options?.maxAgeDays ?? MAX_RATE_AGE_DAYS,
+    allowInverse: options?.allowInverse ?? true,
+    ...(options?.pivotCurrencies ? { pivotCurrencies: options.pivotCurrencies } : {}),
+  };
+}
 
 export function valueProfitAndLoss(
   entries: readonly ProfitAndLossEntry[],
   targetCurrency: Currency,
-  rates: readonly ReportingRate[],
+  rates: readonly ValuationRateInput[],
+  options?: ValuationOptions,
 ): ValuedProfitAndLoss {
   const money = (minorUnits: bigint) => serializeMoney(createMoney(minorUnits, targetCurrency));
   money(0n);
-  const indexedRates = indexRates(rates);
+  const table = createFxRateTable(rates.map(toFxRateInput));
+  const lookupOptions = resolveLookupOptions(options);
+  table.lookup(targetCurrency, targetCurrency, "2000-01-01", lookupOptions);
+
   let income = 0n;
   let expenses = 0n;
   let missingIncome = false;
   let missingExpenses = false;
   let missingCount = 0;
+
   const valuedEntries = entries.map((entry): ValuedProfitAndLossEntry => {
     if (
       entry.kind !== "invoice" &&
@@ -63,7 +170,11 @@ export function valueProfitAndLoss(
       throw new TypeError("Unsupported profit and loss entry kind");
     }
     const isIncome = entry.kind === "invoice" || entry.kind === "other-income";
-    const { converted, rate } = valueAmount(entry.amount, entry.date, targetCurrency, indexedRates);
+    const amount = deserializeMoney(entry.amount);
+    const result = tryConvertMoney(table, amount, targetCurrency, entry.date, lookupOptions);
+    const converted = result ? serializeMoney(result.converted) : null;
+    const rate = result ? reportingRateFromResolution(result.resolution) : null;
+
     if (converted === null) {
       missingCount += 1;
       if (isIncome) missingIncome = true;
@@ -75,6 +186,7 @@ export function valueProfitAndLoss(
     }
     return { ...entry, converted, rate };
   });
+
   return {
     currency: targetCurrency,
     income: missingIncome ? null : money(income),
@@ -89,17 +201,32 @@ export function valueCashBalances(
   balances: readonly { id: string; amount: SerializedMoney }[],
   asOf: string,
   targetCurrency: Currency,
-  rates: readonly ReportingRate[],
+  rates: readonly ValuationRateInput[],
+  options?: ValuationOptions,
 ) {
-  calendarDay(asOf);
+  parseIsoCalendarDay(asOf, "Valuation date");
   createMoney(0n, targetCurrency);
-  const indexedRates = indexRates(rates);
-  const entries = balances.map((balance) => ({
-    ...balance,
-    ...(deserializeMoney(balance.amount).minorUnits === 0n
-      ? { converted: serializeMoney(createMoney(0n, targetCurrency)), rate: null }
-      : valueAmount(balance.amount, asOf, targetCurrency, indexedRates)),
-  }));
+  const table = createFxRateTable(rates.map(toFxRateInput));
+  const lookupOptions = resolveLookupOptions(options);
+  table.lookup(targetCurrency, targetCurrency, asOf, lookupOptions);
+
+  const entries = balances.map((balance) => {
+    const amount = deserializeMoney(balance.amount);
+    if (amount.minorUnits === 0n) {
+      return {
+        ...balance,
+        converted: serializeMoney(createMoney(0n, targetCurrency)),
+        rate: null,
+      };
+    }
+    const result = tryConvertMoney(table, amount, targetCurrency, asOf, lookupOptions);
+    return {
+      ...balance,
+      converted: result ? serializeMoney(result.converted) : null,
+      rate: result ? reportingRateFromResolution(result.resolution) : null,
+    };
+  });
+
   const missingCount = entries.filter((entry) => entry.converted === null).length;
   return {
     currency: targetCurrency,
@@ -114,101 +241,4 @@ export function valueCashBalances(
     missingCount,
     entries,
   };
-}
-
-function valueAmount(
-  source: SerializedMoney,
-  date: string,
-  targetCurrency: Currency,
-  rates: ReturnType<typeof indexRates>,
-) {
-  const day = calendarDay(date);
-  const amount = deserializeMoney(source);
-  const rate =
-    amount.currency === targetCurrency
-      ? null
-      : latestRate(rates.get(rateKey(amount.currency, targetCurrency)), day);
-  const decimalDiff = currencyDecimals(targetCurrency) - currencyDecimals(amount.currency);
-  const numeratorScale = decimalDiff > 0 ? 10n ** BigInt(decimalDiff) : 1n;
-  const denominatorScale = decimalDiff < 0 ? 10n ** BigInt(-decimalDiff) : 1n;
-  const converted =
-    amount.currency === targetCurrency
-      ? serializeMoney(createMoney(amount.minorUnits, targetCurrency))
-      : rate
-        ? serializeMoney(
-            createMoney(
-              roundRatio(
-                amount.minorUnits * rate.numerator * numeratorScale,
-                rate.denominator * denominatorScale,
-              ),
-              targetCurrency,
-            ),
-          )
-        : null;
-  return { converted, rate: rate?.rate ?? null };
-}
-
-function indexRates(rates: readonly ReportingRate[]) {
-  const indexed = new Map<string, Map<number, ParsedRate>>();
-  for (const rate of rates) {
-    const day = calendarDay(rate.date);
-    createMoney(0n, rate.currency);
-    createMoney(0n, rate.baseCurrency);
-    const decimal =
-      typeof rate.baseUnitsPerUnit === "string"
-        ? /^(0|[1-9]\d*)(?:\.(\d+))?$/.exec(rate.baseUnitsPerUnit)
-        : null;
-    if (!decimal || decimal[0] !== rate.baseUnitsPerUnit) {
-      throw new TypeError("Reporting rate baseUnitsPerUnit must be a positive decimal string");
-    }
-    const numerator = BigInt(`${decimal[1]}${decimal[2] ?? ""}`);
-    if (numerator <= 0n) {
-      throw new RangeError("Reporting rate baseUnitsPerUnit must be positive");
-    }
-    const key = rateKey(rate.currency, rate.baseCurrency);
-    const observations = indexed.get(key) ?? new Map<number, ParsedRate>();
-    if (observations.has(day)) {
-      throw new TypeError("Reporting rates must be unique per date, currency and base currency");
-    }
-    observations.set(day, {
-      rate,
-      numerator,
-      denominator: 10n ** BigInt(decimal[2]?.length ?? 0),
-    });
-    indexed.set(key, observations);
-  }
-  return indexed;
-}
-
-function latestRate(observations: Map<number, ParsedRate> | undefined, day: number) {
-  if (observations) {
-    for (let age = 0; age <= MAX_RATE_AGE_DAYS; age++) {
-      const rate = observations.get(day - age);
-      if (rate) return rate;
-    }
-  }
-  return null;
-}
-
-function rateKey(currency: Currency, baseCurrency: Currency) {
-  return `${currency}:${baseCurrency}`;
-}
-
-function calendarDay(date: string) {
-  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-    throw new TypeError("Reporting date must be a calendar date using YYYY-MM-DD");
-  }
-  const parsed = new Date(`${date}T00:00:00Z`);
-  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
-    throw new TypeError("Reporting date must be a valid calendar date");
-  }
-  return parsed.getTime() / 86_400_000;
-}
-
-// Exact integer half-away-from-zero rounding for currency conversion ratios.
-function roundRatio(numerator: bigint, denominator: bigint) {
-  const magnitude = numerator < 0n ? -numerator : numerator;
-  const rounded =
-    magnitude / denominator + ((magnitude % denominator) * 2n >= denominator ? 1n : 0n);
-  return numerator < 0n ? -rounded : rounded;
 }

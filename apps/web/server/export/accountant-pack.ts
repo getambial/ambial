@@ -273,7 +273,7 @@ export function accountantPackStore(
         : null;
       const valuation = reportingCurrency
         ? await reportingValuation(pnlBase, reportingCurrency, (from, to) =>
-            readRates(database, from, to, reportingCurrency),
+            readRates(database, from, to),
           )
         : null;
       const pnl = { ...pnlBase, valuation };
@@ -284,7 +284,7 @@ export function accountantPackStore(
               cashValuation: await cashValuation(
                 balanceSnapshot.bank,
                 period.to,
-                (from, to) => readRates(database, from, to, reportingCurrency),
+                (from, to) => readRates(database, from, to),
                 reportingCurrency,
                 balanceSnapshot.syncedBalances,
               ),

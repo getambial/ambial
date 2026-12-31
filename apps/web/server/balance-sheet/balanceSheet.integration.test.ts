@@ -88,10 +88,10 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
     await movements(companyId, [{ date: "2026-12-01", amount: "999.00", balance: "1099.00" }]);
     const rate = {
       date: "2026-11-27",
-      currency: "EUR" as const,
-      baseCurrency: "GBP" as const,
-      baseUnitsPerUnit: "0.85",
-      sourceUrl: "https://example.test/ecb",
+      from: "EUR" as const,
+      to: "GBP" as const,
+      rate: "0.85",
+      source: "https://example.test/ecb",
     };
     const readRates = vi.fn(async () => [rate]);
     const report = await balanceSheetStore(database, readRates).loadBalanceSheet(
@@ -112,8 +112,15 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
       "2026-11-01",
       "2026-11-02",
     ]);
-    expect(report.cashValuation?.wallets[1]?.rate).toEqual(rate);
-    expect(readRates).toHaveBeenCalledWith(database, "2026-11-22", "2026-11-29", "GBP");
+    expect(report.cashValuation?.wallets[1]?.rate).toMatchObject({
+      date: "2026-11-27",
+      currency: "EUR",
+      baseCurrency: "GBP",
+      baseUnitsPerUnit: "0.85",
+      sourceUrl: "https://example.test/ecb",
+      method: "direct",
+    });
+    expect(readRates).toHaveBeenCalledWith(database, "2026-11-22", "2026-11-29");
   });
 
   it("recognizes issued receivables before a later bank payment rather than counting the payment as income", async () => {

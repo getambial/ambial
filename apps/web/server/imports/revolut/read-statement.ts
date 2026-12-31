@@ -1,6 +1,6 @@
 import { t } from "@/i18n/server";
 import { parseMoney } from "@ambial/core/money";
-import { isAppCurrency } from "@/lib/currencies";
+import { isVerifiedConnectorCurrency } from "@/lib/currencies";
 import { CsvError, parse } from "csv-parse/sync";
 
 import type { StatementRow } from "../statement-row";
@@ -45,7 +45,7 @@ function readRow(row: Record<Header, string>, rowNumber: number): StatementRow {
 
   function money(field: Header, currencyField: Header) {
     const currency = row[currencyField].trim();
-    if (!isAppCurrency(currency)) invalid(currencyField);
+    if (!isVerifiedConnectorCurrency(currency)) invalid(currencyField);
     try {
       return parseMoney(row[field].trim(), currency);
     } catch {

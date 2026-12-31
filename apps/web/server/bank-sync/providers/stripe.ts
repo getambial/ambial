@@ -1,7 +1,10 @@
 import "server-only";
 
 import { serializeMoney } from "@ambial/core/money";
-import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
+import {
+  type VerifiedConnectorCurrency,
+  isVerifiedConnectorCurrency,
+} from "../../../lib/currencies";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
 import {
   classifyStripeBalanceActivity,
@@ -108,10 +111,10 @@ function assertAllowedStripeKey(apiKey: string): "live" | "test" {
   return mode;
 }
 
-function normalizeCurrency(raw: unknown): AppCurrency | null {
+function normalizeCurrency(raw: unknown): VerifiedConnectorCurrency | null {
   if (typeof raw !== "string") return null;
   const upper = raw.trim().toUpperCase();
-  return isAppCurrency(upper) ? upper : null;
+  return isVerifiedConnectorCurrency(upper) ? upper : null;
 }
 
 function unixSecondsToIsoDate(value: unknown): string | null {
@@ -205,11 +208,11 @@ async function stripeListAll<T extends { id?: unknown }>(
 
 function accountsFromBalance(
   balance: StripeBalanceResponse | null,
-  payoutCurrencies: Iterable<AppCurrency>,
-  defaultCurrency: AppCurrency = "GBP",
+  payoutCurrencies: Iterable<VerifiedConnectorCurrency>,
+  defaultCurrency: VerifiedConnectorCurrency = "GBP",
   observedAtIso: string | null = null,
 ): DiscoveredAccount[] {
-  const byCurrency = new Map<AppCurrency, bigint | null>();
+  const byCurrency = new Map<VerifiedConnectorCurrency, bigint | null>();
   if (balance) {
     for (const entry of Array.isArray(balance.available) ? balance.available : []) {
       const currency = normalizeCurrency(entry.currency);
@@ -257,7 +260,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
   async validateAndDiscover(
     credentials: { token: string },
     fetcher: typeof fetch = fetch,
-    defaultCurrency: AppCurrency = "GBP",
+    defaultCurrency: VerifiedConnectorCurrency = "GBP",
     now: () => Date = () => new Date(),
   ): Promise<TokenValidationResult> {
     const apiKey = credentials.token.trim();
@@ -287,7 +290,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     credentials: { token: string },
     window: SyncDateWindow,
     fetcher: typeof fetch = fetch,
-    defaultCurrency: AppCurrency = "GBP",
+    defaultCurrency: VerifiedConnectorCurrency = "GBP",
     options?: { skipExistingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult> {
     const apiKey = credentials.token.trim();
@@ -333,7 +336,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
 
     const batches: ParsedStripePayoutBatch[] = [];
     const skippedWarnings: string[] = [];
-    const discoveredPayoutCurrencies = new Set<AppCurrency>();
+    const discoveredPayoutCurrencies = new Set<VerifiedConnectorCurrency>();
     let unresolvedFromDate: string | null = null;
     let budgetExhausted = false;
     const markUnresolved = (date: string | null) => {

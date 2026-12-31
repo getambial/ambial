@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createFxRateTable, tryConvertMoney } from "@ambial/core/fx";
+import { type FxRateInput, createFxRateTable, tryConvertMoney } from "@ambial/core/fx";
 import { type Invoice, invoiceCurrency, invoiceTaxSummary } from "@ambial/core/invoices";
 import {
   type Currency,
@@ -57,7 +57,14 @@ type ExpenseVatRow = {
   reverse_charge_vat_minor_units: string | null;
 };
 
-export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
+export function vatReturnStore(
+  database: Pool,
+  readRates: (
+    database: Pool,
+    from: string,
+    to: string,
+  ) => Promise<readonly FxRateInput[]> = loadEcbRates,
+) {
   return {
     async loadUkVatReturn(
       userId: string,
@@ -190,15 +197,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
           from.getUTCFullYear() < 1 ? "0001-01-01" : from.toISOString().slice(0, 10),
           lastDate,
         );
-        fxTable = createFxRateTable(
-          rates.map((rate) => ({
-            date: rate.date,
-            from: rate.currency,
-            to: rate.baseCurrency,
-            rate: rate.baseUnitsPerUnit,
-            source: rate.sourceUrl,
-          })),
-        );
+        fxTable = createFxRateTable(rates);
       }
 
       function convertToGbp(
@@ -213,6 +212,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
         }
         const converted = tryConvertMoney(fxTable, amount, "GBP", date, {
           maxAgeDays: MAX_RATE_AGE_DAYS,
+          pivotCurrencies: ["EUR"],
         });
         if (!converted) return null;
         return {

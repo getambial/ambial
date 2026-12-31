@@ -1,16 +1,18 @@
 import {
   MAX_RATE_AGE_DAYS,
   type ProfitAndLossEntry,
-  type ReportingRate,
+  type ValuationRateInput,
   valueProfitAndLoss,
 } from "@ambial/core/reporting";
-import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
+import { type ReportingCurrency, isReportingCurrency } from "../../lib/currencies";
 import type { ProfitAndLossReport } from "../../lib/reports";
+
+const ECB_PIVOT_CURRENCIES = ["EUR"] as const;
 
 export async function reportingValuation(
   report: Pick<ProfitAndLossReport, "issuedInvoices" | "approvedTransactions" | "otherIncome">,
-  reportingCurrency: AppCurrency,
-  readRates: (from: string, to: string) => Promise<ReportingRate[]>,
+  reportingCurrency: ReportingCurrency,
+  readRates: (from: string, to: string) => Promise<readonly ValuationRateInput[]>,
 ) {
   const entries: ProfitAndLossEntry[] = [
     ...report.issuedInvoices.map(({ id, date, amount }) => ({
@@ -34,13 +36,14 @@ export async function reportingValuation(
   ];
   const dates = entries
     .filter(
-      (row) => isAppCurrency(row.amount.currency) && row.amount.currency !== reportingCurrency,
+      (row) =>
+        isReportingCurrency(row.amount.currency) && row.amount.currency !== reportingCurrency,
     )
     .map((row) => row.date)
     .sort();
   const first = dates[0],
     last = dates.at(-1);
-  let rates: ReportingRate[] = [];
+  let rates: readonly ValuationRateInput[] = [];
   if (first && last) {
     const from = new Date(`${first}T00:00:00Z`);
     from.setUTCDate(from.getUTCDate() - MAX_RATE_AGE_DAYS);
@@ -49,12 +52,15 @@ export async function reportingValuation(
       last,
     );
   }
-  return valueProfitAndLoss(entries, reportingCurrency, rates);
+  return valueProfitAndLoss(entries, reportingCurrency, rates, {
+    maxAgeDays: MAX_RATE_AGE_DAYS,
+    pivotCurrencies: ECB_PIVOT_CURRENCIES,
+  });
 }
 
 export function sterlingValuation(
   report: Pick<ProfitAndLossReport, "issuedInvoices" | "approvedTransactions" | "otherIncome">,
-  readRates: (from: string, to: string) => Promise<ReportingRate[]>,
+  readRates: (from: string, to: string) => Promise<readonly ValuationRateInput[]>,
 ) {
   return reportingValuation(report, "GBP", readRates);
 }

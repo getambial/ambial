@@ -3,7 +3,7 @@
 import { useId } from "react";
 import { Button, NativeSelect } from "@/components/ui";
 import { t } from "@/i18n";
-import { type AppCurrency, appCurrencies } from "@/lib/currencies";
+import { type ReportingCurrency, formatCurrencyLabel, reportingCurrencies } from "@/lib/currencies";
 import {
   COMMON_FINANCIAL_YEAR_ENDS,
   type FinancialYearEnd,
@@ -30,12 +30,6 @@ const MONTHS = [
   "December",
 ] as const;
 
-const CURRENCY_LABELS: Record<AppCurrency, string> = {
-  GBP: t("company.currencyGbp"),
-  EUR: t("company.currencyEur"),
-  USD: t("company.currencyUsd"),
-};
-
 export function AccountingPeriodFields({
   reportingCurrency,
   financialYearEnd,
@@ -46,9 +40,9 @@ export function AccountingPeriodFields({
   disabled = false,
   includeFormNames = false,
 }: {
-  reportingCurrency: AppCurrency;
+  reportingCurrency: ReportingCurrency;
   financialYearEnd: FinancialYearEnd;
-  onReportingCurrencyChange: (currency: AppCurrency) => void;
+  onReportingCurrencyChange: (currency: ReportingCurrency) => void;
   onFinancialYearEndChange: (fye: FinancialYearEnd) => void;
   lockDate?: string | null;
   today?: string;
@@ -86,11 +80,13 @@ export function AccountingPeriodFields({
           name={includeFormNames && !currencyLocked ? "reportingCurrency" : undefined}
           value={reportingCurrency}
           disabled={disabled || currencyLocked}
-          onChange={(event) => onReportingCurrencyChange(event.currentTarget.value as AppCurrency)}
+          onChange={(event) =>
+            onReportingCurrencyChange(event.currentTarget.value as ReportingCurrency)
+          }
         >
-          {appCurrencies.map((code) => (
+          {reportingCurrencies.map((code) => (
             <option key={code} value={code}>
-              {CURRENCY_LABELS[code]}
+              {formatCurrencyLabel(code)}
             </option>
           ))}
         </NativeSelect>
