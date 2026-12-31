@@ -10,6 +10,7 @@ import {
   type ParsedStripePayoutBatch,
 } from "../imports/stripe/read-payouts";
 import { applyAutoApproveBankRules } from "../bank-rules/store";
+import { parsePersistedCompanyRole } from "../../lib/company-capabilities";
 import { readCompanyLockDate } from "../period-locks/store";
 import { BankSyncError, type NormalizedBankTransaction } from "./types";
 
@@ -349,9 +350,15 @@ export async function ingestBankTransactions(
         JSON.stringify(toInsert),
       ],
     );
+    const memberRoleRes = await client.query<{ role: string }>(
+      "SELECT role FROM company_member WHERE company_id = $1 AND user_id = $2",
+      [params.companyId, params.actorUserId],
+    );
+    const actorRole = parsePersistedCompanyRole(memberRoleRes.rows[0]?.role);
     autoApprovedCount = await applyAutoApproveBankRules(client, {
       companyId: params.companyId,
       userId: params.actorUserId,
+      role: actorRole,
       provider: params.provider,
       insertedTransactions: toInsert,
     });

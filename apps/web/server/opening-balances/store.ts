@@ -205,7 +205,10 @@ export function openingBalanceStore(database: Pool) {
       companyId: string,
       input: SaveOpeningBalanceInput,
     ): Promise<OpeningBalance> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw new OpeningBalanceError("validation", t("server.insufficientPermission"));
+        }
         if (!input || !isAppCurrency(input.currency)) {
           throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
         }

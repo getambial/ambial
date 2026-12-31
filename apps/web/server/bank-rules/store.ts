@@ -14,7 +14,7 @@ import {
   matchBankRuleForTransaction,
   normalizeBankRuleInput,
 } from "../../lib/bank-rules";
-import { hasCompanyPermission } from "../../lib/company-capabilities";
+import { type CompanyRole, hasCompanyPermission } from "../../lib/company-capabilities";
 import { isDateLocked } from "../../lib/period-locks";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
 import { getCountryVatRate } from "../../lib/vat";
@@ -154,11 +154,13 @@ export async function applyAutoApproveBankRules(
   params: {
     companyId: string;
     userId: string;
+    role: CompanyRole;
     provider: StatementProvider;
     insertedTransactions: readonly AutoApproveInsertedRow[];
   },
 ): Promise<number> {
   if (!params.insertedTransactions.length) return 0;
+  if (!hasCompanyPermission(params.role, "bookkeeping.write")) return 0;
 
   // Keep pre-0035 legacy migration fixtures working cleanly.
   const tableCheck = await client.query<{ reg: string | null }>(
@@ -265,6 +267,7 @@ export async function applyAutoApproveBankRules(
         ruleName: match.rule.name,
         autoApproved: true,
       },
+      params.role,
     );
     autoApprovedCount += 1;
   }

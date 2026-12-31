@@ -10,7 +10,7 @@ import { ReceiptPreview } from "@/features/documents/receipt-preview";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
-import { canRecordVatOn } from "@/lib/company-capabilities";
+import { canRecordVatOn, isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -65,6 +65,14 @@ export function PersonalExpenseDialog({
   const dateVatEligible = shell
     ? canRecordVatOn(shell.company, fields.date, shell.capabilities.role)
     : false;
+  const vatUnavailableBeforeRegistration = Boolean(
+    shell &&
+      isActionAllowed(shell.capabilities.vat.record) &&
+      !dateVatEligible &&
+      shell.company.vatSettings?.effectiveFrom &&
+      fields.date &&
+      fields.date < shell.company.vatSettings.effectiveFrom,
+  );
   const vatRates = dateVatEligible
     ? getCountryVatRates(shell?.company.businessProfile?.countryCode)
     : [];
@@ -295,7 +303,7 @@ export function PersonalExpenseDialog({
                 {t("personal.categoriesRequired")}
               </p>
             )}
-            {vatRates.length > 0 && (
+            {vatRates.length > 0 ? (
               <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-vat-rate`}>
                 {t("personal.vatRate")}
                 <NativeSelect
@@ -313,7 +321,13 @@ export function PersonalExpenseDialog({
                   ))}
                 </NativeSelect>
               </label>
-            )}
+            ) : vatUnavailableBeforeRegistration && shell?.company.vatSettings?.effectiveFrom ? (
+              <p className="text-caption text-muted-foreground">
+                {t("personal.vatUnavailableBeforeRegistration", {
+                  date: formatDate(shell.company.vatSettings.effectiveFrom),
+                })}
+              </p>
+            ) : null}
             <TextField
               id={`${id}-purpose`}
               label={t("personal.purpose")}

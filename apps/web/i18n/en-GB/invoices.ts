@@ -223,4 +223,6 @@ export default {
   vatIneligibleDraftBody:
     "This draft includes VAT lines, but VAT is not active for this company on the selected issue date. Remove VAT from all lines, or update the issue date or company VAT settings before saving.",
   removeVatFromAllLines: "Remove VAT from all lines",
+  mixedTaxTotalHelp:
+    "Choose a VAT rate for every line, or remove VAT from all lines, to calculate the invoice total.",
 } as const;

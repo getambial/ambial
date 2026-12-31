@@ -166,7 +166,12 @@ function ImportedOtherTransactionDetail({
   const canTaxPayment = Boolean(
     !activeTreatment && !repayment && row.eligibleTreatments?.includes("tax-payment"),
   );
-  const vatRates = canRecordVatOn(company, row.completedDate, capabilities.role)
+  const vatEligibleForDate = canRecordVatOn(company, row.completedDate, capabilities.role);
+  const vatUnavailableBeforeRegistration =
+    isActionAllowed(capabilities.vat.record) &&
+    !vatEligibleForDate &&
+    Boolean(company.vatSettings?.effectiveFrom);
+  const vatRates = vatEligibleForDate
     ? getCountryVatRates(company.businessProfile?.countryCode)
     : [];
   const linkedReceipts = receipts.filter((item) => item.transactionId === row.id);
@@ -435,6 +440,15 @@ function ImportedOtherTransactionDetail({
                   onVatRateChange={setVatRateId}
                   amount={expense}
                 />
+                {vatUnavailableBeforeRegistration &&
+                company.vatSettings?.effectiveFrom &&
+                !matchedRule?.vatSkippedForDate ? (
+                  <p className="text-caption text-muted-foreground">
+                    {t("transactions.vatUnavailableBeforeRegistration", {
+                      date: formatDate(company.vatSettings.effectiveFrom),
+                    })}
+                  </p>
+                ) : null}
                 {matchedRule ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-subtle/40 px-3 py-2">
                     <div className="grid gap-0.5 text-caption text-muted-foreground">

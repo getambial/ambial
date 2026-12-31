@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { ukVatRates } from "@ambial/countries/gb";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -515,7 +516,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     expect(issued.number).toBeTruthy();
   });
 
-  it("handles concurrent VAT deregistration alongside draft save and invoice issue without deadlock", async () => {
+  it("acquires company lock before invoice lock in saveDraft under controlled transaction interleaving", async () => {
     const company = await companies.createCompany(owner, "Concurrent VAT Ltd", {
       countryCode: "GB",
       businessType: "limited-company",
@@ -523,34 +524,205 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     await settings.saveCompanySettings(owner, company.id, {
       vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
     });
-    const draftA = await invoices.createDraft(
+    const draft = await invoices.createDraft(
       owner,
       company.id,
-      taxedInvoiceTerms("2026-04-15", "Concurrent save draft"),
-    );
-    const draftB = await invoices.createDraft(
-      owner,
-      company.id,
-      taxedInvoiceTerms("2026-04-16", "Concurrent issue draft"),
+      taxedInvoiceTerms("2026-04-15", "Interleaved save draft"),
     );
 
-    const results = await Promise.allSettled([
-      settings.saveCompanySettings(owner, company.id, {
-        vatSettings: { registered: false, effectiveFrom: null },
-      }),
-      invoices.saveDraft(owner, company.id, draftA.id, draftA.version, {
-        ...draftA.invoice,
-        description: "Edited concurrently",
-      }),
-      invoices.issue(owner, company.id, draftB.id, draftB.version, draftB.invoice),
-    ]);
+    const holder = await database.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [company.id]);
 
-    expect(results[0]?.status).toBe("fulfilled");
-    for (const outcome of results.slice(1)) {
+      // Start saveDraft while holder owns company FOR UPDATE.
+      const savePromise = invoices.saveDraft(owner, company.id, draft.id, draft.version, {
+        ...draft.invoice,
+        description: "Edited during deregistration",
+      });
+      // Prevent unhandled rejection while waiting on the lock check.
+      const settledSave = savePromise.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      );
+
+      // Give saveDraft time to reach its first blocking lock, then verify invoice row is STILL unlocked
+      // (proving saveDraft blocks on company FOR SHARE before touching invoice FOR UPDATE).
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const invoiceLock = await holder.query<{ id: string }>(
+        "SELECT id FROM invoice WHERE company_id = $1 AND id = $2 FOR UPDATE NOWAIT",
+        [company.id, draft.id],
+      );
+      expect(invoiceLock.rows).toHaveLength(1);
+
+      await holder.query(
+        "UPDATE company SET vat_registered = false, vat_effective_from = NULL WHERE id = $1",
+        [company.id],
+      );
+      await holder.query("COMMIT");
+
+      const outcome = await settledSave;
+      expect(outcome.status).toBe("rejected");
       if (outcome.status === "rejected") {
-        // Must reject cleanly with validation (not PostgreSQL deadlock 40P01).
         expect(outcome.reason).toMatchObject({ code: "validation" });
       }
+    } finally {
+      await holder.query("ROLLBACK").catch(() => {});
+      holder.release();
+    }
+  });
+
+  it("backfills recoverable legacy reversal VAT snapshots on upgrade to 0036 and re-enables immutability", async () => {
+    const upgradeSchema = `cap_upgrade_${randomUUID().replaceAll("-", "")}`;
+    const upgradeDb = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${upgradeSchema}`,
+    });
+    try {
+      await admin.query(`CREATE SCHEMA ${upgradeSchema}`);
+      await upgradeDb.query(
+        "CREATE TABLE ambial_migration(name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+      );
+      const directory = new URL("../migrations/", import.meta.url);
+      for (const name of (await readdir(directory))
+        .filter((file) => file.endsWith(".sql") && file < "0036")
+        .sort()) {
+        const sql = await readFile(new URL(name, directory), "utf8");
+        await upgradeDb.query(sql);
+        await upgradeDb.query("INSERT INTO ambial_migration(name, checksum) VALUES ($1, $2)", [
+          name,
+          createHash("sha256").update(sql).digest("hex"),
+        ]);
+      }
+
+      const upgradeUser = randomUUID();
+      await upgradeDb.query(
+        'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+        [upgradeUser, "Legacy Owner", "legacy-0036@example.test"],
+      );
+      const upgradeCompanies = companyStore(upgradeDb);
+      const upgradeSettings = categoryStore(upgradeDb);
+      const upgradeStatements = statementStore(upgradeDb);
+      const upgradeExpenses = expenseStore(upgradeDb);
+      const upgradeCaps = companyCapabilitiesStore(upgradeDb);
+
+      const legacyCompany = await upgradeCompanies.createCompany(upgradeUser, "Pre-0036 Ltd", {
+        countryCode: "GB",
+        businessType: "limited-company",
+      });
+      await upgradeSettings.saveCompanySettings(upgradeUser, legacyCompany.id, {
+        vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+      });
+      const cat = (await upgradeSettings.loadCategories(upgradeUser, legacyCompany.id)).items.find(
+        (c) => !c.archived,
+      );
+      if (!cat) throw new Error("Expected default category");
+
+      const csv = revolutCsv([
+        {
+          date: "2026-04-10",
+          id: "legacy-vat-tx",
+          type: "CARD_PAYMENT",
+          description: "LEGACY HOSTING",
+          amount: "-120.00",
+          balance: "880.00",
+        },
+      ]);
+      const preview = await upgradeStatements.preview(upgradeUser, legacyCompany.id, csv);
+      await upgradeStatements.confirm(upgradeUser, legacyCompany.id, csv, preview.fileHash);
+      const tx = (await upgradeStatements.listTransactions(upgradeUser, legacyCompany.id))[0];
+      if (!tx) throw new Error("Expected imported transaction");
+
+      await upgradeExpenses.recordExpense(upgradeUser, legacyCompany.id, {
+        transactionId: tx.id,
+        evidenceHash: tx.evidenceHash,
+        category: cat.id,
+        categoryName: cat.name,
+        vatRateId: ukVatRates.standard20.id,
+      });
+
+      // Simulate a pre-0036 reversal (no VAT columns on statement_expense_reversal yet).
+      const expRow = await upgradeDb.query<{
+        approved_by: string;
+        approved_at: Date;
+        minor_units: string;
+        evidence_hash: string;
+      }>(
+        "SELECT approved_by, approved_at, minor_units, evidence_hash FROM statement_expense WHERE company_id = $1 AND transaction_id = $2",
+        [legacyCompany.id, tx.id],
+      );
+      const exp = expRow.rows[0];
+      if (!exp) throw new Error("Expected statement_expense row");
+      await upgradeDb.query(
+        "UPDATE statement_expense SET active = false WHERE company_id = $1 AND transaction_id = $2",
+        [legacyCompany.id, tx.id],
+      );
+      await upgradeDb.query(
+        `INSERT INTO statement_expense_reversal (
+           id, company_id, transaction_id, previous_category, previous_category_name,
+           previous_description, evidence_hash, currency, minor_units, expense_date,
+           originally_approved_by, originally_approved_at, reason, reversed_by
+         ) VALUES ($1,$2,$3,$4,$5,NULL,$6,'GBP',$7,'2026-04-10',$8,$9,'Legacy reversal',$8)`,
+        [
+          randomUUID(),
+          legacyCompany.id,
+          tx.id,
+          cat.id,
+          cat.name,
+          exp.evidence_hash,
+          exp.minor_units,
+          exp.approved_by,
+          exp.approved_at,
+        ],
+      );
+
+      // Apply migration 0036 and verify backfill + re-enabled immutability trigger.
+      await migrate(upgradeDb);
+
+      const backfilled = await upgradeDb.query<{
+        vat_rate_id: string | null;
+        net_minor_units: string | null;
+        vat_minor_units: string | null;
+        reverse_charge_vat_minor_units: string | null;
+      }>(
+        `SELECT vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
+         FROM statement_expense_reversal
+         WHERE company_id = $1 AND transaction_id = $2`,
+        [legacyCompany.id, tx.id],
+      );
+      expect(backfilled.rows[0]).toEqual({
+        vat_rate_id: ukVatRates.standard20.id,
+        net_minor_units: "10000",
+        vat_minor_units: "2000",
+        reverse_charge_vat_minor_units: "0",
+      });
+
+      await expect(
+        upgradeDb.query(
+          "UPDATE statement_expense_reversal SET reason = 'Tamper' WHERE company_id = $1",
+          [legacyCompany.id],
+        ),
+      ).rejects.toThrow(/immutable/i);
+
+      // Deregister VAT and reapprove without VAT -> historical VAT report access stays intact!
+      await upgradeSettings.saveCompanySettings(upgradeUser, legacyCompany.id, {
+        vatSettings: { registered: false, effectiveFrom: null },
+      });
+      await upgradeExpenses.recordExpense(upgradeUser, legacyCompany.id, {
+        transactionId: tx.id,
+        evidenceHash: tx.evidenceHash,
+        category: cat.id,
+        categoryName: cat.name,
+      });
+
+      const capsAfterReapprove = await upgradeCaps.loadCapabilities(upgradeUser, legacyCompany.id);
+      expect(capsAfterReapprove?.vat.report).toEqual({
+        status: "historical",
+        reason: "not-enabled",
+      });
+    } finally {
+      await upgradeDb.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
     }
   });
 

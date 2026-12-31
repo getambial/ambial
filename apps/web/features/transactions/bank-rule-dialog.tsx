@@ -1,7 +1,7 @@
 "use client";
 
 import { type Currency, deserializeMoney, moneyDecimal } from "@ambial/core/money";
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import {
   createBankRuleAction,
   updateBankRuleAction,
@@ -106,6 +106,12 @@ export function BankRuleDialog({
   const initialVatCandidate = rule?.vatRateId ?? seed?.vatRateId ?? "";
   const hasValidInitialVat = vatRates.some((rate) => rate.id === initialVatCandidate);
   const [vatRateId, setVatRateId] = useState(hasValidInitialVat ? initialVatCandidate : "");
+  const effectiveVatRateId = vatRates.some((rate) => rate.id === vatRateId) ? vatRateId : "";
+  useEffect(() => {
+    if (vatRateId && !vatRates.some((rate) => rate.id === vatRateId)) {
+      setVatRateId("");
+    }
+  }, [vatRateId, vatRates]);
   const previousVatCleared = Boolean(
     rule?.vatRateId && !vatRates.some((rate) => rate.id === rule.vatRateId),
   );
@@ -220,7 +226,7 @@ export function BankRuleDialog({
       minAmountMinor: minParsed,
       maxAmountMinor: maxParsed,
       categoryId,
-      vatRateId: vatRateId || null,
+      vatRateId: effectiveVatRateId || null,
       expenseDescription: expenseDescription.trim() || null,
     };
 

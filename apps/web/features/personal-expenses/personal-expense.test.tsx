@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ukVatRates } from "@ambial/countries/gb";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ShellProvider } from "@/features/shell/shell-context";
@@ -131,4 +132,49 @@ it("excludes already-linked receipts from attach picker and requires a trimmed r
     amount: expense.amount,
     reason: "Entered twice",
   });
+});
+
+it("clears selected VAT rate, shows pre-registration notice, and omits VAT when date moves before effectiveFrom", async () => {
+  const vatCompany = {
+    id: "company",
+    name: "VAT Studio Ltd",
+    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
+  } as const;
+  const recorded = vi.fn();
+  boundary.record.mockResolvedValue({ data: expense });
+
+  render(
+    <ShellProvider value={{ company: vatCompany, companies: [vatCompany], email: "o@e.test" }}>
+      <PersonalExpenseDialog
+        companyId="company"
+        companyName={vatCompany.name}
+        categories={[{ id: "hosting", name: "Hosting" }]}
+        onClose={vi.fn()}
+        onRecorded={recorded}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.change(screen.getByLabelText("Supplier"), { target: { value: "Cloud Co" } });
+  fireEvent.change(screen.getByLabelText("Date paid"), { target: { value: "2026-04-10" } });
+  fireEvent.change(screen.getByLabelText("Amount paid"), { target: { value: "24.00" } });
+  fireEvent.change(screen.getByLabelText("Expense category"), { target: { value: "hosting" } });
+  fireEvent.change(screen.getByLabelText("Business purpose"), { target: { value: "Servers" } });
+
+  const vatSelect = screen.getByLabelText("VAT rate") as HTMLSelectElement;
+  fireEvent.change(vatSelect, { target: { value: ukVatRates.standard20.id } });
+  expect(vatSelect.value).toBe(ukVatRates.standard20.id);
+
+  // Move date before VAT effectiveFrom -> picker disappears, notice explains why, and VAT is cleared.
+  fireEvent.change(screen.getByLabelText("Date paid"), { target: { value: "2026-03-15" } });
+  expect(screen.queryByLabelText("VAT rate")).toBeNull();
+  expect(screen.getByText(/dated before your VAT registration date/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Review expense" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("checkbox"));
+  fireEvent.click(dialog.getByRole("button", { name: "Record expense" }));
+  await vi.waitFor(() => expect(recorded).toHaveBeenCalledOnce());
+  expect(boundary.record.mock.calls[0]?.[1]).not.toHaveProperty("vatRateId");
 });

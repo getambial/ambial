@@ -63,7 +63,7 @@ export async function resolveExpenseVat(
   gross: Money,
   vatRateId: string | undefined,
   expenseDate: string,
-  role: CompanyRole = "owner",
+  role: CompanyRole,
 ): Promise<ExpenseVatBreakdown | null> {
   if (vatRateId === undefined) return null;
   if (typeof vatRateId !== "string") {
@@ -126,8 +126,8 @@ export async function insertExpense(
   row: ExpenseTransaction,
   expenseDescription: string | null,
   categoryName: string,
-  ruleAttribution?: ExpenseRuleAttribution,
-  role: CompanyRole = "owner",
+  ruleAttribution: ExpenseRuleAttribution | undefined,
+  role: CompanyRole,
 ): Promise<ApprovedExpense> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));

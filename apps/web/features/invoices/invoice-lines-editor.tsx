@@ -51,9 +51,9 @@ export function InvoiceLinesEditor({
   const root = useRef<HTMLDivElement>(null);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const hasExistingTax = sections.some((section) =>
-    section.lines.some((line) => Boolean(line.tax)),
-  );
+  const allLines = sections.flatMap((section) => section.lines);
+  const hasExistingTax = allLines.some((line) => Boolean(line.tax));
+  const hasMixedTax = hasExistingTax && allLines.some((line) => !line.tax);
   const showVat = vatEligible || hasExistingTax;
   const defaultRate = vatEligible
     ? (vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0])
@@ -63,7 +63,7 @@ export function InvoiceLinesEditor({
     ? addMoney(createMoney(0n, currency), ...totals)
     : null;
   let taxSummary = null;
-  if (netTotal && hasExistingTax) {
+  if (netTotal && hasExistingTax && !hasMixedTax) {
     try {
       taxSummary = invoiceTaxSummary({
         customer: "",
@@ -78,7 +78,13 @@ export function InvoiceLinesEditor({
       taxSummary = null;
     }
   }
-  const total = taxSummary ? taxSummary.totalGross : netTotal;
+  const total = hasMixedTax
+    ? null
+    : hasExistingTax
+      ? taxSummary
+        ? taxSummary.totalGross
+        : null
+      : netTotal;
 
   useEffect(() => {
     if (!focusTarget) return;
@@ -207,6 +213,7 @@ export function InvoiceLinesEditor({
                     first={lineIndex === 0}
                     last={lineIndex === section.lines.length - 1}
                     vatRates={vatRates}
+                    showVat={showVat}
                     onChange={(patch) =>
                       patchSection(section.id, {
                         lines: section.lines.map((item) =>
@@ -324,7 +331,7 @@ export function InvoiceLinesEditor({
         </CardFooter>
         {!total ? (
           <p className="border-t border-border/70 bg-subtle/30 px-5 py-2.5 text-caption text-muted-foreground">
-            {t("invoices.incompleteTotalHelp")}
+            {hasMixedTax ? t("invoices.mixedTaxTotalHelp") : t("invoices.incompleteTotalHelp")}
           </p>
         ) : null}
       </Card>

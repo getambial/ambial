@@ -247,3 +247,78 @@ it("updates VAT eligibility across the registration date boundary when editing i
   fireEvent.change(issueDateInput, { target: { value: "2026-06-15" } });
   expect(screen.getByLabelText(/VAT/)).toBeTruthy();
 });
+
+it("keeps per-line VAT selectors visible on ineligible drafts and flags mixed-tax totals as incomplete instead of dropping VAT", () => {
+  const twoLineTaxedDraft: InvoiceRecord = {
+    ...taxedDraft,
+    id: "draft-two-vat-lines",
+    invoice: {
+      ...taxedDraft.invoice,
+      amount: "240.00",
+      sections: [
+        {
+          id: "services",
+          title: "Services",
+          lines: [
+            {
+              id: "line-1",
+              description: "Design",
+              quantity: "1",
+              rate: "100.00",
+              unit: "day",
+              tax: toInvoiceLineTax(ukVatRates.standard20),
+            },
+            {
+              id: "line-2",
+              description: "Build",
+              quantity: "1",
+              rate: "100.00",
+              unit: "day",
+              tax: toInvoiceLineTax(ukVatRates.standard20),
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const company = {
+    id: "company-one",
+    name: currentSeller.name,
+    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    vatSettings: { registered: false, effectiveFrom: null },
+  } as const;
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "owner@example.test" }}>
+      <InvoiceDetail
+        record={twoLineTaxedDraft}
+        companyName={currentSeller.name}
+        customers={[]}
+        seller={currentSeller}
+        vatRates={[]}
+        actions={{ saveDraft: vi.fn(), saveCustomer: vi.fn(), issue: vi.fn() }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  const vatSelects = screen.getAllByLabelText(/VAT/) as HTMLSelectElement[];
+  expect(vatSelects).toHaveLength(2);
+  const [firstVatSelect, secondVatSelect] = vatSelects;
+  if (!firstVatSelect || !secondVatSelect) throw new Error("Expected two VAT selectors");
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("£240.00");
+
+  // Removing VAT from only one line creates a mixed-tax state -> must report Incomplete, NOT £200.00!
+  fireEvent.change(firstVatSelect, { target: { value: "" } });
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toBe("Incomplete");
+  expect(
+    screen.getByText(/Choose a VAT rate for every line, or remove VAT from all lines/),
+  ).toBeTruthy();
+
+  // Removing VAT from the remaining line restores the valid untaxed £200.00 total.
+  fireEvent.change(secondVatSelect, { target: { value: "" } });
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("£200.00");
+  expect(screen.queryByRole("button", { name: "Remove VAT from all lines" })).toBeNull();
+});
