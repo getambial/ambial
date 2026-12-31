@@ -1,6 +1,6 @@
 {
   "name": "@ambial/core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency exact-integer multi-currency accounting primitives, FX valuation and balance sheet reporting.",
   "homepage": "https://github.com/getambial/ambial/tree/main/packages/core",
   "repository": {

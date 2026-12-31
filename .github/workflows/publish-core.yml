@@ -32,6 +32,17 @@ jobs:
       - run: pnpm --filter @ambial/core test
       - run: pnpm check:core
 
+      - name: Verify release tag matches package version
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const corePkg = JSON.parse(fs.readFileSync("packages/core/package.json", "utf8"));
+            const ref = process.env.GITHUB_REF_NAME || "";
+            if (ref.startsWith("core-v") && ref.slice("core-v".length) !== corePkg.version) {
+              throw new Error(`Tag ${ref} does not match packages/core version ${corePkg.version}`);
+            }
+          '
+
       - name: Pack and publish @ambial/core via OIDC
         run: |
           pnpm --filter @ambial/core pack --pack-destination /tmp/ambial-core-pack
