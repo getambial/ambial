@@ -15,12 +15,14 @@ export function BankAccountsScreen({
   wallets,
   connections = [],
   connectors = [],
+  schedulerDisabled = false,
   selectedWalletKey,
 }: {
   companyId: string;
   wallets: ImportedWallet[];
   connections?: BankConnectionView[];
   connectors?: BankConnectorDescriptor[];
+  schedulerDisabled?: boolean;
   selectedWalletKey?: string;
 }) {
   const base = `/app/companies/${companyId}`;
@@ -51,7 +53,12 @@ export function BankAccountsScreen({
         }
       />
       {connectors.length > 0 ? (
-        <ConnectedFeeds companyId={companyId} connections={connections} connectors={connectors} />
+        <ConnectedFeeds
+          companyId={companyId}
+          connections={connections}
+          connectors={connectors}
+          schedulerDisabled={schedulerDisabled}
+        />
       ) : null}
       {selected ? (
         <div className="grid gap-6">

@@ -29,6 +29,22 @@ export function activeKeyVersion(): number {
   return parsed;
 }
 
+function parsePreviousKeysEnv(): Record<number, string> {
+  const raw = process.env.AMBIAL_BANK_SYNC_PREVIOUS_KEYS?.trim();
+  if (!raw) return {};
+  const result: Record<number, string> = {};
+  for (const entry of raw.split(",")) {
+    const idx = entry.indexOf(":");
+    if (idx <= 0) continue;
+    const version = Number(entry.slice(0, idx).trim());
+    const secret = entry.slice(idx + 1).trim();
+    if (Number.isInteger(version) && version >= 1 && secret) {
+      result[version] = secret;
+    }
+  }
+  return result;
+}
+
 function resolveSecretForVersion(
   keyVersion: number,
   rawSecret?: string,
@@ -39,6 +55,9 @@ function resolveSecretForVersion(
   }
   const versionedEnv = process.env[`AMBIAL_BANK_SYNC_KEY_V${keyVersion}`]?.trim();
   if (versionedEnv) return versionedEnv;
+
+  const previousKeys = parsePreviousKeysEnv();
+  if (previousKeys[keyVersion]) return previousKeys[keyVersion];
 
   if (rawSecret !== undefined) {
     return rawSecret.trim();

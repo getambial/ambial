@@ -38,7 +38,9 @@ function stripeBatchHash(batch: ParsedStripePayoutBatch): string {
       refunds: batch.refundsMinorUnits.toString(),
       fees: batch.feesMinorUnits.toString(),
       net: batch.netMinorUnits.toString(),
-      items: batch.items,
+      items: [...batch.items].sort((a, b) =>
+        a.balanceTransactionId.localeCompare(b.balanceTransactionId),
+      ),
     }),
   );
 }

@@ -50,6 +50,7 @@ type ConnectionRow = {
   credentials_tag: string | null;
   credentials_key_version: number;
   credentials_revision: number;
+  sync_generation: number;
   provider_principal_id: string | null;
   initial_sync_days: number;
   metadata: Record<string, unknown> | null;
@@ -121,9 +122,17 @@ function computeAccountWindow(
   initialDays: number,
   today: string,
 ): SyncDateWindow {
-  const baseFrom = account.cursor_date
-    ? addDaysIso(account.cursor_date, -OVERLAP_DAYS)
-    : (account.history_start_date ?? computeHistoryStartDate(today, initialDays));
+  let baseFrom: string;
+  if (account.cursor_date) {
+    const overlapFrom = addDaysIso(account.cursor_date, -OVERLAP_DAYS);
+    // Clamp incremental overlap so it never expands earlier than the user's selected initial history boundary.
+    baseFrom =
+      account.history_start_date && overlapFrom < account.history_start_date
+        ? account.history_start_date
+        : overlapFrom;
+  } else {
+    baseFrom = account.history_start_date ?? computeHistoryStartDate(today, initialDays);
+  }
   const rawFrom = minIsoDate(baseFrom, account.unresolved_from_date) ?? baseFrom;
   const fromDate = rawFrom > today ? today : rawFrom;
   return { fromDate, toDate: today };
@@ -339,10 +348,15 @@ async function upsertDiscoveredAccounts(
     [companyId, connectorId],
   );
 
-  // Map (external_account_id, currency) -> canonical wallet name, and track all claimed (name, currency).
+  // Map (external_account_id, currency) -> canonical wallet name, track claimed (name, currency),
+  // and guard against unexpected currency mutation on an existing (connection_id, external_account_id).
   const canonicalByExternal = new Map<string, string>();
   const claimedNames = new Map<string, string>(); // (name, currency) -> external_account_id
+  const existingCurrencyOnConnection = new Map<string, AppCurrency>();
   for (const row of existingAccRes.rows) {
+    if (row.connection_id === connectionId) {
+      existingCurrencyOnConnection.set(row.external_account_id, row.currency);
+    }
     const extKey = `${row.external_account_id}\0${row.currency}`;
     if (!canonicalByExternal.has(extKey)) {
       canonicalByExternal.set(extKey, row.account_name);
@@ -354,6 +368,13 @@ async function upsertDiscoveredAccounts(
   }
 
   for (const acc of accounts) {
+    const previousCurrency = existingCurrencyOnConnection.get(acc.externalAccountId);
+    if (previousCurrency && previousCurrency !== acc.currency) {
+      throw new BankSyncError(
+        "conflict",
+        `Connected account ${acc.externalAccountId} changed currency from ${previousCurrency} to ${acc.currency} unexpectedly.`,
+      );
+    }
     const extKey = `${acc.externalAccountId}\0${acc.currency}`;
     let canonicalName = canonicalByExternal.get(extKey);
     if (!canonicalName) {
@@ -384,8 +405,8 @@ async function upsertDiscoveredAccounts(
       `INSERT INTO bank_connection_account (
          id, connection_id, company_id, external_account_id, external_sub_id,
          account_name, currency, history_start_date,
-         latest_balance_minor_units, latest_balance_at, removed_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,NULL)
+         latest_balance_minor_units, latest_balance_at, removed_at, created_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date,$9,$10,NULL,$11::timestamptz)
        ON CONFLICT (connection_id, external_account_id) DO UPDATE
          SET external_sub_id = EXCLUDED.external_sub_id,
              removed_at = NULL,
@@ -416,6 +437,7 @@ async function upsertDiscoveredAccounts(
         historyStartDate,
         hasBalance ? acc.latestBalanceMinorUnits?.toString() : null,
         balanceAt,
+        observedAtIso,
       ],
     );
     const saved = inserted.rows[0];
@@ -480,7 +502,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       const connRes = await client.query<ConnectionRow>(
         `SELECT id, company_id, connector_id, display_name, auth_kind, status,
                 credentials_encrypted, credentials_iv, credentials_tag, credentials_key_version,
-                credentials_revision, provider_principal_id, initial_sync_days, metadata,
+                credentials_revision, sync_generation, provider_principal_id, initial_sync_days, metadata,
                 consent_expires_at, sync_interval_minutes, last_synced_at, last_error,
                 consecutive_failures, next_sync_at, lease_token, lease_expires_at,
                 created_by, created_at, updated_at
@@ -506,6 +528,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
     const { connection, accounts, reportingCurrency } = loaded;
     const capturedRevision = connection.credentials_revision;
+    const capturedSyncGeneration = connection.sync_generation;
     const effectiveInitialDays = overrideInitialDays ?? connection.initial_sync_days;
     const connector = getBankConnector(connection.connector_id, options.registry);
     const runId = randomUUID();
@@ -584,10 +607,11 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             id: string;
             status: BankConnectionStatus;
             credentials_revision: number;
+            sync_generation: number;
             lease_token: string | null;
             updated_at: Date;
           }>(
-            `SELECT id, status, credentials_revision, lease_token, updated_at
+            `SELECT id, status, credentials_revision, sync_generation, lease_token, updated_at
              FROM bank_connection
              WHERE company_id = $1 AND id = $2 FOR UPDATE`,
             [companyId, connectionId],
@@ -596,9 +620,10 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           if (!liveConn || liveConn.status === "disconnected") {
             throw new BankSyncError("not-found", "Connected bank feed not found.");
           }
-          // Guard against stale commits after credential rotation or lease reclamation.
+          // Guard against stale commits after credential rotation, competing sync completion or lease reclamation.
           if (
             liveConn.credentials_revision !== capturedRevision ||
+            liveConn.sync_generation !== capturedSyncGeneration ||
             (leaseToken && liveConn.lease_token !== leaseToken)
           ) {
             return {
@@ -734,6 +759,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             await client.query(
               `UPDATE bank_connection
                SET status = 'active',
+                   sync_generation = sync_generation + 1,
                    last_synced_at = greatest(coalesce(last_synced_at, $3), $3),
                    next_sync_at = $4,
                    consecutive_failures = 0,
@@ -744,12 +770,14 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                WHERE company_id = $1 AND id = $2`,
               [companyId, connectionId, finishedAt, nextSyncAt, errorMessage],
             );
-          } else if (leaseToken) {
+          } else {
             await client.query(
               `UPDATE bank_connection
-               SET lease_token = NULL, lease_expires_at = NULL
-               WHERE company_id = $1 AND id = $2 AND lease_token = $3`,
-              [companyId, connectionId, leaseToken],
+               SET sync_generation = sync_generation + 1,
+                   lease_token = CASE WHEN lease_token = $3 THEN NULL ELSE lease_token END,
+                   lease_expires_at = CASE WHEN lease_token = $3 THEN NULL ELSE lease_expires_at END
+               WHERE company_id = $1 AND id = $2`,
+              [companyId, connectionId, leaseToken ?? null],
             );
           }
 
@@ -818,10 +846,11 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           id: string;
           status: BankConnectionStatus;
           credentials_revision: number;
+          sync_generation: number;
           lease_token: string | null;
           updated_at: Date;
         }>(
-          `SELECT id, status, credentials_revision, lease_token, updated_at
+          `SELECT id, status, credentials_revision, sync_generation, lease_token, updated_at
            FROM bank_connection
            WHERE company_id = $1 AND id = $2 FOR UPDATE`,
           [companyId, connectionId],
@@ -832,6 +861,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         }
         if (
           liveConn.credentials_revision !== capturedRevision ||
+          liveConn.sync_generation !== capturedSyncGeneration ||
           (leaseToken && liveConn.lease_token !== leaseToken)
         ) {
           return {
@@ -946,6 +976,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           await client.query(
             `UPDATE bank_connection
              SET status = 'active',
+                 sync_generation = sync_generation + 1,
                  last_synced_at = greatest(coalesce(last_synced_at, $3), $3),
                  next_sync_at = $4,
                  consecutive_failures = 0,
@@ -956,12 +987,14 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
              WHERE company_id = $1 AND id = $2`,
             [companyId, connectionId, finishedAt, nextSyncAt, errorMessage],
           );
-        } else if (leaseToken) {
+        } else {
           await client.query(
             `UPDATE bank_connection
-             SET lease_token = NULL, lease_expires_at = NULL
-             WHERE company_id = $1 AND id = $2 AND lease_token = $3`,
-            [companyId, connectionId, leaseToken],
+             SET sync_generation = sync_generation + 1,
+                 lease_token = CASE WHEN lease_token = $3 THEN NULL ELSE lease_token END,
+                 lease_expires_at = CASE WHEN lease_token = $3 THEN NULL ELSE lease_expires_at END
+             WHERE company_id = $1 AND id = $2`,
+            [companyId, connectionId, leaseToken ?? null],
           );
         }
 
@@ -1270,12 +1303,14 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           id: string;
           connector_id: BankConnectorId;
           auth_kind: BankConnectorAuthKind;
+          credentials_revision: number;
           provider_principal_id: string | null;
           initial_sync_days: number;
           metadata: Record<string, unknown> | null;
           sync_interval_minutes: number;
         }>(
-          `SELECT id, connector_id, auth_kind, provider_principal_id, initial_sync_days, metadata, sync_interval_minutes
+          `SELECT id, connector_id, auth_kind, credentials_revision, provider_principal_id,
+                  initial_sync_days, metadata, sync_interval_minutes
            FROM bank_connection
            WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
           [companyId, connectionId],
@@ -1320,8 +1355,21 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         );
       }
 
-      // Guard 2: Verify stable provider principal identity when known.
-      if (existing.conn.provider_principal_id) {
+      // Guard 2: Verify stable provider principal identity.
+      // For payout connectors without real per-account external IDs (e.g. Stripe), verified principal continuity
+      // is mandatory so another merchant's key can never inherit existing currency cursors and history.
+      if (connector.dataKind === "payout-batches") {
+        if (
+          !existing.conn.provider_principal_id ||
+          !discovered.principalId ||
+          discovered.principalId !== existing.conn.provider_principal_id
+        ) {
+          throw new BankSyncError(
+            "conflict",
+            "Cannot verify that the replacement key belongs to the same Stripe account. Grant Account read permission or disconnect and connect the new key as a fresh feed.",
+          );
+        }
+      } else if (existing.conn.provider_principal_id) {
         if (
           !discovered.principalId ||
           discovered.principalId !== existing.conn.provider_principal_id
@@ -1363,10 +1411,28 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         updatedAt.getTime() + existing.conn.sync_interval_minutes * 60_000,
       );
 
+      const capturedRevision = existing.conn.credentials_revision;
+
       await scoped(userId, companyId, async (client) => {
         await assertNotSharedDemo(client, companyId);
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
-        const updated = await client.query(
+        const live = await client.query<{ id: string; credentials_revision: number }>(
+          `SELECT id, credentials_revision
+           FROM bank_connection
+           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected' FOR UPDATE`,
+          [companyId, connectionId],
+        );
+        const liveConn = live.rows[0];
+        if (!liveConn) {
+          throw new BankSyncError("not-found", "Connected bank feed not found.");
+        }
+        if (liveConn.credentials_revision !== capturedRevision) {
+          throw new BankSyncError(
+            "conflict",
+            "Another credential update completed while this token was being validated. Refresh and try again.",
+          );
+        }
+        await client.query(
           `UPDATE bank_connection
            SET credentials_encrypted = $3,
                credentials_iv = $4,
@@ -1382,7 +1448,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
                lease_expires_at = NULL,
                created_by = $9,
                updated_at = $10
-           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
+           WHERE company_id = $1 AND id = $2 AND status <> 'disconnected' AND credentials_revision = $11`,
           [
             companyId,
             connectionId,
@@ -1394,11 +1460,9 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             nextSyncAt,
             userId,
             updatedAt,
+            capturedRevision,
           ],
         );
-        if (!updated.rowCount) {
-          throw new BankSyncError("not-found", "Connected bank feed not found.");
-        }
         await upsertDiscoveredAccounts(
           client,
           companyId,

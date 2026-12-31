@@ -69,10 +69,12 @@ export function ConnectedFeeds({
   companyId,
   connections,
   connectors,
+  schedulerDisabled = false,
 }: {
   companyId: string;
   connections: BankConnectionView[];
   connectors: BankConnectorDescriptor[];
+  schedulerDisabled?: boolean;
 }) {
   const router = useRouter();
   const id = useId();
@@ -318,7 +320,8 @@ export function ConnectedFeeds({
               {connections.map((conn) => {
                 const badge = statusMeta(conn.status);
                 const isSyncing = syncingId === conn.id;
-                const autoSyncActive = conn.status === "active" && Boolean(conn.nextSyncAt);
+                const autoSyncActive =
+                  !schedulerDisabled && conn.status === "active" && Boolean(conn.nextSyncAt);
                 const needsAttention = conn.status === "needs-reauth" || conn.status === "error";
                 return (
                   <div

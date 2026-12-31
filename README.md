@@ -41,26 +41,27 @@ Open [http://localhost:3000](http://localhost:3000) to create your owner account
 
 ### Environment variables
 
-| Variable                             | Default                       | Purpose                                                                                                                               |
-| ------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                       | Required                      | PostgreSQL connection string (set automatically by `compose.prod.yaml`)                                                               |
-| `AMBIAL_SECRET`                      | Required                      | Random 32+ character secret (`openssl rand -hex 32`)                                                                                  |
-| `AMBIAL_URL`                         | `http://localhost:3000`       | Public origin where Ambial is served                                                                                                  |
-| `AMBIAL_ALLOW_SIGNUP`                | `false`                       | Allows creating the first owner account on an empty database, then closes registration automatically. Set `true` for open sign-ups    |
-| `AMBIAL_TRUSTED_ORIGINS`             | Empty                         | Optional comma-separated extra allowed origins                                                                                        |
-| `AMBIAL_DEMO_ENABLED`                | `false`                       | Set `true` only on public sandbox instances for a one-click seeded demo                                                               |
-| `AMBIAL_AUTO_MIGRATE`                | `true`                        | Set `false` in Docker if running migrations separately                                                                                |
-| `AMBIAL_S3_BUCKET`                   | Empty                         | Optional S3 or Cloudflare R2 bucket for receipt files (PostgreSQL `BYTEA` fallback when unset)                                        |
-| `AMBIAL_S3_ACCESS_KEY_ID`            | Empty                         | Required when `AMBIAL_S3_BUCKET` is set                                                                                               |
-| `AMBIAL_S3_SECRET_ACCESS_KEY`        | Empty                         | Required when `AMBIAL_S3_BUCKET` is set                                                                                               |
-| `AMBIAL_S3_ENDPOINT`                 | Empty                         | Custom S3 endpoint (for example `https://<account>.r2.cloudflarestorage.com`)                                                         |
-| `AMBIAL_S3_REGION`                   | `auto` / `us-east-1`          | Defaults to `auto` with a custom endpoint, `us-east-1` on AWS S3                                                                      |
-| `AMBIAL_S3_PREFIX`                   | `receipts`                    | Object key prefix inside the bucket                                                                                                   |
-| `AMBIAL_BANK_SYNC_KEY`               | Falls back to `AMBIAL_SECRET` | Dedicated 16+ character key for encrypting connected bank feed credentials at rest (back up safely; rotating requires versioned keys) |
-| `AMBIAL_BANK_SYNC_KEY_VERSION`       | `1`                           | Active encryption key version; retain previous versions in `AMBIAL_BANK_SYNC_KEY_V<n>` during key rotation                            |
-| `AMBIAL_DISABLE_BANK_SYNC_SCHEDULER` | `false`                       | Set `true` to disable the built-in background bank sync scheduler in this Node process                                                |
-| `AMBIAL_BANK_SYNC_POLL_SECONDS`      | `300`                         | Interval in seconds (30 to 3600) between scheduler passes claiming due bank connections                                               |
-| `AMBIAL_DISABLE_DIRECT_BANK_TOKENS`  | `false`                       | Set `true` on multi-tenant hosted deployments to disable direct personal access token bank connectors                                 |
+| Variable                             | Default                       | Purpose                                                                                                                                                    |
+| ------------------------------------ | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                       | Required                      | PostgreSQL connection string (set automatically by `compose.prod.yaml`)                                                                                    |
+| `AMBIAL_SECRET`                      | Required                      | Random 32+ character secret (`openssl rand -hex 32`)                                                                                                       |
+| `AMBIAL_URL`                         | `http://localhost:3000`       | Public origin where Ambial is served                                                                                                                       |
+| `AMBIAL_ALLOW_SIGNUP`                | `false`                       | Allows creating the first owner account on an empty database, then closes registration automatically. Set `true` for open sign-ups                         |
+| `AMBIAL_TRUSTED_ORIGINS`             | Empty                         | Optional comma-separated extra allowed origins                                                                                                             |
+| `AMBIAL_DEMO_ENABLED`                | `false`                       | Set `true` only on public sandbox instances for a one-click seeded demo                                                                                    |
+| `AMBIAL_AUTO_MIGRATE`                | `true`                        | Set `false` in Docker if running migrations separately                                                                                                     |
+| `AMBIAL_S3_BUCKET`                   | Empty                         | Optional S3 or Cloudflare R2 bucket for receipt files (PostgreSQL `BYTEA` fallback when unset)                                                             |
+| `AMBIAL_S3_ACCESS_KEY_ID`            | Empty                         | Required when `AMBIAL_S3_BUCKET` is set                                                                                                                    |
+| `AMBIAL_S3_SECRET_ACCESS_KEY`        | Empty                         | Required when `AMBIAL_S3_BUCKET` is set                                                                                                                    |
+| `AMBIAL_S3_ENDPOINT`                 | Empty                         | Custom S3 endpoint (for example `https://<account>.r2.cloudflarestorage.com`)                                                                              |
+| `AMBIAL_S3_REGION`                   | `auto` / `us-east-1`          | Defaults to `auto` with a custom endpoint, `us-east-1` on AWS S3                                                                                           |
+| `AMBIAL_S3_PREFIX`                   | `receipts`                    | Object key prefix inside the bucket                                                                                                                        |
+| `AMBIAL_BANK_SYNC_KEY`               | Falls back to `AMBIAL_SECRET` | Dedicated 16+ character key for encrypting connected bank feed credentials at rest (back up safely; rotating requires versioned keys)                      |
+| `AMBIAL_BANK_SYNC_KEY_VERSION`       | `1`                           | Active encryption key version; retain previous versions in `AMBIAL_BANK_SYNC_PREVIOUS_KEYS` (`1:oldsecret`) or `AMBIAL_BANK_SYNC_KEY_V<n>` during rotation |
+| `AMBIAL_BANK_SYNC_PREVIOUS_KEYS`     | Empty                         | Comma-separated `version:secret` pairs for decrypting credentials encrypted under earlier key versions                                                     |
+| `AMBIAL_DISABLE_BANK_SYNC_SCHEDULER` | `false`                       | Set `true` to disable the built-in background bank sync scheduler in this Node process                                                                     |
+| `AMBIAL_BANK_SYNC_POLL_SECONDS`      | `300`                         | Interval in seconds (30 to 3600) between scheduler passes claiming due bank connections                                                                    |
+| `AMBIAL_DISABLE_DIRECT_BANK_TOKENS`  | `false`                       | Set `true` on multi-tenant hosted deployments to disable direct personal access token bank connectors                                                      |
 
 Existing PostgreSQL-stored receipts remain readable if you enable S3 or Cloudflare R2 later.
 

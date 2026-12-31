@@ -840,4 +840,142 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
     expect(afterDisconnect.status).toBe("failed");
     expect(await statements.listTransactions(user, company.id)).toHaveLength(0);
   });
+
+  it("blocks competing manual syncs from erasing unresolved_from_date, rejects unverified Stripe rotation, surfaces never-observed dormant accounts and flags Balance Sheet gaps when unresolved_from_date is set", async () => {
+    const company = await companies.createCompany(user, "Round 2 Invariants Ltd", gbLtd);
+    const gate = { notify: () => {}, resume: () => {} };
+    const syncAPaused = new Promise<void>((resolve) => {
+      gate.notify = resolve;
+    });
+    let pauseFirstManual = false;
+    let returnLockedRow = false;
+
+    const starlingFetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "h-r2" });
+      if (url.endsWith("/accounts")) {
+        return jsonResponse({
+          accounts: [
+            { accountUid: "acc-r2-main", defaultCategory: "c1", currency: "GBP", name: "Main R2" },
+            // Never-observed dormant account (balance always returns 500, zero transactions)
+            {
+              accountUid: "acc-r2-unobs",
+              defaultCategory: "c2",
+              currency: "GBP",
+              name: "Unobserved R2",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/accounts/acc-r2-main/balance")) {
+        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 5000 } });
+      }
+      if (url.endsWith("/accounts/acc-r2-unobs/balance")) {
+        return jsonResponse({ error: "unavailable" }, 500);
+      }
+      if (url.includes("/acc-r2-main/settled-transactions-between")) {
+        if (pauseFirstManual) {
+          pauseFirstManual = false;
+          gate.notify();
+          await new Promise<void>((resolve) => {
+            gate.resume = resolve;
+          });
+          // Sync A returns an older empty snapshot after Sync B already committed unresolved_from_date!
+          return jsonResponse({ feedItems: [] });
+        }
+        if (returnLockedRow) {
+          return jsonResponse({
+            feedItems: [
+              {
+                feedItemUid: "r2-locked-mar",
+                amount: { currency: "GBP", minorUnits: 1000 },
+                direction: "OUT",
+                status: "SETTLED",
+                settlementTime: "2026-03-31T10:00:00.000Z",
+                counterPartyName: "Locked Row",
+              },
+              {
+                feedItemUid: "r2-open-apr",
+                amount: { currency: "GBP", minorUnits: 5000 },
+                direction: "IN",
+                status: "SETTLED",
+                settlementTime: "2026-04-20T10:00:00.000Z",
+                counterPartyName: "Open Row",
+              },
+            ],
+          });
+        }
+        return jsonResponse({ feedItems: [] });
+      }
+      return jsonResponse({ feedItems: [] });
+    });
+
+    const sync = bankSyncStore(database, {
+      fetcher: starlingFetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => new Date("2026-04-20T12:00:00.000Z"),
+    });
+
+    const { connection } = await sync.connectTokenFeed(user, company.id, {
+      connectorId: "starling",
+      token: "pat-r2",
+      initialSyncDays: 30,
+    });
+
+    // HIGH 4: Never-observed dormant bank account MUST appear in wallets AND cause cashValuation missingCount > 0!
+    const wallets = await statements.listWallets(user, company.id);
+    expect(wallets.some((w) => w.account === "Unobserved R2" && w.latestBalance === null)).toBe(
+      true,
+    );
+    const bsUnobs = await balanceSheets.loadBalanceSheet(user, company.id, "2026-04-20");
+    expect(bsUnobs.cashValuation?.missingCount).toBe(1);
+    expect(bsUnobs.cashValuation?.total).toBeNull();
+
+    // HIGH 1: Competing manual sync A (empty stale snapshot) MUST NOT erase Sync B's unresolved_from_date!
+    await locks.updateLockDate(user, company.id, { lockDate: "2026-03-31" });
+    pauseFirstManual = true;
+    const syncAPromise = sync.syncConnection(user, company.id, connection.id);
+    await syncAPaused;
+
+    returnLockedRow = true;
+    const syncB = await sync.syncConnection(user, company.id, connection.id);
+    expect(syncB).toMatchObject({ status: "partial", importedCount: 1, skippedLockedCount: 1 });
+
+    // Resume Sync A -> superseded by sync_generation -> MUST NOT clear unresolved_from_date!
+    gate.resume();
+    const syncA = await syncAPromise;
+    expect(syncA.status).toBe("failed");
+
+    const accState = await database.query<{ unresolved_from_date: string | null }>(
+      "SELECT unresolved_from_date::text FROM bank_connection_account WHERE connection_id = $1 AND external_account_id = 'acc-r2-main'",
+      [connection.id],
+    );
+    expect(accState.rows[0]?.unresolved_from_date).toBe("2026-03-31");
+
+    // HIGH 5: Even when opening (0) + net movements (£50) === observed cleared balance (£50),
+    // having unresolved_from_date <= asOf MUST raise statement-gap on the Balance Sheet!
+    const bsUnresolved = await balanceSheets.loadBalanceSheet(user, company.id, "2026-04-20");
+    expect(bsUnresolved.issues).toContain("statement-gap");
+
+    // HIGH 2: Stripe connection without verified Account principal (403 on /account) MUST reject in-place rotation!
+    const stripeNoAcctFetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/account")) return jsonResponse({ error: "forbidden" }, 403);
+      if (url.endsWith("/balance"))
+        return jsonResponse({ available: [{ currency: "gbp", amount: 0 }] });
+      return jsonResponse({ data: [], has_more: false });
+    });
+    const stripeSync = bankSyncStore(database, {
+      fetcher: stripeNoAcctFetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => new Date("2026-04-20T12:00:00.000Z"),
+    });
+    const { connection: stripeConn } = await stripeSync.connectTokenFeed(user, company.id, {
+      connectorId: "stripe",
+      token: "rk_live_merchant_a",
+    });
+    await expect(
+      stripeSync.reconnectTokenFeed(user, company.id, stripeConn.id, "rk_live_merchant_b"),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
 });

@@ -130,9 +130,11 @@ export function CompanyOverview({
                       {wallet.latestBalance
                         ? t("company.statementBalanceAt", {
                             date: formatDate(
-                              wallet.latestDate ??
-                                wallet.latestBalanceObservedAt?.slice(0, 10) ??
-                                asOf,
+                              wallet.latestBalanceSource === "api" && wallet.latestBalanceObservedAt
+                                ? wallet.latestBalanceObservedAt.slice(0, 10)
+                                : (wallet.latestDate ??
+                                    wallet.latestBalanceObservedAt?.slice(0, 10) ??
+                                    asOf),
                             ),
                           })
                         : t("company.walletOrderUnconfirmed")}

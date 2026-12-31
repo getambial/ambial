@@ -20,6 +20,7 @@ CREATE TABLE bank_connection (
   credentials_tag text,
   credentials_key_version smallint NOT NULL DEFAULT 1 CHECK (credentials_key_version >= 1),
   credentials_revision integer NOT NULL DEFAULT 1 CHECK (credentials_revision >= 1),
+  sync_generation integer NOT NULL DEFAULT 1 CHECK (sync_generation >= 1),
   provider_principal_id text,
   initial_sync_days integer NOT NULL DEFAULT 90 CHECK (initial_sync_days BETWEEN 1 AND 365),
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,

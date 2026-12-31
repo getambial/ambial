@@ -109,8 +109,8 @@ describe("bank sync credential encryption", () => {
       expect(activeKeyVersion()).toBe(1);
       const envEncV1 = encryptCredentials({ token: "env-v1" }, "comp-a", "starling", "conn-1");
 
-      // Rotate to v2 while retaining v1 in AMBIAL_BANK_SYNC_KEY_V1
-      process.env.AMBIAL_BANK_SYNC_KEY_V1 = SECRET_V1;
+      // Rotate to v2 while retaining v1 in AMBIAL_BANK_SYNC_PREVIOUS_KEYS (forwarded in compose.prod.yaml)
+      process.env.AMBIAL_BANK_SYNC_PREVIOUS_KEYS = `1:${SECRET_V1}`;
       process.env.AMBIAL_BANK_SYNC_KEY = SECRET_V2;
       process.env.AMBIAL_BANK_SYNC_KEY_VERSION = "2";
       expect(activeKeyVersion()).toBe(2);
@@ -125,6 +125,7 @@ describe("bank sync credential encryption", () => {
         decryptCredentials<{ token: string }>(envEncV2, "comp-a", "starling", "conn-1"),
       ).toEqual({ token: "env-v2" });
     } finally {
+      delete process.env.AMBIAL_BANK_SYNC_PREVIOUS_KEYS;
       if (saved.key === undefined) delete process.env.AMBIAL_BANK_SYNC_KEY;
       else process.env.AMBIAL_BANK_SYNC_KEY = saved.key;
       if (saved.ver === undefined) delete process.env.AMBIAL_BANK_SYNC_KEY_VERSION;

@@ -17,9 +17,12 @@ import {
 } from "../types";
 
 const DEFAULT_STRIPE_BASE_URL = "https://api.stripe.com/v1";
-const REQUEST_TIMEOUT_MS = 20_000;
+const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_PAGES = 25;
-const MAX_REQUESTS_PER_SYNC = 100;
+// Keep worst-case run time (40 * 15s = 10 min) strictly below the 15-minute scheduler lease;
+// when the budget is reached, already-reconciled payouts are committed and the remainder resumes next sync.
+const MAX_REQUESTS_PER_SYNC = 40;
+const KNOWN_NON_PAID_PAYOUT_STATUSES = new Set(["pending", "in_transit", "canceled", "failed"]);
 
 type StripeBalanceEntry = {
   currency?: unknown;
@@ -42,6 +45,7 @@ type StripePayoutObject = {
   arrival_date?: unknown;
   status?: unknown;
   automatic?: unknown;
+  reconciliation_status?: unknown;
 };
 
 type StripeBalanceTransactionObject = {
@@ -65,6 +69,12 @@ type RequestBudget = {
   remaining: number;
 };
 
+class BudgetExhaustedError extends Error {
+  constructor() {
+    super("Stripe per-run request budget exhausted.");
+  }
+}
+
 function baseUrl(): string {
   const configured = process.env.AMBIAL_STRIPE_API_URL?.trim();
   if (!configured) return DEFAULT_STRIPE_BASE_URL;
@@ -79,6 +89,23 @@ function stripeModeFromKey(apiKey: string): "live" | "test" | null {
   if (apiKey.startsWith("rk_live_")) return "live";
   if (apiKey.startsWith("rk_test_")) return "test";
   return null;
+}
+
+function assertAllowedStripeKey(apiKey: string): "live" | "test" {
+  const mode = stripeModeFromKey(apiKey);
+  if (!mode) {
+    throw new BankSyncError(
+      "validation",
+      "Enter a live Stripe restricted read-only key (starting with rk_live_).",
+    );
+  }
+  if (mode === "test" && process.env.AMBIAL_ALLOW_STRIPE_TEST_KEYS !== "true") {
+    throw new BankSyncError(
+      "validation",
+      "Stripe test keys (rk_test_) are blocked to prevent simulated payouts from entering your accounting books. Use a live rk_live_ key.",
+    );
+  }
+  return mode;
 }
 
 function normalizeCurrency(raw: unknown): AppCurrency | null {
@@ -110,12 +137,7 @@ async function stripeGet<T>(
   budget?: RequestBudget,
 ): Promise<T> {
   if (budget) {
-    if (budget.remaining <= 0) {
-      throw new BankSyncError(
-        "conflict",
-        "Stripe sync reached its per-run request budget. Sync again to continue with a shorter window.",
-      );
-    }
+    if (budget.remaining <= 0) throw new BudgetExhaustedError();
     budget.remaining -= 1;
   }
   const response = await fetcher(`${baseUrl()}${path}`, {
@@ -227,7 +249,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     available: true,
     tokenPlaceholder: "rk_live_...",
     setupHint:
-      "Create a restricted read-only key in Stripe with Balance, Payouts and Balance Transactions read permissions (Account read optional for account verification).",
+      "Create a live restricted read-only key (rk_live_) in Stripe with Balance, Payouts and Balance Transactions read permissions (plus Account read to enable in-place key rotation).",
     docsUrl: "https://docs.stripe.com/keys#create-restricted-api-secret-key",
   },
 
@@ -237,16 +259,10 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     defaultCurrency: AppCurrency = "GBP",
   ): Promise<TokenValidationResult> {
     const apiKey = credentials.token.trim();
-    const mode = stripeModeFromKey(apiKey);
-    if (!mode) {
-      throw new BankSyncError(
-        "validation",
-        "Enter a Stripe restricted read-only key (starting with rk_live_ or rk_test_).",
-      );
-    }
+    const mode = assertAllowedStripeKey(apiKey);
     const [balance, account] = await Promise.all([
       stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher),
-      // Optional permission: capture Stripe account ID when permitted to guard against switching merchants on reconnect.
+      // Optional permission: capture Stripe account ID when permitted; without it, key rotation requires a fresh connection.
       stripeGet<StripeAccountResponse>("/account", apiKey, fetcher).catch(() => null),
     ]);
     const accountId =
@@ -268,28 +284,39 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     defaultCurrency: AppCurrency = "GBP",
   ): Promise<SyncedPayoutBatchesResult> {
     const apiKey = credentials.token.trim();
-    if (!stripeModeFromKey(apiKey)) {
-      throw new BankSyncError(
-        "validation",
-        "Enter a Stripe restricted read-only key (starting with rk_live_ or rk_test_).",
-      );
-    }
+    assertAllowedStripeKey(apiKey);
     const gte = isoDateToUnixStart(window.fromDate);
     const lte = isoDateToUnixEnd(window.toDate);
     const budget: RequestBudget = { remaining: MAX_REQUESTS_PER_SYNC };
 
-    const [balance, payouts] = await Promise.all([
-      stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher, budget).catch((error) => {
-        if (error instanceof BankSyncError && error.code === "auth") throw error;
-        return null;
-      }),
-      stripeListAll<StripePayoutObject>(
+    let payouts: StripePayoutObject[];
+    try {
+      payouts = await stripeListAll<StripePayoutObject>(
         `/payouts?status=paid&arrival_date[gte]=${gte}&arrival_date[lte]=${lte}`,
         apiKey,
         fetcher,
         budget,
-      ),
-    ]);
+      );
+    } catch (error) {
+      if (error instanceof BudgetExhaustedError) {
+        throw new BankSyncError(
+          "conflict",
+          "Too many Stripe payout pages in a single sync window. Try syncing a shorter date range.",
+        );
+      }
+      throw error;
+    }
+
+    // Fetch balance after payouts so it reflects at least the listed payout state.
+    const balance =
+      budget.remaining > 0
+        ? await stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher, budget).catch(
+            (error) => {
+              if (error instanceof BankSyncError && error.code === "auth") throw error;
+              return null;
+            },
+          )
+        : null;
 
     const batches: ParsedStripePayoutBatch[] = [];
     const skippedWarnings: string[] = [];
@@ -302,8 +329,30 @@ export const stripeConnector: TokenPayoutBatchConnector = {
       }
     };
 
-    for (const payout of payouts) {
-      if (payout.status !== "paid") continue;
+    // Process oldest-first so if the per-run request budget is reached, earlier payouts commit and
+    // `unresolvedFromDate` resumes cleanly from the first unfetched payout on the next sync.
+    const sortedPayouts = [...payouts].sort((a, b) => {
+      const aDate = typeof a.arrival_date === "number" ? a.arrival_date : 0;
+      const bDate = typeof b.arrival_date === "number" ? b.arrival_date : 0;
+      if (aDate !== bDate) return aDate - bDate;
+      return String(a.id ?? "").localeCompare(String(b.id ?? ""));
+    });
+
+    for (const payout of sortedPayouts) {
+      if (typeof payout.status !== "string" || !payout.status.trim()) {
+        skippedWarnings.push("Skipped a malformed Stripe payout missing its status.");
+        markUnresolved(null);
+        continue;
+      }
+      if (payout.status !== "paid") {
+        if (!KNOWN_NON_PAID_PAYOUT_STATUSES.has(payout.status)) {
+          skippedWarnings.push(
+            `Skipped Stripe payout with unrecognised status "${payout.status}".`,
+          );
+          markUnresolved(null);
+        }
+        continue;
+      }
       if (typeof payout.id !== "string" || !payout.id.trim()) {
         skippedWarnings.push("Skipped a malformed paid Stripe payout missing an identifier.");
         markUnresolved(null);
@@ -334,19 +383,39 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         continue;
       }
       // Stripe only provides payout-filtered balance transactions for automatic payouts.
-      if (payout.automatic === false) {
+      if (payout.automatic === false || payout.reconciliation_status === "not_applicable") {
         skippedWarnings.push(
           `Skipped manual Stripe payout ${payoutId} (${payoutDate}) because Stripe only itemises automatic payouts. Reconcile manually.`,
         );
         continue;
       }
+      // Defer payouts whose Stripe reconciliation is still in progress instead of fetching incomplete items.
+      if (payout.reconciliation_status === "in_progress") {
+        skippedWarnings.push(
+          `Deferred Stripe payout ${payoutId} (${payoutDate}) while Stripe reconciliation is still in progress.`,
+        );
+        markUnresolved(payoutDate);
+        continue;
+      }
 
-      const txns = await stripeListAll<StripeBalanceTransactionObject>(
-        `/balance_transactions?payout=${encodeURIComponent(payoutId)}`,
-        apiKey,
-        fetcher,
-        budget,
-      );
+      let txns: StripeBalanceTransactionObject[];
+      try {
+        txns = await stripeListAll<StripeBalanceTransactionObject>(
+          `/balance_transactions?payout=${encodeURIComponent(payoutId)}`,
+          apiKey,
+          fetcher,
+          budget,
+        );
+      } catch (error) {
+        if (error instanceof BudgetExhaustedError) {
+          skippedWarnings.push(
+            `Reached per-run Stripe request limit at payout ${payoutId} (${payoutDate}); remaining payouts will resume on the next sync.`,
+          );
+          markUnresolved(payoutDate);
+          break;
+        }
+        throw error;
+      }
 
       let grossSalesMinorUnits = 0n;
       let refundsMinorUnits = 0n;
@@ -404,7 +473,9 @@ export const stripeConnector: TokenPayoutBatchConnector = {
           );
         }
 
-        const fingerprint = `${category}|${grossMinor}|${feeMinor}|${netMinor}`;
+        const createdDate = unixSecondsToIsoDate(bt.created) ?? payoutDate;
+        const description = typeof bt.description === "string" ? bt.description.trim() : "";
+        const fingerprint = `${category}|${createdDate}|${description}|${grossMinor}|${feeMinor}|${netMinor}`;
         const prevFingerprint = seenItems.get(btId);
         if (prevFingerprint !== undefined) {
           if (prevFingerprint !== fingerprint) {
@@ -431,8 +502,8 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         items.push({
           balanceTransactionId: btId,
           reportingCategory: category,
-          createdDate: unixSecondsToIsoDate(bt.created) ?? payoutDate,
-          description: typeof bt.description === "string" ? bt.description.trim() : "",
+          createdDate,
+          description,
           gross: serializeMoney({ currency, minorUnits: grossMinor }),
           fee: serializeMoney({ currency, minorUnits: feeMinor }),
           net: serializeMoney({ currency, minorUnits: netMinor }),
@@ -467,6 +538,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         continue;
       }
 
+      items.sort((a, b) => a.balanceTransactionId.localeCompare(b.balanceTransactionId));
       batches.push({
         payoutId,
         payoutDate,

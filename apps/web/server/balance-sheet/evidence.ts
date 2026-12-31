@@ -23,20 +23,29 @@ export function syncedWalletId(
 }
 
 /**
- * Checks whether an API balance observation covers the latest imported transaction for a wallet.
- * Rejects stale observations predating newer imported movements (including same-day failures).
+ * Checks whether an API balance observation covers ALL imported transactions for a wallet.
+ * Rejects missing observations and stale observations predating any imported movement
+ * (including older-dated rows imported retroactively after the observation).
  */
-export function balanceObservationCoversRow(
+export function balanceObservationCoversWallet(
   observation: SyncedWalletBalanceRow,
-  latestRow: BankRow,
+  walletRows: readonly BankRow[],
 ): boolean {
-  if (observation.observed_date < latestRow.evidence.completedDate) return false;
   if (
-    latestRow.imported_at instanceof Date &&
-    observation.observed_at instanceof Date &&
-    observation.observed_at.getTime() < latestRow.imported_at.getTime()
+    observation.minor_units === null ||
+    !observation.observed_date ||
+    !(observation.observed_at instanceof Date)
   ) {
     return false;
+  }
+  const latestRow = walletRows.at(-1);
+  if (!latestRow) return true;
+  if (observation.observed_date < latestRow.evidence.completedDate) return false;
+  const obsTime = observation.observed_at.getTime();
+  for (const row of walletRows) {
+    if (row.imported_at instanceof Date && obsTime < row.imported_at.getTime()) {
+      return false;
+    }
   }
   return true;
 }
@@ -79,7 +88,15 @@ export function checkStatementHistory(
       const latestRow = wallet.at(-1);
       const synced = syncedByWallet.get(id);
       if (!firstRow || !latestRow) continue;
-      if (!synced || !balanceObservationCoversRow(synced, latestRow)) {
+      // Any known unresolved sync boundary on or before asOf invalidates completeness regardless of net balance agreement.
+      if (synced?.unresolved_from_date) {
+        issues.add("statement-gap");
+      }
+      if (
+        !synced ||
+        synced.minor_units === null ||
+        !balanceObservationCoversWallet(synced, wallet)
+      ) {
         if (!opening) issues.add("opening-balance");
         issues.add("statement-gap");
         continue;
@@ -130,11 +147,19 @@ export function checkStatementHistory(
     }
   }
 
-  // Dormant connected bank accounts (observed non-zero balance, zero transactions up to asOf)
-  // must also reconcile with an explicit opening balance so cash is never silently omitted.
+  // Dormant connected bank accounts (zero transactions up to asOf) must also reconcile:
+  // never-observed accounts surface a gap, and observed non-zero balances require an explicit opening balance.
   for (const [id, synced] of syncedByWallet) {
     if (wallets.has(id)) continue;
     const opening = walletOpenings.get(id);
+    if (synced.unresolved_from_date) {
+      issues.add("statement-gap");
+    }
+    if (synced.minor_units === null) {
+      if (!opening) issues.add("opening-balance");
+      issues.add("statement-gap");
+      continue;
+    }
     const openingMinor = opening ? BigInt(opening.minor_units) : 0n;
     if (BigInt(synced.minor_units) !== openingMinor) {
       issues.add("opening-balance");

@@ -14,7 +14,17 @@ import {
 } from "../types";
 
 const DEFAULT_STARLING_BASE_URL = "https://api.starlingbank.com/api/v2";
-const REQUEST_TIMEOUT_MS = 20_000;
+const REQUEST_TIMEOUT_MS = 15_000;
+const KNOWN_NON_SETTLED_STATUSES = new Set([
+  "UPCOMING",
+  "UPCOMING_CANCELLED",
+  "PENDING",
+  "REVERSED",
+  "DECLINED",
+  "REFUNDED",
+  "RETRYING",
+  "ACCOUNT_CHECK",
+]);
 
 type StarlingAccount = {
   accountUid?: unknown;
@@ -245,17 +255,17 @@ export const starlingConnector: TokenBankTransactionConnector = {
       `/settled-transactions-between?minTransactionTimestamp=${encodeURIComponent(minTs)}` +
       `&maxTransactionTimestamp=${encodeURIComponent(maxTs)}`;
 
-    const [feed, balance] = await Promise.all([
-      starlingGet<{ feedItems?: StarlingFeedItem[] }>(feedPath, token, fetcher),
-      starlingGet<StarlingBalanceResponse>(
-        `/accounts/${encodeURIComponent(account.externalAccountId)}/balance`,
-        token,
-        fetcher,
-      ).catch((error) => {
-        if (error instanceof BankSyncError && error.code === "auth") throw error;
-        return null;
-      }),
-    ]);
+    // Fetch settled transactions FIRST, then sample cleared balance AFTER so the balance observation
+    // strictly reflects at least every transaction returned by the feed response.
+    const feed = await starlingGet<{ feedItems?: StarlingFeedItem[] }>(feedPath, token, fetcher);
+    const balance = await starlingGet<StarlingBalanceResponse>(
+      `/accounts/${encodeURIComponent(account.externalAccountId)}/balance`,
+      token,
+      fetcher,
+    ).catch((error) => {
+      if (error instanceof BankSyncError && error.code === "auth") throw error;
+      return null;
+    });
 
     if (!Array.isArray(feed?.feedItems)) {
       throw new BankSyncError("conflict", "Starling Bank returned an unexpected feed payload.");
@@ -272,11 +282,32 @@ export const starlingConnector: TokenBankTransactionConnector = {
     };
 
     for (const item of feed.feedItems) {
-      // Non-settled items (PENDING, UPCOMING, DECLINED, etc.) are intentionally excluded from the ledger.
-      if (item.status !== "SETTLED") continue;
+      if (typeof item.status !== "string" || !item.status.trim()) {
+        warnings.push("Skipped a malformed Starling feed item missing its status.");
+        markUnresolved(null);
+        continue;
+      }
+      if (item.status !== "SETTLED") {
+        if (!KNOWN_NON_SETTLED_STATUSES.has(item.status)) {
+          warnings.push(`Skipped Starling feed item with unrecognised status "${item.status}".`);
+          markUnresolved(null);
+        }
+        continue;
+      }
 
-      const bookedAt =
-        canonicalTimestamp(item.settlementTime) ?? canonicalTimestamp(item.transactionTime);
+      // If settlementTime is present but invalid, do NOT silently fall back to transactionTime
+      // (which could exclude a delayed settlement outside the window).
+      const hasSettlementTime = item.settlementTime !== undefined && item.settlementTime !== null;
+      const parsedSettlement = hasSettlementTime ? canonicalTimestamp(item.settlementTime) : null;
+      if (hasSettlementTime && !parsedSettlement) {
+        const uid = typeof item.feedItemUid === "string" ? item.feedItemUid.trim() : "unknown";
+        warnings.push(
+          `Skipped settled Starling transaction ${uid} with an invalid settlement timestamp.`,
+        );
+        markUnresolved(null);
+        continue;
+      }
+      const bookedAt = parsedSettlement ?? canonicalTimestamp(item.transactionTime);
       const completedDate = bookedAt ? bookedAt.slice(0, 10) : null;
 
       if (typeof item.feedItemUid !== "string" || !item.feedItemUid.trim()) {

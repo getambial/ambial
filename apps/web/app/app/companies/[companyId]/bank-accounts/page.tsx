@@ -37,6 +37,7 @@ export default async function BankAccountsPage({
     throw error;
   });
   const connectors = sharedDemo ? [] : listAvailableConnectors();
+  const schedulerDisabled = process.env.AMBIAL_DISABLE_BANK_SYNC_SCHEDULER === "true";
   const { wallet } = await searchParams;
   return (
     <BankAccountsScreen
@@ -44,6 +45,7 @@ export default async function BankAccountsPage({
       wallets={wallets}
       connections={connections}
       connectors={connectors}
+      schedulerDisabled={schedulerDisabled}
       selectedWalletKey={typeof wallet === "string" ? wallet : undefined}
     />
   );

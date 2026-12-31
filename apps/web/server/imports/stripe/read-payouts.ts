@@ -283,7 +283,9 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
       feesMinorUnits: batch.feesMinorUnits,
       netMinorUnits: batch.netMinorUnits,
       transactionCount: batch.items.length,
-      items: batch.items,
+      items: [...batch.items].sort((a, b) =>
+        a.balanceTransactionId.localeCompare(b.balanceTransactionId),
+      ),
     });
   }
 

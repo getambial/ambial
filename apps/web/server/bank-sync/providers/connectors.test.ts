@@ -112,6 +112,16 @@ describe("Starling Bank connector", () => {
               settlementTime: "2026-03-25T09:00:00.000Z",
               counterPartyName: "Corrupt Negative",
             },
+            // Invalid settlementTime MUST NOT silently fall back to creation time!
+            {
+              feedItemUid: "fi-bad-settlement-ts",
+              amount: { currency: "GBP", minorUnits: 700 },
+              direction: "OUT",
+              status: "SETTLED",
+              transactionTime: "2026-03-01T09:00:00.000Z",
+              settlementTime: "not-a-timestamp",
+              counterPartyName: "Corrupt Timestamp",
+            },
             // Legitimate non-settled rows are ignored cleanly without warnings
             {
               feedItemUid: "fi-pending",
@@ -172,8 +182,8 @@ describe("Starling Bank connector", () => {
         balanceAfter: null,
       },
     ]);
-    expect(synced.warnings).toHaveLength(1);
-    expect(synced.unresolvedFromDate).toBe("2026-03-25");
+    expect(synced.warnings).toHaveLength(2);
+    expect(synced.unresolvedFromDate).toBe("2026-03-18");
     expect(synced.latestBalanceMinorUnits).toBe(390200n);
 
     const unauthorized = vi.fn<typeof fetch>(async () => jsonResponse({ error: "invalid" }, 401));
@@ -184,22 +194,26 @@ describe("Starling Bank connector", () => {
 });
 
 describe("Stripe API connector", () => {
-  it("classifies standalone stripe_fee into fees (not refunds), quarantines unsupported categories and manual payouts, and enforces item-level gross - fee = net", async () => {
+  it("blocks rk_test_ keys by default, paginates payouts, defers in_progress reconciliation, classifies standalone fees, quarantines unsupported categories and resumes on budget exhaustion", async () => {
     await expect(
       stripeConnector.validateAndDiscover({ token: "sk_live_full_key" }),
     ).rejects.toBeInstanceOf(BankSyncError);
+    // Test keys are rejected by default so simulated payouts cannot enter real accounting books
+    await expect(
+      stripeConnector.validateAndDiscover({ token: "rk_test_sandbox_blocked" }),
+    ).rejects.toMatchObject({ code: "validation" });
 
     const emptyBal = await stripeConnector.validateAndDiscover(
-      { token: "rk_test_empty" },
+      { token: "rk_live_empty" },
       vi.fn<typeof fetch>(async (input) => {
         const url = String(input);
-        if (url.endsWith("/account")) return jsonResponse({ id: "acct_test_123" });
+        if (url.endsWith("/account")) return jsonResponse({ id: "acct_live_123" });
         return jsonResponse({ available: [], pending: [] });
       }),
       "EUR",
     );
-    expect(emptyBal.displayName).toBe("Stripe (Test)");
-    expect(emptyBal.principalId).toBe("stripe:test:acct_test_123");
+    expect(emptyBal.displayName).toBe("Stripe");
+    expect(emptyBal.principalId).toBe("stripe:live:acct_live_123");
     expect(emptyBal.accounts[0]?.currency).toBe("EUR");
 
     const requestedBalanceTxnsFor: string[] = [];
@@ -208,7 +222,7 @@ describe("Stripe API connector", () => {
       if (url.endsWith("/balance")) {
         return jsonResponse({ available: [{ currency: "gbp", amount: 5000 }] });
       }
-      if (url.includes("/payouts?")) {
+      if (url.includes("/payouts?") && !url.includes("starting_after=")) {
         return jsonResponse({
           data: [
             // Charge £100 + standalone stripe_fee -£3 -> Payout £97 (£100 sales, £0 refunds, £3 fees!)
@@ -219,6 +233,7 @@ describe("Stripe API connector", () => {
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
               automatic: true,
+              reconciliation_status: "completed",
             },
             // Contains an unsupported `reserve` movement -> quarantined for manual reconciliation
             {
@@ -228,7 +243,15 @@ describe("Stripe API connector", () => {
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
               automatic: true,
+              reconciliation_status: "completed",
             },
+          ],
+          has_more: true,
+        });
+      }
+      if (url.includes("starting_after=po_reserve")) {
+        return jsonResponse({
+          data: [
             // Manual payout (`automatic: false`) -> skipped without fetching balance_transactions
             {
               id: "po_manual",
@@ -237,6 +260,16 @@ describe("Stripe API connector", () => {
               arrival_date: Math.floor(Date.parse("2026-04-09T00:00:00Z") / 1000),
               status: "paid",
               automatic: false,
+            },
+            // Reconciliation still in progress -> deferred with unresolvedFromDate without fetching balance_transactions
+            {
+              id: "po_in_progress",
+              amount: 4000,
+              currency: "gbp",
+              arrival_date: Math.floor(Date.parse("2026-04-07T00:00:00Z") / 1000),
+              status: "paid",
+              automatic: true,
+              reconciliation_status: "in_progress",
             },
           ],
           has_more: false,
@@ -315,7 +348,7 @@ describe("Stripe API connector", () => {
       fetcher,
     );
 
-    expect(requestedBalanceTxnsFor).toEqual(["po_standalone_fee", "po_reserve"]);
+    expect(requestedBalanceTxnsFor).toEqual(["po_reserve", "po_standalone_fee"]);
     expect(synced.batches).toHaveLength(1);
     expect(synced.batches[0]).toMatchObject({
       payoutId: "po_standalone_fee",
@@ -324,9 +357,48 @@ describe("Stripe API connector", () => {
       feesMinorUnits: 300n,
       netMinorUnits: 9700n,
     });
-    expect(synced.skippedWarnings).toHaveLength(2);
-    expect(synced.skippedWarnings?.some((w) => w.includes("reserve"))).toBe(true);
-    expect(synced.skippedWarnings?.some((w) => w.includes("manual Stripe payout"))).toBe(true);
+    expect(synced.skippedWarnings).toHaveLength(3);
+    expect(synced.unresolvedFromDate).toBe("2026-04-07");
+
+    // Resumable per-run request budget: 50 payouts stops cleanly after budget, returning earlier batches + unresolvedFromDate!
+    const manyPayouts = Array.from({ length: 50 }, (_, idx) => ({
+      id: `po_b_${String(idx).padStart(2, "0")}`,
+      amount: 1000,
+      currency: "gbp",
+      arrival_date: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000) + idx * 86400,
+      status: "paid",
+      automatic: true,
+      reconciliation_status: "completed",
+    }));
+    const budgetFetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/balance"))
+        return jsonResponse({ available: [{ currency: "gbp", amount: 0 }] });
+      if (url.includes("/payouts?")) return jsonResponse({ data: manyPayouts, has_more: false });
+      return jsonResponse({
+        data: [
+          {
+            id: `txn_${url.slice(-5)}`,
+            amount: 1000,
+            fee: 0,
+            net: 1000,
+            currency: "gbp",
+            created: Math.floor(Date.parse("2026-04-01T00:00:00Z") / 1000),
+            reporting_category: "charge",
+          },
+        ],
+        has_more: false,
+      });
+    });
+    const budgetRes = await stripeConnector.syncPayoutBatches(
+      { token: "rk_live_testkey" },
+      { fromDate: "2026-04-01", toDate: "2026-05-30" },
+      budgetFetcher,
+    );
+    expect(budgetRes.batches.length).toBeGreaterThan(30);
+    expect(budgetRes.batches.length).toBeLessThan(50);
+    expect(budgetRes.unresolvedFromDate).toBeTruthy();
+    expect(budgetRes.skippedWarnings?.some((w) => w.includes("request limit"))).toBe(true);
 
     // Invalid item-level gross - fee !== net must fail closed
     const badRowFetcher = vi.fn<typeof fetch>(async (input) => {

@@ -66,9 +66,10 @@ export type SyncedWalletBalanceRow = {
   provider: string;
   account: string;
   currency: Currency;
-  minor_units: string;
-  observed_date: string;
-  observed_at: Date;
+  minor_units: string | null;
+  observed_date: string | null;
+  observed_at: Date | null;
+  unresolved_from_date?: string | null;
 };
 
 export async function balanceSheetRecords(client: PoolClient, companyId: string, asOf: string) {
@@ -124,18 +125,47 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
     [companyId, asOf],
   );
   const syncedBalances = await client.query<SyncedWalletBalanceRow>(
-    `SELECT DISTINCT ON (provider, account_name, currency)
-       provider,
-       account_name AS account,
-       currency,
-       balance_minor_units::text AS minor_units,
-       observed_date::text,
-       observed_at
-     FROM bank_account_balance_observation
-     WHERE company_id = $1
-       AND provider IN ('starling', 'enable-banking')
-       AND observed_date <= $2::date
-     ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC`,
+    `WITH latest_obs AS (
+       SELECT DISTINCT ON (provider, account_name, currency)
+         provider,
+         account_name AS account,
+         currency,
+         balance_minor_units::text AS minor_units,
+         observed_date::text AS observed_date,
+         observed_at
+       FROM bank_account_balance_observation
+       WHERE company_id = $1
+         AND provider IN ('starling', 'enable-banking')
+         AND observed_date <= $2::date
+       ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC
+     ),
+     active_accounts AS (
+       SELECT c.connector_id AS provider,
+              a.account_name AS account,
+              a.currency,
+              min(a.unresolved_from_date) FILTER (
+                WHERE a.unresolved_from_date IS NOT NULL AND a.unresolved_from_date <= $2::date
+              )::text AS unresolved_from_date
+       FROM bank_connection_account a
+       JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+       WHERE a.company_id = $1
+         AND c.connector_id IN ('starling', 'enable-banking')
+         AND c.status <> 'disconnected'
+         AND a.removed_at IS NULL
+         AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
+       GROUP BY c.connector_id, a.account_name, a.currency
+     )
+     SELECT coalesce(o.provider, a.provider) AS provider,
+            coalesce(o.account, a.account) AS account,
+            coalesce(o.currency, a.currency) AS currency,
+            o.minor_units,
+            o.observed_date,
+            o.observed_at,
+            a.unresolved_from_date
+     FROM latest_obs o
+     FULL OUTER JOIN active_accounts a
+       ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
+     ORDER BY coalesce(o.account, a.account), coalesce(o.currency, a.currency), coalesce(o.provider, a.provider)`,
     [companyId, asOf],
   );
   return {

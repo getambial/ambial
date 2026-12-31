@@ -558,7 +558,7 @@ export function statementStore(database: Pool) {
                  ELSE NULL END AS latest_balance
              FROM wallet_rows GROUP BY provider, account, currency
            ),
-           synced_balances AS (
+           synced_obs AS (
              SELECT DISTINCT ON (provider, account_name, currency)
                provider,
                account_name AS account,
@@ -570,6 +570,26 @@ export function statementStore(database: Pool) {
              WHERE company_id = $1
                AND provider IN ('starling', 'enable-banking')
              ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC
+           ),
+           active_synced_accounts AS (
+             SELECT DISTINCT c.connector_id AS provider, a.account_name AS account, a.currency
+             FROM bank_connection_account a
+             JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+             WHERE a.company_id = $1
+               AND c.connector_id IN ('starling', 'enable-banking')
+               AND c.status <> 'disconnected'
+               AND a.removed_at IS NULL
+           ),
+           synced_balances AS (
+             SELECT coalesce(o.provider, a.provider) AS provider,
+                    coalesce(o.account, a.account) AS account,
+                    coalesce(o.currency, a.currency) AS currency,
+                    o.latest_balance,
+                    o.observed_date,
+                    o.observed_at
+             FROM synced_obs o
+             FULL OUTER JOIN active_synced_accounts a
+               ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
            )
            SELECT coalesce(g.provider, s.provider) AS provider,
                   coalesce(g.account, s.account) AS account,
