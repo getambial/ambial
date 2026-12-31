@@ -2,7 +2,7 @@ import { MAX_RATE_AGE_DAYS, type ReportingRate, valueCashBalances } from "@ambia
 import { type AppCurrency, isAppCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
 import { isSyncedBankProvider } from "../../lib/statement-import";
-import { walletId } from "./evidence";
+import { balanceObservationCoversRow, syncedWalletId, walletId } from "./evidence";
 import type { BankRow, SyncedWalletBalanceRow } from "./queries";
 
 export async function cashValuation(
@@ -12,9 +12,12 @@ export async function cashValuation(
   reportingCurrency: AppCurrency = "GBP",
   syncedBalances: readonly SyncedWalletBalanceRow[] = [],
 ): Promise<CashValuation> {
-  const syncedByWallet = new Map(
-    syncedBalances.map((row) => [JSON.stringify([row.provider, row.account, row.currency]), row]),
-  );
+  const syncedByWallet = new Map<string, SyncedWalletBalanceRow>();
+  for (const row of syncedBalances) {
+    if (!isSyncedBankProvider(row.provider)) continue;
+    if (row.observed_date > asOf) continue;
+    syncedByWallet.set(syncedWalletId(row), row);
+  }
   const grouped = new Map<string, BankRow[]>();
   for (const row of rows) {
     if (row.evidence.completedDate > asOf) continue;
@@ -26,7 +29,14 @@ export async function cashValuation(
   const wallets = [...grouped].map(([id, history]): CashValuation["wallets"][number] => {
     const latest = history.at(-1);
     if (!latest) throw new Error("Wallet evidence unavailable.");
-    const synced = isSyncedBankProvider(latest.provider) ? syncedByWallet.get(id) : undefined;
+    const candidateSynced = isSyncedBankProvider(latest.provider)
+      ? syncedByWallet.get(id)
+      : undefined;
+    // Reject stale API balance observations that predate newer imported transactions.
+    const synced =
+      candidateSynced && balanceObservationCoversRow(candidateSynced, latest)
+        ? candidateSynced
+        : undefined;
     const rowHasBalance =
       !latest.evidence.balanceMissing &&
       Boolean(latest.evidence.balance) &&
@@ -76,6 +86,23 @@ export async function cashValuation(
       issue,
     };
   });
+
+  // Include dormant connected bank accounts that hold an observed balance with zero transactions up to asOf.
+  for (const [id, synced] of syncedByWallet) {
+    if (grouped.has(id)) continue;
+    const supported = isAppCurrency(synced.currency);
+    wallets.push({
+      id,
+      provider: synced.provider,
+      account: synced.account,
+      amount: supported ? { currency: synced.currency, minorUnits: synced.minor_units } : null,
+      observedDate: synced.observed_date,
+      converted: null,
+      rate: null,
+      issue: supported ? null : "unsupported-currency",
+    });
+  }
+
   let rates: ReportingRate[] = [];
   if (
     wallets.some(

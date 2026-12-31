@@ -78,9 +78,16 @@ export function BankAccountsScreen({
                   { label: t("banking.currency"), value: selected.currency },
                   {
                     label: t("banking.earliestTransaction"),
-                    value: formatDate(selected.earliestDate),
+                    value: selected.earliestDate
+                      ? formatDate(selected.earliestDate)
+                      : t("banking.noTransactionsYet"),
                   },
-                  { label: t("banking.latestTransaction"), value: formatDate(selected.latestDate) },
+                  {
+                    label: t("banking.latestTransaction"),
+                    value: selected.latestDate
+                      ? formatDate(selected.latestDate)
+                      : t("banking.noTransactionsYet"),
+                  },
                   { label: t("banking.importedTransactions"), value: selected.rowCount },
                   {
                     label: t("banking.latestStatementBalance"),
@@ -94,7 +101,11 @@ export function BankAccountsScreen({
                 ]}
               />
               <p className="text-caption text-muted-foreground">
-                {t("banking.theStatementBalanceComesFromTheLatestImported")}
+                {selected.latestBalanceSource === "api" && selected.latestBalanceObservedAt
+                  ? t("banking.theBalanceComesFromLiveSnapshot", {
+                      date: `${formatDate(selected.latestBalanceObservedAt.slice(0, 10))} ${selected.latestBalanceObservedAt.slice(11, 16)} UTC`,
+                    })
+                  : t("banking.theStatementBalanceComesFromTheLatestImported")}
               </p>
             </div>
           </Panel>

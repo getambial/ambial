@@ -38,6 +38,8 @@ export type NormalizedBankTransaction = {
   externalId: string;
   /** Settled/booked UTC calendar date (YYYY-MM-DD). Pending rows must be filtered out by the adapter. */
   completedDate: string;
+  /** Authoritative provider settlement/booking ISO-8601 timestamp when available, used for same-day ordering. */
+  bookedAt?: string | null;
   /** Signed movement in exact bigint minor units (negative for outflows, positive for inflows). */
   amount: Money;
   description: string;
@@ -50,12 +52,18 @@ export type SyncedAccountResult = {
   transactions: NormalizedBankTransaction[];
   latestBalanceMinorUnits?: bigint | null;
   latestBalanceAt?: string | null;
+  /** Non-fatal warnings for malformed settled items that could not be safely imported. */
+  warnings?: string[];
+  /** Earliest date that had an unresolved/malformed item so cursors do not advance past it. */
+  unresolvedFromDate?: string | null;
 };
 
 export type SyncedPayoutBatchesResult = {
   batches: ParsedStripePayoutBatch[];
   accounts?: DiscoveredAccount[];
   skippedWarnings?: string[];
+  /** Earliest payout date that had an incomplete/retryable automatic payout. */
+  unresolvedFromDate?: string | null;
 };
 
 export type AccountSyncTarget = {
@@ -67,6 +75,8 @@ export type AccountSyncTarget = {
 
 export type TokenValidationResult = {
   displayName: string;
+  /** Stable provider customer/account identifier used to prevent account switching on credential rotation. */
+  principalId?: string | null;
   accounts: DiscoveredAccount[];
   metadata?: Record<string, unknown>;
 };

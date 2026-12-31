@@ -22,12 +22,24 @@ const plannedDescriptors: readonly BankConnectorDescriptor[] = [
   },
 ];
 
+function isDirectBankTokenDisabled(connector: BankConnector): boolean {
+  return (
+    process.env.AMBIAL_DISABLE_DIRECT_BANK_TOKENS === "true" &&
+    connector.authKind === "token" &&
+    connector.dataKind === "bank-transactions"
+  );
+}
+
 export function listConnectorDescriptors(
   registry: BankConnectorRegistryMap = defaultRegistry,
 ): BankConnectorDescriptor[] {
   const registered = Object.values(registry)
     .filter((connector): connector is BankConnector => Boolean(connector))
-    .map((connector) => connector.descriptor);
+    .map((connector) =>
+      isDirectBankTokenDisabled(connector)
+        ? { ...connector.descriptor, available: false }
+        : connector.descriptor,
+    );
   const registeredIds = new Set(registered.map((d) => d.id));
   return [...registered, ...plannedDescriptors.filter((d) => !registeredIds.has(d.id))];
 }
@@ -39,6 +51,12 @@ export function getBankConnector(
   const connector = registry[id];
   if (!connector) {
     throw new BankSyncError("validation", `Connector "${id}" is not enabled yet.`);
+  }
+  if (isDirectBankTokenDisabled(connector)) {
+    throw new BankSyncError(
+      "validation",
+      `${connector.descriptor.name} direct personal tokens are disabled on this deployment.`,
+    );
   }
   return connector;
 }

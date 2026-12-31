@@ -6,7 +6,7 @@ import { statementExpenseAmount } from "../imports/expense-amount";
 import { isStatementLoanRepayment } from "../imports/statement-loan-repayment";
 import { isStatementPayment } from "../imports/statement-payment";
 import { eligibleBankTreatments } from "../imports/statement-treatment";
-import type { BankRow, OpeningBalanceRow } from "./queries";
+import type { BankRow, OpeningBalanceRow, SyncedWalletBalanceRow } from "./queries";
 
 export function walletId(row: BankRow) {
   return JSON.stringify([row.provider, row.account, row.evidence.amount.currency]);
@@ -16,15 +16,47 @@ export function openingWalletId(row: OpeningBalanceRow) {
   return JSON.stringify([row.provider, row.account, row.currency]);
 }
 
+export function syncedWalletId(
+  row: Pick<SyncedWalletBalanceRow, "provider" | "account" | "currency">,
+) {
+  return JSON.stringify([row.provider, row.account, row.currency]);
+}
+
+/**
+ * Checks whether an API balance observation covers the latest imported transaction for a wallet.
+ * Rejects stale observations predating newer imported movements (including same-day failures).
+ */
+export function balanceObservationCoversRow(
+  observation: SyncedWalletBalanceRow,
+  latestRow: BankRow,
+): boolean {
+  if (observation.observed_date < latestRow.evidence.completedDate) return false;
+  if (
+    latestRow.imported_at instanceof Date &&
+    observation.observed_at instanceof Date &&
+    observation.observed_at.getTime() < latestRow.imported_at.getTime()
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function checkStatementHistory(
   rows: BankRow[],
   issues: Set<BalanceSheetIssue>,
   openingBalances: readonly OpeningBalanceRow[] = [],
+  syncedBalances: readonly SyncedWalletBalanceRow[] = [],
 ) {
   const walletOpenings = new Map<string, OpeningBalanceRow>();
   for (const opening of openingBalances) {
     if (opening.account_kind === "wallet") {
       walletOpenings.set(openingWalletId(opening), opening);
+    }
+  }
+  const syncedByWallet = new Map<string, SyncedWalletBalanceRow>();
+  for (const synced of syncedBalances) {
+    if (isSyncedBankProvider(synced.provider)) {
+      syncedByWallet.set(syncedWalletId(synced), synced);
     }
   }
   const wallets = new Map<string, BankRow[]>();
@@ -40,9 +72,32 @@ export function checkStatementHistory(
       wallet.length > 0 && wallet.every((row) => isSyncedBankProvider(row.provider));
     const allMissingBalances =
       syncedFeed && wallet.every((row) => Boolean(row.evidence.balanceMissing));
-    // API-synced feeds without per-row running balances (e.g. Starling feed items) rely on
-    // authoritative settled transaction streams + optional opening balance rather than CSV running balances.
-    if (allMissingBalances) continue;
+    // API-synced feeds without per-row running balances reconcile opening + settled movements
+    // against a covering dated balance observation so missing openings or gaps are never silently accepted.
+    if (allMissingBalances) {
+      const firstRow = wallet[0];
+      const latestRow = wallet.at(-1);
+      const synced = syncedByWallet.get(id);
+      if (!firstRow || !latestRow) continue;
+      if (!synced || !balanceObservationCoversRow(synced, latestRow)) {
+        if (!opening) issues.add("opening-balance");
+        issues.add("statement-gap");
+        continue;
+      }
+      if (opening && opening.as_of_date > firstRow.evidence.completedDate) {
+        issues.add("opening-balance");
+        continue;
+      }
+      const openingMinor = opening ? BigInt(opening.minor_units) : 0n;
+      const netMovements = wallet.reduce(
+        (sum, row) => sum + BigInt(row.evidence.amount.minorUnits),
+        0n,
+      );
+      if (openingMinor + netMovements !== BigInt(synced.minor_units)) {
+        issues.add(opening ? "statement-gap" : "opening-balance");
+      }
+      continue;
+    }
 
     let previous: bigint | undefined;
     const filesByDate = new Map<string, Set<string>>();
@@ -72,6 +127,17 @@ export function checkStatementHistory(
         issues.add("statement-gap");
         if (date === wallet[0]?.evidence.completedDate) issues.add("opening-balance");
       }
+    }
+  }
+
+  // Dormant connected bank accounts (observed non-zero balance, zero transactions up to asOf)
+  // must also reconcile with an explicit opening balance so cash is never silently omitted.
+  for (const [id, synced] of syncedByWallet) {
+    if (wallets.has(id)) continue;
+    const opening = walletOpenings.get(id);
+    const openingMinor = opening ? BigInt(opening.minor_units) : 0n;
+    if (BigInt(synced.minor_units) !== openingMinor) {
+      issues.add("opening-balance");
     }
   }
 }

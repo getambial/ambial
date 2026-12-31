@@ -148,14 +148,37 @@ export function openingBalanceStore(database: Pool) {
                min(completed_date) OVER (PARTITION BY provider, account, currency) AS earliest_date
              FROM statement_transaction
              WHERE company_id = $1
+           ),
+           statement_wallets AS (
+             SELECT provider, account, currency, min(completed_date)::text AS earliest_date,
+               CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = earliest_date) = 1
+                 AND bool_and(NOT balance_missing) FILTER (WHERE completed_date = earliest_date)
+                 THEN ((array_agg(balance - movement ORDER BY completed_date, row_number DESC, id))[1])::text
+                 ELSE NULL END AS implied_opening
+             FROM wallet_rows
+             GROUP BY provider, account, currency
+           ),
+           dormant_synced AS (
+             SELECT DISTINCT ON (o.provider, o.account_name, o.currency)
+               o.provider,
+               o.account_name AS account,
+               o.currency,
+               o.observed_date::text AS earliest_date,
+               o.balance_minor_units::text AS implied_opening
+             FROM bank_account_balance_observation o
+             WHERE o.company_id = $1
+               AND o.provider IN ('starling', 'enable-banking')
+               AND NOT EXISTS (
+                 SELECT 1 FROM statement_wallets sw
+                 WHERE sw.provider = o.provider AND sw.account = o.account_name AND sw.currency = o.currency
+               )
+             ORDER BY o.provider, o.account_name, o.currency, o.observed_date DESC, o.observed_at DESC
            )
-           SELECT provider, account, currency, min(completed_date)::text AS earliest_date,
-             CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = earliest_date) = 1
-               AND bool_and(NOT balance_missing) FILTER (WHERE completed_date = earliest_date)
-               THEN ((array_agg(balance - movement ORDER BY completed_date, row_number DESC, id))[1])::text
-               ELSE NULL END AS implied_opening
-           FROM wallet_rows
-           GROUP BY provider, account, currency
+           SELECT provider, account, currency, earliest_date, implied_opening
+           FROM statement_wallets
+           UNION ALL
+           SELECT provider, account, currency, earliest_date, implied_opening
+           FROM dormant_synced
            ORDER BY account, currency`,
           [companyId],
         );

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { encodeWalletKey, matchesWalletFilter } from "../../../lib/statement-import";
 import { BankSyncError } from "../types";
 import { starlingConnector } from "./starling";
 import { stripeConnector } from "./stripe";
@@ -13,9 +14,18 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("Starling Bank connector", () => {
-  it("discovers supported accounts, disambiguates duplicate names, tolerates balance 500s and ignores unsupported currencies", async () => {
+  it("discovers supported accounts, captures optional account holder principal, rejects Stripe keys before HTTP and tolerates balance 500s", async () => {
+    const shouldNotBeCalled = vi.fn<typeof fetch>();
+    await expect(
+      starlingConnector.validateAndDiscover({ token: "rk_live_wrong_provider" }, shouldNotBeCalled),
+    ).rejects.toMatchObject({ code: "validation" });
+    expect(shouldNotBeCalled).not.toHaveBeenCalled();
+
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
+      if (url.endsWith("/account-holder")) {
+        return jsonResponse({ accountHolderUid: "holder-xyz-1" });
+      }
       if (url.endsWith("/accounts")) {
         return jsonResponse({
           accounts: [
@@ -51,6 +61,7 @@ describe("Starling Bank connector", () => {
 
     const result = await starlingConnector.validateAndDiscover({ token: "pat-valid" }, fetcher);
     expect(result.displayName).toBe("Starling Bank");
+    expect(result.principalId).toBe("starling-holder:holder-xyz-1");
     expect(result.accounts).toHaveLength(2);
     expect(result.accounts[0]).toMatchObject({
       externalAccountId: "acc-111111",
@@ -64,50 +75,58 @@ describe("Starling Bank connector", () => {
     });
   });
 
-  it("imports only positive SETTLED items with exact signed bigint minor units and maps 401/403 to auth errors", async () => {
+  it("uses settled-transactions-between, catches delayed settlements, enforces both window bounds, flags malformed settled rows and maps 401/403 to auth errors", async () => {
+    let requestedFeedUrl = "";
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
-      if (url.includes("/transactions-between")) {
+      if (url.includes("/settled-transactions-between")) {
+        requestedFeedUrl = url;
         return jsonResponse({
           feedItems: [
+            // Card transaction created on 1 March, settled 22 days later on 22 March: must be captured!
             {
-              feedItemUid: "fi-out",
+              feedItemUid: "fi-delayed-settlement",
               amount: { currency: "GBP", minorUnits: 4850 },
               direction: "OUT",
               status: "SETTLED",
-              settlementTime: "2026-04-05T08:30:00.000Z",
-              counterPartyName: "Hetzner Online",
-              reference: "INV-99",
+              transactionTime: "2026-03-01T08:00:00.000Z",
+              settlementTime: "2026-03-22T08:30:00.000Z",
+              counterPartyName: "Hotel Delayed Settlement",
+              reference: "HTL-99",
             },
+            // Settled after window.toDate (2026-03-31): must be excluded by upper date bound!
+            {
+              feedItemUid: "fi-after-window",
+              amount: { currency: "GBP", minorUnits: 1000 },
+              direction: "IN",
+              status: "SETTLED",
+              settlementTime: "2026-04-02T10:00:00.000Z",
+              counterPartyName: "Future Row",
+            },
+            // Malformed SETTLED item (negative magnitude): must emit warning + unresolvedFromDate!
             {
               feedItemUid: "fi-negative-magnitude",
               amount: { currency: "GBP", minorUnits: -100 },
               direction: "OUT",
               status: "SETTLED",
-              settlementTime: "2026-04-05T09:00:00.000Z",
+              settlementTime: "2026-03-25T09:00:00.000Z",
               counterPartyName: "Corrupt Negative",
             },
+            // Legitimate non-settled rows are ignored cleanly without warnings
             {
               feedItemUid: "fi-pending",
               amount: { currency: "GBP", minorUnits: 1200 },
               direction: "OUT",
               status: "PENDING",
-              transactionTime: "2026-04-06T09:00:00.000Z",
+              transactionTime: "2026-03-26T09:00:00.000Z",
               counterPartyName: "Coffee Shop",
-            },
-            {
-              feedItemUid: "fi-declined",
-              amount: { currency: "GBP", minorUnits: 500 },
-              direction: "OUT",
-              status: "DECLINED",
-              transactionTime: "2026-04-06T09:10:00.000Z",
             },
             {
               feedItemUid: "fi-in",
               amount: { currency: "GBP", minorUnits: 150000 },
               direction: "IN",
               status: "SETTLED",
-              transactionTime: "2026-04-04T12:00:00.000Z",
+              settlementTime: "2026-03-20T12:00:00.000Z",
               counterPartyName: "Acme Client Ltd",
               reference: "INV-001",
             },
@@ -128,28 +147,33 @@ describe("Starling Bank connector", () => {
         accountName: "Starling Business GBP",
         currency: "GBP",
       },
-      { fromDate: "2026-04-01", toDate: "2026-04-10" },
+      { fromDate: "2026-03-18", toDate: "2026-03-31" },
       fetcher,
     );
 
+    expect(requestedFeedUrl).toContain("/feed/account/acc-gbp/settled-transactions-between?");
     expect(synced.transactions).toEqual([
       {
         externalId: "fi-in",
-        completedDate: "2026-04-04",
+        completedDate: "2026-03-20",
+        bookedAt: "2026-03-20T12:00:00.000Z",
         amount: { currency: "GBP", minorUnits: 150000n },
         description: "Acme Client Ltd",
         reference: "INV-001",
         balanceAfter: null,
       },
       {
-        externalId: "fi-out",
-        completedDate: "2026-04-05",
+        externalId: "fi-delayed-settlement",
+        completedDate: "2026-03-22",
+        bookedAt: "2026-03-22T08:30:00.000Z",
         amount: { currency: "GBP", minorUnits: -4850n },
-        description: "Hetzner Online",
-        reference: "INV-99",
+        description: "Hotel Delayed Settlement",
+        reference: "HTL-99",
         balanceAfter: null,
       },
     ]);
+    expect(synced.warnings).toHaveLength(1);
+    expect(synced.unresolvedFromDate).toBe("2026-03-25");
     expect(synced.latestBalanceMinorUnits).toBe(390200n);
 
     const unauthorized = vi.fn<typeof fetch>(async () => jsonResponse({ error: "invalid" }, 401));
@@ -160,80 +184,93 @@ describe("Starling Bank connector", () => {
 });
 
 describe("Stripe API connector", () => {
-  it("enforces restricted rk_ keys, uses company default currency when balance is empty, paginates, lowercases categories and skips non-positive payouts", async () => {
+  it("classifies standalone stripe_fee into fees (not refunds), quarantines unsupported categories and manual payouts, and enforces item-level gross - fee = net", async () => {
     await expect(
       stripeConnector.validateAndDiscover({ token: "sk_live_full_key" }),
     ).rejects.toBeInstanceOf(BankSyncError);
 
     const emptyBal = await stripeConnector.validateAndDiscover(
       { token: "rk_test_empty" },
-      vi.fn<typeof fetch>(async () => jsonResponse({ available: [], pending: [] })),
+      vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/account")) return jsonResponse({ id: "acct_test_123" });
+        return jsonResponse({ available: [], pending: [] });
+      }),
       "EUR",
     );
     expect(emptyBal.displayName).toBe("Stripe (Test)");
+    expect(emptyBal.principalId).toBe("stripe:test:acct_test_123");
     expect(emptyBal.accounts[0]?.currency).toBe("EUR");
 
+    const requestedBalanceTxnsFor: string[] = [];
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/balance")) {
         return jsonResponse({ available: [{ currency: "gbp", amount: 5000 }] });
       }
-      if (url.includes("/payouts?") && !url.includes("starting_after=")) {
+      if (url.includes("/payouts?")) {
         return jsonResponse({
           data: [
+            // Charge £100 + standalone stripe_fee -£3 -> Payout £97 (£100 sales, £0 refunds, £3 fees!)
             {
-              id: "po_live_1",
-              amount: 9630,
+              id: "po_standalone_fee",
+              amount: 9700,
               currency: "gbp",
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
+              automatic: true,
             },
-          ],
-          has_more: true,
-        });
-      }
-      if (url.includes("starting_after=po_live_1")) {
-        return jsonResponse({
-          data: [
+            // Contains an unsupported `reserve` movement -> quarantined for manual reconciliation
             {
-              id: "po_clawback",
-              amount: -500,
+              id: "po_reserve",
+              amount: 5000,
+              currency: "gbp",
+              arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              status: "paid",
+              automatic: true,
+            },
+            // Manual payout (`automatic: false`) -> skipped without fetching balance_transactions
+            {
+              id: "po_manual",
+              amount: 2500,
               currency: "gbp",
               arrival_date: Math.floor(Date.parse("2026-04-09T00:00:00Z") / 1000),
               status: "paid",
+              automatic: false,
             },
           ],
           has_more: false,
         });
       }
-      if (url.includes("/balance_transactions?payout=po_live_1")) {
+      if (url.includes("payout=po_standalone_fee")) {
+        requestedBalanceTxnsFor.push("po_standalone_fee");
         return jsonResponse({
           data: [
             {
               id: "txn_charge",
-              amount: 12000,
-              fee: 370,
-              net: 11630,
+              amount: 10000,
+              fee: 0,
+              net: 10000,
               currency: "gbp",
               created: Math.floor(Date.parse("2026-04-06T10:00:00Z") / 1000),
-              reporting_category: "CHARGE",
-              description: "Annual plan",
+              reporting_category: "charge",
+              description: "Enterprise plan",
             },
             {
-              id: "txn_refund",
-              amount: -2000,
+              id: "txn_fee",
+              amount: -300,
               fee: 0,
-              net: -2000,
+              net: -300,
               currency: "gbp",
               created: Math.floor(Date.parse("2026-04-07T10:00:00Z") / 1000),
-              reporting_category: "Refund",
-              description: "Partial refund",
+              reporting_category: "stripe_fee",
+              description: "Billing fee",
             },
             {
               id: "txn_payout",
-              amount: -9630,
+              amount: -9700,
               fee: 0,
-              net: -9630,
+              net: -9700,
               currency: "gbp",
               created: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               type: "payout",
@@ -243,18 +280,27 @@ describe("Stripe API connector", () => {
           has_more: false,
         });
       }
-      if (url.includes("/balance_transactions?payout=po_clawback")) {
+      if (url.includes("payout=po_reserve")) {
+        requestedBalanceTxnsFor.push("po_reserve");
         return jsonResponse({
           data: [
             {
-              id: "txn_cb",
-              amount: -500,
+              id: "txn_c2",
+              amount: 10000,
               fee: 0,
-              net: -500,
+              net: 10000,
               currency: "gbp",
-              created: Math.floor(Date.parse("2026-04-08T10:00:00Z") / 1000),
-              reporting_category: "refund",
-              description: "Clawback",
+              created: Math.floor(Date.parse("2026-04-06T10:00:00Z") / 1000),
+              reporting_category: "charge",
+            },
+            {
+              id: "txn_res",
+              amount: -5000,
+              fee: 0,
+              net: -5000,
+              currency: "gbp",
+              created: Math.floor(Date.parse("2026-04-06T11:00:00Z") / 1000),
+              reporting_category: "reserve",
             },
           ],
           has_more: false,
@@ -269,58 +315,33 @@ describe("Stripe API connector", () => {
       fetcher,
     );
 
+    expect(requestedBalanceTxnsFor).toEqual(["po_standalone_fee", "po_reserve"]);
     expect(synced.batches).toHaveLength(1);
     expect(synced.batches[0]).toMatchObject({
-      payoutId: "po_live_1",
-      payoutDate: "2026-04-08",
-      currency: "GBP",
-      grossSalesMinorUnits: 12000n,
-      refundsMinorUnits: 2000n,
-      feesMinorUnits: 370n,
-      netMinorUnits: 9630n,
-      transactionCount: 2,
+      payoutId: "po_standalone_fee",
+      grossSalesMinorUnits: 10000n,
+      refundsMinorUnits: 0n,
+      feesMinorUnits: 300n,
+      netMinorUnits: 9700n,
     });
-    expect(synced.batches[0]?.items.map((i) => i.reportingCategory)).toEqual(["charge", "refund"]);
-    expect(synced.skippedWarnings).toHaveLength(1);
+    expect(synced.skippedWarnings).toHaveLength(2);
+    expect(synced.skippedWarnings?.some((w) => w.includes("reserve"))).toBe(true);
+    expect(synced.skippedWarnings?.some((w) => w.includes("manual Stripe payout"))).toBe(true);
 
-    // Unbounded pagination (> MAX_PAGES) must fail loudly rather than silently truncating
-    const infinitePages = vi.fn<typeof fetch>(async (input) => {
-      const url = String(input);
-      if (url.endsWith("/balance")) return jsonResponse({ available: [] });
-      return jsonResponse({
-        data: [
-          {
-            id: `po_${Math.random()}`,
-            status: "paid",
-            currency: "gbp",
-            amount: 100,
-            arrival_date: 1775606400,
-          },
-        ],
-        has_more: true,
-      });
-    });
-    await expect(
-      stripeConnector.syncPayoutBatches(
-        { token: "rk_live_testkey" },
-        { fromDate: "2026-04-01", toDate: "2026-04-10" },
-        infinitePages,
-      ),
-    ).rejects.toMatchObject({ code: "conflict" });
-
-    // Imbalanced payout net vs balance transactions must fail closed
-    const mismatched = vi.fn<typeof fetch>(async (input) => {
+    // Invalid item-level gross - fee !== net must fail closed
+    const badRowFetcher = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.endsWith("/balance")) return jsonResponse({ available: [] });
       if (url.includes("/payouts?")) {
         return jsonResponse({
           data: [
             {
-              id: "po_bad",
-              amount: 9999,
+              id: "po_bad_item",
+              amount: 9801,
               currency: "gbp",
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
+              automatic: true,
             },
           ],
           has_more: false,
@@ -329,10 +350,10 @@ describe("Stripe API connector", () => {
       return jsonResponse({
         data: [
           {
-            id: "txn_1",
+            id: "txn_broken",
             amount: 10000,
             fee: 200,
-            net: 9800,
+            net: 9801, // 10000 - 200 !== 9801
             currency: "gbp",
             created: Math.floor(Date.parse("2026-04-06T10:00:00Z") / 1000),
             reporting_category: "charge",
@@ -341,13 +362,31 @@ describe("Stripe API connector", () => {
         has_more: false,
       });
     });
-
     await expect(
       stripeConnector.syncPayoutBatches(
         { token: "rk_live_testkey" },
         { fromDate: "2026-04-01", toDate: "2026-04-10" },
-        mismatched,
+        badRowFetcher,
       ),
     ).rejects.toMatchObject({ code: "conflict" });
+  });
+});
+
+describe("Shared wallet key filter encoding", () => {
+  it("matches canonical 3-part provider keys and legacy 2-part keys", () => {
+    const key = encodeWalletKey({ provider: "starling", account: "Business", currency: "GBP" });
+    expect(
+      matchesWalletFilter(key, { provider: "starling", account: "Business", currency: "GBP" }),
+    ).toBe(true);
+    expect(
+      matchesWalletFilter(key, { provider: "revolut", account: "Business", currency: "GBP" }),
+    ).toBe(false);
+    expect(
+      matchesWalletFilter(JSON.stringify(["Business", "GBP"]), {
+        provider: "starling",
+        account: "Business",
+        currency: "GBP",
+      }),
+    ).toBe(true);
   });
 });

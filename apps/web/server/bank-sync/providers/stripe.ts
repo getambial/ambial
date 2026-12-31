@@ -3,7 +3,10 @@ import "server-only";
 import { serializeMoney } from "@ambial/core/money";
 import { type AppCurrency, isAppCurrency } from "../../../lib/currencies";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
-import type { ParsedStripePayoutBatch } from "../../imports/stripe/read-payouts";
+import {
+  classifyStripeBalanceActivity,
+  type ParsedStripePayoutBatch,
+} from "../../imports/stripe/read-payouts";
 import {
   BankSyncError,
   type DiscoveredAccount,
@@ -16,6 +19,7 @@ import {
 const DEFAULT_STRIPE_BASE_URL = "https://api.stripe.com/v1";
 const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_PAGES = 25;
+const MAX_REQUESTS_PER_SYNC = 100;
 
 type StripeBalanceEntry = {
   currency?: unknown;
@@ -27,12 +31,17 @@ type StripeBalanceResponse = {
   pending?: StripeBalanceEntry[];
 };
 
+type StripeAccountResponse = {
+  id?: unknown;
+};
+
 type StripePayoutObject = {
   id?: unknown;
   amount?: unknown;
   currency?: unknown;
   arrival_date?: unknown;
   status?: unknown;
+  automatic?: unknown;
 };
 
 type StripeBalanceTransactionObject = {
@@ -52,9 +61,24 @@ type StripeListResponse<T> = {
   has_more?: boolean;
 };
 
+type RequestBudget = {
+  remaining: number;
+};
+
 function baseUrl(): string {
   const configured = process.env.AMBIAL_STRIPE_API_URL?.trim();
-  return configured ? configured.replace(/\/+$/, "") : DEFAULT_STRIPE_BASE_URL;
+  if (!configured) return DEFAULT_STRIPE_BASE_URL;
+  const normalized = configured.replace(/\/+$/, "");
+  if (process.env.NODE_ENV === "production" && !normalized.startsWith("https://")) {
+    throw new BankSyncError("validation", "AMBIAL_STRIPE_API_URL must use HTTPS in production.");
+  }
+  return normalized;
+}
+
+function stripeModeFromKey(apiKey: string): "live" | "test" | null {
+  if (apiKey.startsWith("rk_live_")) return "live";
+  if (apiKey.startsWith("rk_test_")) return "test";
+  return null;
 }
 
 function normalizeCurrency(raw: unknown): AppCurrency | null {
@@ -79,7 +103,21 @@ function isoDateToUnixEnd(isoDate: string): number {
   return Math.floor(Date.parse(`${isoDate}T23:59:59.999Z`) / 1000);
 }
 
-async function stripeGet<T>(path: string, apiKey: string, fetcher: typeof fetch): Promise<T> {
+async function stripeGet<T>(
+  path: string,
+  apiKey: string,
+  fetcher: typeof fetch,
+  budget?: RequestBudget,
+): Promise<T> {
+  if (budget) {
+    if (budget.remaining <= 0) {
+      throw new BankSyncError(
+        "conflict",
+        "Stripe sync reached its per-run request budget. Sync again to continue with a shorter window.",
+      );
+    }
+    budget.remaining -= 1;
+  }
   const response = await fetcher(`${baseUrl()}${path}`, {
     method: "GET",
     headers: {
@@ -109,6 +147,7 @@ async function stripeListAll<T extends { id?: unknown }>(
   basePath: string,
   apiKey: string,
   fetcher: typeof fetch,
+  budget: RequestBudget,
 ): Promise<T[]> {
   const all: T[] = [];
   let startingAfter: string | undefined;
@@ -119,8 +158,12 @@ async function stripeListAll<T extends { id?: unknown }>(
       `${basePath}${separator}limit=100${cursor}`,
       apiKey,
       fetcher,
+      budget,
     );
-    const items = Array.isArray(result.data) ? result.data : [];
+    if (!Array.isArray(result?.data)) {
+      throw new BankSyncError("conflict", "Stripe returned an unexpected list response.");
+    }
+    const items = result.data;
     all.push(...items);
     if (!result.has_more) return all;
     const lastId = items.at(-1)?.id;
@@ -139,25 +182,29 @@ async function stripeListAll<T extends { id?: unknown }>(
 }
 
 function accountsFromBalance(
-  balance: StripeBalanceResponse,
+  balance: StripeBalanceResponse | null,
+  payoutCurrencies: Iterable<AppCurrency>,
   defaultCurrency: AppCurrency = "GBP",
 ): DiscoveredAccount[] {
-  const byCurrency = new Map<AppCurrency, bigint>();
-  for (const entry of Array.isArray(balance.available) ? balance.available : []) {
-    const currency = normalizeCurrency(entry.currency);
-    if (!currency || typeof entry.amount !== "number" || !Number.isSafeInteger(entry.amount)) {
-      continue;
+  const byCurrency = new Map<AppCurrency, bigint | null>();
+  if (balance) {
+    for (const entry of Array.isArray(balance.available) ? balance.available : []) {
+      const currency = normalizeCurrency(entry.currency);
+      if (!currency || typeof entry.amount !== "number" || !Number.isSafeInteger(entry.amount)) {
+        continue;
+      }
+      byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + BigInt(entry.amount));
     }
-    byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + BigInt(entry.amount));
-  }
-  if (byCurrency.size === 0) {
     for (const entry of Array.isArray(balance.pending) ? balance.pending : []) {
       const currency = normalizeCurrency(entry.currency);
       if (currency && !byCurrency.has(currency)) byCurrency.set(currency, 0n);
     }
   }
+  for (const currency of payoutCurrencies) {
+    if (!byCurrency.has(currency)) byCurrency.set(currency, null);
+  }
   if (byCurrency.size === 0) {
-    byCurrency.set(defaultCurrency, 0n);
+    byCurrency.set(defaultCurrency, balance ? 0n : null);
   }
   return [...byCurrency.entries()].map(([currency, amount]) => ({
     externalAccountId: `stripe-balance-${currency.toLowerCase()}`,
@@ -180,7 +227,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     available: true,
     tokenPlaceholder: "rk_live_...",
     setupHint:
-      "Create a restricted read-only key in Stripe with Balance, Payouts and Balance Transactions read permissions.",
+      "Create a restricted read-only key in Stripe with Balance, Payouts and Balance Transactions read permissions (Account read optional for account verification).",
     docsUrl: "https://docs.stripe.com/keys#create-restricted-api-secret-key",
   },
 
@@ -190,16 +237,27 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     defaultCurrency: AppCurrency = "GBP",
   ): Promise<TokenValidationResult> {
     const apiKey = credentials.token.trim();
-    if (!apiKey || (!apiKey.startsWith("rk_live_") && !apiKey.startsWith("rk_test_"))) {
+    const mode = stripeModeFromKey(apiKey);
+    if (!mode) {
       throw new BankSyncError(
         "validation",
         "Enter a Stripe restricted read-only key (starting with rk_live_ or rk_test_).",
       );
     }
-    const balance = await stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher);
+    const [balance, account] = await Promise.all([
+      stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher),
+      // Optional permission: capture Stripe account ID when permitted to guard against switching merchants on reconnect.
+      stripeGet<StripeAccountResponse>("/account", apiKey, fetcher).catch(() => null),
+    ]);
+    const accountId =
+      typeof account?.id === "string" && account.id.trim().startsWith("acct_")
+        ? account.id.trim()
+        : null;
     return {
-      displayName: apiKey.startsWith("rk_test_") ? "Stripe (Test)" : "Stripe",
-      accounts: accountsFromBalance(balance, defaultCurrency),
+      displayName: mode === "test" ? "Stripe (Test)" : "Stripe",
+      principalId: accountId ? `stripe:${mode}:${accountId}` : null,
+      accounts: accountsFromBalance(balance, [], defaultCurrency),
+      metadata: { stripeMode: mode },
     };
   },
 
@@ -210,11 +268,18 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     defaultCurrency: AppCurrency = "GBP",
   ): Promise<SyncedPayoutBatchesResult> {
     const apiKey = credentials.token.trim();
+    if (!stripeModeFromKey(apiKey)) {
+      throw new BankSyncError(
+        "validation",
+        "Enter a Stripe restricted read-only key (starting with rk_live_ or rk_test_).",
+      );
+    }
     const gte = isoDateToUnixStart(window.fromDate);
     const lte = isoDateToUnixEnd(window.toDate);
+    const budget: RequestBudget = { remaining: MAX_REQUESTS_PER_SYNC };
 
     const [balance, payouts] = await Promise.all([
-      stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher).catch((error) => {
+      stripeGet<StripeBalanceResponse>("/balance", apiKey, fetcher, budget).catch((error) => {
         if (error instanceof BankSyncError && error.code === "auth") throw error;
         return null;
       }),
@@ -222,25 +287,65 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         `/payouts?status=paid&arrival_date[gte]=${gte}&arrival_date[lte]=${lte}`,
         apiKey,
         fetcher,
+        budget,
       ),
     ]);
 
     const batches: ParsedStripePayoutBatch[] = [];
     const skippedWarnings: string[] = [];
+    const discoveredPayoutCurrencies = new Set<AppCurrency>();
+    let unresolvedFromDate: string | null = null;
+    const markUnresolved = (date: string | null) => {
+      const candidate = date ?? window.fromDate;
+      if (!unresolvedFromDate || candidate < unresolvedFromDate) {
+        unresolvedFromDate = candidate;
+      }
+    };
 
     for (const payout of payouts) {
       if (payout.status !== "paid") continue;
-      if (typeof payout.id !== "string" || !payout.id.trim()) continue;
-      const currency = normalizeCurrency(payout.currency);
-      if (!currency) continue;
-      if (typeof payout.amount !== "number" || !Number.isSafeInteger(payout.amount)) continue;
+      if (typeof payout.id !== "string" || !payout.id.trim()) {
+        skippedWarnings.push("Skipped a malformed paid Stripe payout missing an identifier.");
+        markUnresolved(null);
+        continue;
+      }
+      const payoutId = payout.id.trim();
       const payoutDate = unixSecondsToIsoDate(payout.arrival_date);
-      if (!payoutDate) continue;
+      if (!payoutDate) {
+        skippedWarnings.push(
+          `Skipped Stripe payout ${payoutId} because its arrival date is invalid.`,
+        );
+        markUnresolved(null);
+        continue;
+      }
+      const currency = normalizeCurrency(payout.currency);
+      if (!currency) {
+        skippedWarnings.push(
+          `Skipped Stripe payout ${payoutId} (${payoutDate}) in unsupported currency.`,
+        );
+        continue;
+      }
+      discoveredPayoutCurrencies.add(currency);
+      if (typeof payout.amount !== "number" || !Number.isSafeInteger(payout.amount)) {
+        skippedWarnings.push(
+          `Skipped Stripe payout ${payoutId} (${payoutDate}) with a non-integer amount.`,
+        );
+        markUnresolved(payoutDate);
+        continue;
+      }
+      // Stripe only provides payout-filtered balance transactions for automatic payouts.
+      if (payout.automatic === false) {
+        skippedWarnings.push(
+          `Skipped manual Stripe payout ${payoutId} (${payoutDate}) because Stripe only itemises automatic payouts. Reconcile manually.`,
+        );
+        continue;
+      }
 
       const txns = await stripeListAll<StripeBalanceTransactionObject>(
-        `/balance_transactions?payout=${encodeURIComponent(payout.id)}`,
+        `/balance_transactions?payout=${encodeURIComponent(payoutId)}`,
         apiKey,
         fetcher,
+        budget,
       );
 
       let grossSalesMinorUnits = 0n;
@@ -248,10 +353,17 @@ export const stripeConnector: TokenPayoutBatchConnector = {
       let feesMinorUnits = 0n;
       let netMinorUnits = 0n;
       const items: StripePayoutActivityItem[] = [];
-      const seenIds = new Set<string>();
+      const seenItems = new Map<string, string>();
+      let unsupportedReason: string | null = null;
 
       for (const bt of txns) {
-        if (typeof bt.id !== "string" || !bt.id.trim() || seenIds.has(bt.id)) continue;
+        if (typeof bt.id !== "string" || !bt.id.trim()) {
+          throw new BankSyncError(
+            "conflict",
+            `Stripe payout ${payoutId} contains a balance transaction missing an identifier.`,
+          );
+        }
+        const btId = bt.id.trim();
         const category = (
           typeof bt.reporting_category === "string" && bt.reporting_category.trim()
             ? bt.reporting_category.trim()
@@ -265,7 +377,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         if (btCurrency !== currency) {
           throw new BankSyncError(
             "conflict",
-            `Stripe payout ${payout.id} contains mixed currencies and could not be reconciled.`,
+            `Stripe payout ${payoutId} contains mixed currencies and could not be reconciled.`,
           );
         }
         if (
@@ -278,7 +390,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         ) {
           throw new BankSyncError(
             "conflict",
-            `Stripe payout ${payout.id} contains non-integer amounts.`,
+            `Stripe payout ${payoutId} contains non-integer amounts.`,
           );
         }
 
@@ -288,19 +400,37 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         if (grossMinor - feeMinor !== netMinor) {
           throw new BankSyncError(
             "conflict",
-            `Stripe balance transaction ${bt.id} does not satisfy gross - fee = net.`,
+            `Stripe balance transaction ${btId} does not satisfy gross - fee = net.`,
           );
         }
-        seenIds.add(bt.id);
 
-        if (grossMinor >= 0n) grossSalesMinorUnits += grossMinor;
-        else refundsMinorUnits += -grossMinor;
-        feesMinorUnits += feeMinor;
+        const fingerprint = `${category}|${grossMinor}|${feeMinor}|${netMinor}`;
+        const prevFingerprint = seenItems.get(btId);
+        if (prevFingerprint !== undefined) {
+          if (prevFingerprint !== fingerprint) {
+            throw new BankSyncError(
+              "conflict",
+              `Stripe payout ${payoutId} returned conflicting duplicate data for ${btId}.`,
+            );
+          }
+          continue;
+        }
+        seenItems.set(btId, fingerprint);
+
+        const classified = classifyStripeBalanceActivity(category, grossMinor, feeMinor, netMinor);
+        if (!classified) {
+          unsupportedReason = `unsupported activity "${category || "unknown"}" (${btId})`;
+          break;
+        }
+
+        grossSalesMinorUnits += classified.grossSalesMinorUnits;
+        refundsMinorUnits += classified.refundsMinorUnits;
+        feesMinorUnits += classified.feesMinorUnits;
         netMinorUnits += netMinor;
 
         items.push({
-          balanceTransactionId: bt.id,
-          reportingCategory: category || "charge",
+          balanceTransactionId: btId,
+          reportingCategory: category,
           createdDate: unixSecondsToIsoDate(bt.created) ?? payoutDate,
           description: typeof bt.description === "string" ? bt.description.trim() : "",
           gross: serializeMoney({ currency, minorUnits: grossMinor }),
@@ -309,22 +439,36 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         });
       }
 
-      if (!items.length) continue;
+      if (unsupportedReason) {
+        skippedWarnings.push(
+          `Skipped Stripe payout ${payoutId} (${payoutDate}) containing ${unsupportedReason}; reconcile manually.`,
+        );
+        continue;
+      }
+
+      if (!items.length) {
+        skippedWarnings.push(
+          `Stripe payout ${payoutId} (${payoutDate}) has no itemised balance transactions available yet and will be retried.`,
+        );
+        markUnresolved(payoutDate);
+        continue;
+      }
+
       if (netMinorUnits !== BigInt(payout.amount)) {
         throw new BankSyncError(
           "conflict",
-          `Stripe payout ${payout.id} net total does not reconcile with its itemised balance transactions.`,
+          `Stripe payout ${payoutId} net total does not reconcile with its itemised balance transactions.`,
         );
       }
       if (netMinorUnits <= 0n || feesMinorUnits < 0n) {
         skippedWarnings.push(
-          `Skipped Stripe payout ${payout.id} (${payoutDate}) because non-positive payouts and negative net fees require manual reconciliation.`,
+          `Skipped Stripe payout ${payoutId} (${payoutDate}) because non-positive payouts and negative net fees require manual reconciliation.`,
         );
         continue;
       }
 
       batches.push({
-        payoutId: payout.id,
+        payoutId,
         payoutDate,
         currency,
         grossSalesMinorUnits,
@@ -336,12 +480,18 @@ export const stripeConnector: TokenPayoutBatchConnector = {
       });
     }
 
+    const accounts =
+      balance || discoveredPayoutCurrencies.size > 0
+        ? accountsFromBalance(balance, discoveredPayoutCurrencies, defaultCurrency)
+        : undefined;
+
     return {
       batches: batches.sort(
         (a, b) => a.payoutDate.localeCompare(b.payoutDate) || a.payoutId.localeCompare(b.payoutId),
       ),
-      ...(balance ? { accounts: accountsFromBalance(balance, defaultCurrency) } : {}),
+      ...(accounts ? { accounts } : {}),
       ...(skippedWarnings.length ? { skippedWarnings } : {}),
+      ...(unresolvedFromDate ? { unresolvedFromDate } : {}),
     };
   },
 };

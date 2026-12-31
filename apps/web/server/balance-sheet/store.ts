@@ -122,7 +122,7 @@ export async function queryBalanceSheetSnapshot(
       });
     }
   }
-  checkStatementHistory(records.bank, issues, records.openingBalances);
+  checkStatementHistory(records.bank, issues, records.openingBalances, records.syncedBalances);
   for (const row of records.bank) {
     const event = bankEvent(row, invoiceAmounts, issues, invoiceCustomers);
     if (event) events.push(event);

@@ -43,6 +43,46 @@ function parseCalendarDate(raw: string): string | null {
   return iso;
 }
 
+export type StripeClassifiedActivity = {
+  grossSalesMinorUnits: bigint;
+  refundsMinorUnits: bigint;
+  feesMinorUnits: bigint;
+};
+
+const CHARGE_CATEGORIES = new Set(["charge", "payment"]);
+const REFUND_CATEGORIES = new Set(["refund", "payment_refund"]);
+const STANDALONE_FEE_CATEGORIES = new Set(["fee", "stripe_fee", "tax_fee", "network_cost"]);
+
+/**
+ * Maps a single Stripe balance transaction (already verified as `gross - fee === net`) into
+ * sales, refunds and processing fees. Returns null for unsupported categories (such as
+ * reserves, adjustments, transfers or disputes) or unexpected signs so callers can require
+ * explicit manual reconciliation rather than silently misclassifying movements.
+ */
+export function classifyStripeBalanceActivity(
+  rawCategory: string,
+  grossMinor: bigint,
+  feeMinor: bigint,
+  netMinor: bigint,
+): StripeClassifiedActivity | null {
+  const category = rawCategory.trim().toLowerCase();
+  if (CHARGE_CATEGORIES.has(category)) {
+    if (grossMinor < 0n) return null;
+    return { grossSalesMinorUnits: grossMinor, refundsMinorUnits: 0n, feesMinorUnits: feeMinor };
+  }
+  if (REFUND_CATEGORIES.has(category)) {
+    if (grossMinor > 0n) return null;
+    return { grossSalesMinorUnits: 0n, refundsMinorUnits: -grossMinor, feesMinorUnits: feeMinor };
+  }
+  if (STANDALONE_FEE_CATEGORIES.has(category)) {
+    if (grossMinor > 0n) return null;
+    // Standalone Stripe fees may be represented as (gross=0, fee=200, net=-200) or (gross=-300, fee=0, net=-300).
+    // In both cases -netMinor === feeMinor - grossMinor, preserving grossSales - refunds - fees === net.
+    return { grossSalesMinorUnits: 0n, refundsMinorUnits: 0n, feesMinorUnits: -netMinor };
+  }
+  return null;
+}
+
 /**
  * Parses Stripe's official Itemized Payout Reconciliation CSV (`payout_reconciliation.itemized`).
  * Validates `gross - fee === net` on every row in exact integer minor units and groups by
@@ -192,14 +232,20 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
     if (batch.seenTxnIds.has(txnId)) {
       throw new Error(t("server.stripeDuplicateTransaction", { rowNumber, txnId }));
     }
+    const classified = classifyStripeBalanceActivity(
+      category,
+      gross.minorUnits,
+      fee.minorUnits,
+      net.minorUnits,
+    );
+    if (!classified) {
+      throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "reporting_category" }));
+    }
     batch.seenTxnIds.add(txnId);
 
-    if (gross.minorUnits >= 0n) {
-      batch.grossSalesMinorUnits += gross.minorUnits;
-    } else {
-      batch.refundsMinorUnits += -gross.minorUnits;
-    }
-    batch.feesMinorUnits += fee.minorUnits;
+    batch.grossSalesMinorUnits += classified.grossSalesMinorUnits;
+    batch.refundsMinorUnits += classified.refundsMinorUnits;
+    batch.feesMinorUnits += classified.feesMinorUnits;
     batch.netMinorUnits += net.minorUnits;
 
     batch.items.push({

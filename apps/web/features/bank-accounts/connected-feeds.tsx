@@ -102,7 +102,7 @@ export function ConnectedFeeds({
     text: string;
   } | null>(null);
 
-  const selectedConnector = connectors.find((c) => c.id === selectedConnectorId);
+  const selectedConnector = availableTokenConnectors.find((c) => c.id === selectedConnectorId);
 
   function closeConnectDialog() {
     if (connecting) return;
@@ -127,47 +127,52 @@ export function ConnectedFeeds({
 
   async function submitConnect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (connecting) return;
+    if (connecting || !selectedConnector) return;
     setConnecting(true);
     setConnectError("");
-    const result = await connectTokenFeedAction(companyId, {
-      connectorId: selectedConnectorId,
-      token,
-      displayName: displayName.trim() || undefined,
-      initialSyncDays: Number(initialSyncDays) || 90,
-    });
-    setConnecting(false);
-    if ("error" in result) {
-      setConnectError(result.error);
-      return;
+    try {
+      const result = await connectTokenFeedAction(companyId, {
+        connectorId: selectedConnector.id,
+        token,
+        displayName: displayName.trim() || undefined,
+        initialSyncDays: Number(initialSyncDays) || 90,
+      });
+      if ("error" in result) {
+        setConnectError(result.error);
+        return;
+      }
+      const { initialSync } = result.data;
+      setToken("");
+      setDisplayName("");
+      setConnectOpen(false);
+      if (initialSync.status === "failed") {
+        setNotice({
+          tone: "danger",
+          text: initialSync.errorMessage ?? t("banking.feedActionFailed"),
+        });
+      } else if (initialSync.status === "partial" && initialSync.errorMessage) {
+        setNotice({
+          tone: "warning",
+          text: `${t("banking.connectFeedSuccess", {
+            imported: initialSync.importedCount,
+            duplicates: initialSync.duplicateCount,
+          })} ${initialSync.errorMessage}`,
+        });
+      } else {
+        setNotice({
+          tone: "success",
+          text: t("banking.connectFeedSuccess", {
+            imported: initialSync.importedCount,
+            duplicates: initialSync.duplicateCount,
+          }),
+        });
+      }
+      router.refresh();
+    } catch {
+      setConnectError(t("banking.feedActionFailed"));
+    } finally {
+      setConnecting(false);
     }
-    const { initialSync } = result.data;
-    setToken("");
-    setDisplayName("");
-    setConnectOpen(false);
-    if (initialSync.status === "failed") {
-      setNotice({
-        tone: "danger",
-        text: initialSync.errorMessage ?? t("banking.feedActionFailed"),
-      });
-    } else if (initialSync.status === "partial" && initialSync.errorMessage) {
-      setNotice({
-        tone: "warning",
-        text: `${t("banking.connectFeedSuccess", {
-          imported: initialSync.importedCount,
-          duplicates: initialSync.duplicateCount,
-        })} ${initialSync.errorMessage}`,
-      });
-    } else {
-      setNotice({
-        tone: "success",
-        text: t("banking.connectFeedSuccess", {
-          imported: initialSync.importedCount,
-          duplicates: initialSync.duplicateCount,
-        }),
-      });
-    }
-    router.refresh();
   }
 
   async function submitReconnect(event: FormEvent<HTMLFormElement>) {
@@ -175,68 +180,83 @@ export function ConnectedFeeds({
     if (!reconnectTarget || reconnecting) return;
     setReconnecting(true);
     setReconnectError("");
-    const result = await reconnectTokenFeedAction(companyId, reconnectTarget.id, reconnectToken);
-    setReconnecting(false);
-    if ("error" in result) {
-      setReconnectError(result.error);
-      return;
+    try {
+      const result = await reconnectTokenFeedAction(companyId, reconnectTarget.id, reconnectToken);
+      if ("error" in result) {
+        setReconnectError(result.error);
+        return;
+      }
+      const { sync } = result.data;
+      setReconnectToken("");
+      setReconnectTarget(null);
+      if (sync.status === "failed") {
+        setNotice({ tone: "danger", text: sync.errorMessage ?? t("banking.feedActionFailed") });
+      } else if (sync.status === "partial" && sync.errorMessage) {
+        setNotice({ tone: "warning", text: sync.errorMessage });
+      } else {
+        setNotice({
+          tone: "success",
+          text: t("banking.feedRunSummary", {
+            imported: sync.importedCount,
+            duplicates: sync.duplicateCount,
+          }),
+        });
+      }
+      router.refresh();
+    } catch {
+      setReconnectError(t("banking.feedActionFailed"));
+    } finally {
+      setReconnecting(false);
     }
-    const { sync } = result.data;
-    setReconnectToken("");
-    setReconnectTarget(null);
-    if (sync.status === "failed") {
-      setNotice({ tone: "danger", text: sync.errorMessage ?? t("banking.feedActionFailed") });
-    } else if (sync.status === "partial" && sync.errorMessage) {
-      setNotice({ tone: "warning", text: sync.errorMessage });
-    } else {
-      setNotice({
-        tone: "success",
-        text: t("banking.feedRunSummary", {
-          imported: sync.importedCount,
-          duplicates: sync.duplicateCount,
-        }),
-      });
-    }
-    router.refresh();
   }
 
   async function handleSync(connectionId: string) {
     if (syncingId) return;
     setSyncingId(connectionId);
     setNotice(null);
-    const result = await syncBankConnectionAction(companyId, connectionId);
-    setSyncingId(null);
-    if ("error" in result) {
-      setNotice({ tone: "danger", text: result.error });
-      return;
+    try {
+      const result = await syncBankConnectionAction(companyId, connectionId);
+      if ("error" in result) {
+        setNotice({ tone: "danger", text: result.error });
+        return;
+      }
+      const run = result.data;
+      if (run.status === "failed") {
+        setNotice({ tone: "danger", text: run.errorMessage ?? t("banking.feedActionFailed") });
+      } else if (run.status === "partial" && run.errorMessage) {
+        setNotice({ tone: "warning", text: run.errorMessage });
+      } else {
+        setNotice({
+          tone: "success",
+          text: t("banking.feedRunSummary", {
+            imported: run.importedCount,
+            duplicates: run.duplicateCount,
+          }),
+        });
+      }
+      router.refresh();
+    } catch {
+      setNotice({ tone: "danger", text: t("banking.feedActionFailed") });
+    } finally {
+      setSyncingId(null);
     }
-    const run = result.data;
-    if (run.status === "failed") {
-      setNotice({ tone: "danger", text: run.errorMessage ?? t("banking.feedActionFailed") });
-    } else if (run.status === "partial" && run.errorMessage) {
-      setNotice({ tone: "warning", text: run.errorMessage });
-    } else {
-      setNotice({
-        tone: "success",
-        text: t("banking.feedRunSummary", {
-          imported: run.importedCount,
-          duplicates: run.duplicateCount,
-        }),
-      });
-    }
-    router.refresh();
   }
 
   async function handleToggleAccount(connectionId: string, accountId: string, enabled: boolean) {
     if (togglingAccountId) return;
     setTogglingAccountId(accountId);
     setNotice(null);
-    const result = await toggleBankAccountSyncAction(companyId, connectionId, accountId, enabled);
-    setTogglingAccountId(null);
-    if ("error" in result) {
-      setNotice({ tone: "danger", text: result.error });
-    } else {
-      router.refresh();
+    try {
+      const result = await toggleBankAccountSyncAction(companyId, connectionId, accountId, enabled);
+      if ("error" in result) {
+        setNotice({ tone: "danger", text: result.error });
+      } else {
+        router.refresh();
+      }
+    } catch {
+      setNotice({ tone: "danger", text: t("banking.feedActionFailed") });
+    } finally {
+      setTogglingAccountId(null);
     }
   }
 
@@ -244,13 +264,18 @@ export function ConnectedFeeds({
     if (!disconnectTarget || disconnecting) return;
     setDisconnecting(true);
     setDisconnectError("");
-    const result = await disconnectBankConnectionAction(companyId, disconnectTarget.id);
-    setDisconnecting(false);
-    if ("error" in result) {
-      setDisconnectError(result.error);
-    } else {
-      setDisconnectTarget(null);
-      router.refresh();
+    try {
+      const result = await disconnectBankConnectionAction(companyId, disconnectTarget.id);
+      if ("error" in result) {
+        setDisconnectError(result.error);
+      } else {
+        setDisconnectTarget(null);
+        router.refresh();
+      }
+    } catch {
+      setDisconnectError(t("banking.feedActionFailed"));
+    } finally {
+      setDisconnecting(false);
     }
   }
 
@@ -271,6 +296,13 @@ export function ConnectedFeeds({
             disabled={availableTokenConnectors.length === 0}
             onClick={() => {
               setConnectError("");
+              setToken("");
+              if (
+                availableTokenConnectors[0] &&
+                !availableTokenConnectors.some((c) => c.id === selectedConnectorId)
+              ) {
+                setSelectedConnectorId(availableTokenConnectors[0].id);
+              }
               setConnectOpen(true);
             }}
           >
@@ -286,6 +318,8 @@ export function ConnectedFeeds({
               {connections.map((conn) => {
                 const badge = statusMeta(conn.status);
                 const isSyncing = syncingId === conn.id;
+                const autoSyncActive = conn.status === "active" && Boolean(conn.nextSyncAt);
+                const needsAttention = conn.status === "needs-reauth" || conn.status === "error";
                 return (
                   <div
                     key={conn.id}
@@ -305,15 +339,17 @@ export function ConnectedFeeds({
                                 date: formatUtcTimestamp(conn.lastSyncedAt),
                               })
                             : t("banking.feedNeverSynced")}{" "}
-                          · {t("banking.feedAutoSyncEvery", { minutes: conn.syncIntervalMinutes })}
+                          ·{" "}
+                          {autoSyncActive
+                            ? t("banking.feedAutoSyncEvery", { minutes: conn.syncIntervalMinutes })
+                            : t("banking.feedAutoSyncPaused")}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {conn.authKind === "token" &&
-                        (conn.status === "needs-reauth" || conn.status === "error") ? (
+                        {conn.authKind === "token" ? (
                           <Button
                             size="xs"
-                            variant="primary"
+                            variant={needsAttention ? "primary" : "ghost"}
                             leadingIcon={<KeyRound />}
                             disabled={Boolean(syncingId)}
                             onClick={() => {
@@ -373,32 +409,43 @@ export function ConnectedFeeds({
                                 {acc.latestBalance ? (
                                   <span className="text-muted-foreground">
                                     <MoneyAmount value={deserializeMoney(acc.latestBalance)} />
+                                    {acc.latestBalanceAt
+                                      ? ` · ${t("banking.feedBalanceObservedAt", {
+                                          date: formatUtcTimestamp(acc.latestBalanceAt),
+                                        })}`
+                                      : ""}
                                   </span>
                                 ) : null}
                               </div>
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                loading={isToggling}
-                                disabled={Boolean(togglingAccountId) || Boolean(syncingId)}
-                                aria-pressed={acc.syncEnabled}
-                                aria-label={
-                                  acc.syncEnabled
-                                    ? t("banking.feedAccountPauseAction", {
-                                        account: acc.accountName,
-                                      })
-                                    : t("banking.feedAccountResumeAction", {
-                                        account: acc.accountName,
-                                      })
-                                }
-                                onClick={() =>
-                                  void handleToggleAccount(conn.id, acc.id, !acc.syncEnabled)
-                                }
-                              >
-                                {acc.syncEnabled
-                                  ? t("banking.feedAccountSyncEnabled")
-                                  : t("banking.feedAccountSyncPaused")}
-                              </Button>
+                              <div className="flex items-center gap-2">
+                                <Badge tone={acc.syncEnabled ? "success" : "neutral"}>
+                                  {acc.syncEnabled
+                                    ? t("banking.feedAccountSyncEnabled")
+                                    : t("banking.feedAccountSyncPaused")}
+                                </Badge>
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  loading={isToggling}
+                                  disabled={Boolean(togglingAccountId) || Boolean(syncingId)}
+                                  aria-label={
+                                    acc.syncEnabled
+                                      ? t("banking.feedAccountPauseAction", {
+                                          account: `${acc.accountName} (${acc.currency})`,
+                                        })
+                                      : t("banking.feedAccountResumeAction", {
+                                          account: `${acc.accountName} (${acc.currency})`,
+                                        })
+                                  }
+                                  onClick={() =>
+                                    void handleToggleAccount(conn.id, acc.id, !acc.syncEnabled)
+                                  }
+                                >
+                                  {acc.syncEnabled
+                                    ? t("banking.feedAccountPauseLabel")
+                                    : t("banking.feedAccountResumeLabel")}
+                                </Button>
+                              </div>
                             </li>
                           );
                         })}
@@ -420,19 +467,24 @@ export function ConnectedFeeds({
                             return (
                               <li
                                 key={run.id}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-card px-2.5 py-1.5"
+                                className="grid gap-1 rounded border border-border/60 bg-card px-2.5 py-1.5"
                               >
-                                <span>
-                                  {formatUtcTimestamp(run.startedAt)} ·{" "}
-                                  {t("banking.feedRunSummary", {
-                                    imported: run.importedCount,
-                                    duplicates: run.duplicateCount,
-                                  })}
-                                  {run.skippedLockedCount > 0
-                                    ? ` · ${t("banking.feedRunSkippedLocked", { count: run.skippedLockedCount })}`
-                                    : ""}
-                                </span>
-                                <Badge tone={runBadge.tone}>{runBadge.label}</Badge>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span>
+                                    {formatUtcTimestamp(run.startedAt)} ·{" "}
+                                    {t("banking.feedRunSummary", {
+                                      imported: run.importedCount,
+                                      duplicates: run.duplicateCount,
+                                    })}
+                                    {run.skippedLockedCount > 0
+                                      ? ` · ${t("banking.feedRunSkippedLocked", { count: run.skippedLockedCount })}`
+                                      : ""}
+                                  </span>
+                                  <Badge tone={runBadge.tone}>{runBadge.label}</Badge>
+                                </div>
+                                {run.errorMessage ? (
+                                  <p className="text-muted-foreground">{run.errorMessage}</p>
+                                ) : null}
                               </li>
                             );
                           })}
@@ -460,15 +512,19 @@ export function ConnectedFeeds({
                 disabled={connecting}
                 onChange={(event) => {
                   setSelectedConnectorId(event.currentTarget.value as BankConnectorId);
+                  setToken("");
                   setConnectError("");
                 }}
               >
-                {connectors.map((connector) => (
-                  <option key={connector.id} value={connector.id} disabled={!connector.available}>
-                    {connector.name}
-                    {connector.available ? "" : ` (${t("banking.connectFeedComingSoon")})`}
-                  </option>
-                ))}
+                {connectors.map((connector) => {
+                  const selectable = connector.available && connector.authKind === "token";
+                  return (
+                    <option key={connector.id} value={connector.id} disabled={!selectable}>
+                      {connector.name}
+                      {selectable ? "" : ` (${t("banking.connectFeedComingSoon")})`}
+                    </option>
+                  );
+                })}
               </NativeSelect>
             </div>
 
@@ -532,7 +588,12 @@ export function ConnectedFeeds({
               <Button type="button" disabled={connecting} onClick={closeConnectDialog}>
                 {t("company.cancel")}
               </Button>
-              <Button type="submit" variant="primary" loading={connecting} disabled={!token.trim()}>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={connecting}
+                disabled={!token.trim() || !selectedConnector}
+              >
                 {t("banking.connectFeedSubmit")}
               </Button>
             </div>

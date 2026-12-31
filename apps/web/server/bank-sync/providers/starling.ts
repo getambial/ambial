@@ -34,6 +34,10 @@ type StarlingBalanceResponse = {
   effectiveBalance?: StarlingAmount;
 };
 
+type StarlingAccountHolderResponse = {
+  accountHolderUid?: unknown;
+};
+
 type StarlingFeedItem = {
   feedItemUid?: unknown;
   amount?: StarlingAmount;
@@ -48,7 +52,24 @@ type StarlingFeedItem = {
 
 function baseUrl(): string {
   const configured = process.env.AMBIAL_STARLING_API_URL?.trim();
-  return configured ? configured.replace(/\/+$/, "") : DEFAULT_STARLING_BASE_URL;
+  if (!configured) return DEFAULT_STARLING_BASE_URL;
+  const normalized = configured.replace(/\/+$/, "");
+  if (process.env.NODE_ENV === "production" && !normalized.startsWith("https://")) {
+    throw new BankSyncError("validation", "AMBIAL_STARLING_API_URL must use HTTPS in production.");
+  }
+  return normalized;
+}
+
+function validateStarlingTokenFormat(token: string): void {
+  if (!token) {
+    throw new BankSyncError("validation", "Enter a Starling Bank personal access token.");
+  }
+  if (/^(rk|sk|pk)_(live|test)_/i.test(token)) {
+    throw new BankSyncError(
+      "validation",
+      "That looks like a Stripe API key rather than a Starling Bank personal access token.",
+    );
+  }
 }
 
 async function starlingGet<T>(path: string, token: string, fetcher: typeof fetch): Promise<T> {
@@ -90,12 +111,12 @@ function parseMinorUnits(amount: StarlingAmount | undefined): {
   return { currency: amount.currency, minorUnits: BigInt(amount.minorUnits) };
 }
 
-function isoDateFromTimestamp(value: unknown): string | null {
+function canonicalTimestamp(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const parsed = new Date(value);
   if (!Number.isFinite(parsed.getTime())) return null;
-  const iso = parsed.toISOString().slice(0, 10);
-  return iso >= "0001-01-01" ? iso : null;
+  const iso = parsed.toISOString();
+  return iso.slice(0, 10) >= "0001-01-01" ? iso : null;
 }
 
 export const starlingConnector: TokenBankTransactionConnector = {
@@ -119,15 +140,19 @@ export const starlingConnector: TokenBankTransactionConnector = {
     fetcher: typeof fetch = fetch,
   ): Promise<TokenValidationResult> {
     const token = credentials.token.trim();
-    if (!token) {
-      throw new BankSyncError("validation", "Enter a Starling Bank personal access token.");
+    validateStarlingTokenFormat(token);
+
+    const [payload, holder] = await Promise.all([
+      starlingGet<{ accounts?: StarlingAccount[] }>("/accounts", token, fetcher),
+      // Optional scope: capture accountHolderUid when permitted so token rotation can verify principal identity.
+      starlingGet<StarlingAccountHolderResponse>("/account-holder", token, fetcher).catch(
+        () => null,
+      ),
+    ]);
+    if (!Array.isArray(payload?.accounts)) {
+      throw new BankSyncError("conflict", "Starling Bank returned an unexpected accounts payload.");
     }
-    const payload = await starlingGet<{ accounts?: StarlingAccount[] }>(
-      "/accounts",
-      token,
-      fetcher,
-    );
-    const rawAccounts = Array.isArray(payload.accounts) ? payload.accounts : [];
+    const rawAccounts = payload.accounts;
     const accounts: DiscoveredAccount[] = [];
 
     for (const item of rawAccounts) {
@@ -147,7 +172,6 @@ export const starlingConnector: TokenBankTransactionConnector = {
           : `Starling ${item.currency}`;
       const accountName = rawName.slice(0, 120);
       let latestBalanceMinorUnits: bigint | null = null;
-      const latestBalanceAt: string | null = null;
       try {
         const balance = await starlingGet<StarlingBalanceResponse>(
           `/accounts/${encodeURIComponent(item.accountUid)}/balance`,
@@ -162,12 +186,12 @@ export const starlingConnector: TokenBankTransactionConnector = {
         if (error instanceof BankSyncError && error.code === "auth") throw error;
       }
       accounts.push({
-        externalAccountId: item.accountUid,
-        externalSubId: item.defaultCategory,
+        externalAccountId: item.accountUid.trim(),
+        externalSubId: item.defaultCategory.trim(),
         accountName,
         currency: item.currency,
         latestBalanceMinorUnits,
-        latestBalanceAt,
+        latestBalanceAt: null,
       });
     }
 
@@ -178,7 +202,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
       );
     }
 
-    // Disambiguate distinct accounts that share the same (accountName, currency) so wallets never collide.
+    // Disambiguate distinct accounts within the same response; company-wide collision safety is also enforced in store.
     const counts = new Map<string, number>();
     for (const acc of accounts) {
       const key = `${acc.accountName}\0${acc.currency}`;
@@ -192,9 +216,15 @@ export const starlingConnector: TokenBankTransactionConnector = {
       }
     }
 
+    const holderUid =
+      typeof holder?.accountHolderUid === "string" && holder.accountHolderUid.trim()
+        ? holder.accountHolderUid.trim()
+        : null;
+
     return {
       displayName:
         accounts.length === 1 ? (accounts[0]?.accountName ?? "Starling Bank") : "Starling Bank",
+      principalId: holderUid ? `starling-holder:${holderUid}` : null,
       accounts,
     };
   },
@@ -206,18 +236,13 @@ export const starlingConnector: TokenBankTransactionConnector = {
     fetcher: typeof fetch = fetch,
   ): Promise<SyncedAccountResult> {
     const token = credentials.token.trim();
-    if (!account.externalSubId) {
-      throw new BankSyncError(
-        "conflict",
-        "Starling account category ID is missing. Reconnect the Starling feed.",
-      );
-    }
+    validateStarlingTokenFormat(token);
     const minTs = `${window.fromDate}T00:00:00.000Z`;
     const maxTs = `${window.toDate}T23:59:59.999Z`;
+    // Query Starling's settlement-time endpoint so delayed card settlements are never missed once creation time ages out.
     const feedPath =
       `/feed/account/${encodeURIComponent(account.externalAccountId)}` +
-      `/category/${encodeURIComponent(account.externalSubId)}` +
-      `/transactions-between?minTransactionTimestamp=${encodeURIComponent(minTs)}` +
+      `/settled-transactions-between?minTransactionTimestamp=${encodeURIComponent(minTs)}` +
       `&maxTransactionTimestamp=${encodeURIComponent(maxTs)}`;
 
     const [feed, balance] = await Promise.all([
@@ -232,23 +257,65 @@ export const starlingConnector: TokenBankTransactionConnector = {
       }),
     ]);
 
-    const rawItems = Array.isArray(feed.feedItems) ? feed.feedItems : [];
+    if (!Array.isArray(feed?.feedItems)) {
+      throw new BankSyncError("conflict", "Starling Bank returned an unexpected feed payload.");
+    }
+
     const transactions: NormalizedBankTransaction[] = [];
+    const warnings: string[] = [];
+    let unresolvedFromDate: string | null = null;
+    const markUnresolved = (date: string | null) => {
+      const candidate = date ?? window.fromDate;
+      if (!unresolvedFromDate || candidate < unresolvedFromDate) {
+        unresolvedFromDate = candidate;
+      }
+    };
 
-    for (const item of rawItems) {
-      // Only import settled transactions into the accounting ledger.
+    for (const item of feed.feedItems) {
+      // Non-settled items (PENDING, UPCOMING, DECLINED, etc.) are intentionally excluded from the ledger.
       if (item.status !== "SETTLED") continue;
-      if (typeof item.feedItemUid !== "string" || !item.feedItemUid.trim()) continue;
-      const parsedAmount = parseMinorUnits(item.amount);
-      if (!parsedAmount || parsedAmount.currency !== account.currency) continue;
-      // Directional Starling feed item amounts must be strictly positive; negative magnitudes would invert sign.
-      if (parsedAmount.minorUnits <= 0n) continue;
-      if (item.direction !== "IN" && item.direction !== "OUT") continue;
 
-      const completedDate =
-        isoDateFromTimestamp(item.settlementTime) ?? isoDateFromTimestamp(item.transactionTime);
-      if (!completedDate) continue;
-      if (completedDate < window.fromDate) continue;
+      const bookedAt =
+        canonicalTimestamp(item.settlementTime) ?? canonicalTimestamp(item.transactionTime);
+      const completedDate = bookedAt ? bookedAt.slice(0, 10) : null;
+
+      if (typeof item.feedItemUid !== "string" || !item.feedItemUid.trim()) {
+        warnings.push("Skipped a malformed settled Starling transaction missing an identifier.");
+        markUnresolved(completedDate);
+        continue;
+      }
+      const parsedAmount = parseMinorUnits(item.amount);
+      if (!parsedAmount || parsedAmount.currency !== account.currency) {
+        warnings.push(
+          `Skipped settled Starling transaction ${item.feedItemUid.trim()} because its amount or currency did not match ${account.currency}.`,
+        );
+        markUnresolved(completedDate);
+        continue;
+      }
+      // Directional Starling feed item amounts must be strictly positive; negative magnitudes would invert sign.
+      if (parsedAmount.minorUnits <= 0n) {
+        warnings.push(
+          `Skipped settled Starling transaction ${item.feedItemUid.trim()} with a non-positive amount.`,
+        );
+        markUnresolved(completedDate);
+        continue;
+      }
+      if (item.direction !== "IN" && item.direction !== "OUT") {
+        warnings.push(
+          `Skipped settled Starling transaction ${item.feedItemUid.trim()} with an unrecognised direction.`,
+        );
+        markUnresolved(completedDate);
+        continue;
+      }
+      if (!completedDate || !bookedAt) {
+        warnings.push(
+          `Skipped settled Starling transaction ${item.feedItemUid.trim()} with an invalid timestamp.`,
+        );
+        markUnresolved(null);
+        continue;
+      }
+      // Enforce both lower and upper calendar date bounds for the requested window.
+      if (completedDate < window.fromDate || completedDate > window.toDate) continue;
 
       const signedMinor =
         item.direction === "OUT" ? -parsedAmount.minorUnits : parsedAmount.minorUnits;
@@ -261,6 +328,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
       transactions.push({
         externalId: item.feedItemUid.trim(),
         completedDate,
+        bookedAt,
         amount: { currency: account.currency, minorUnits: signedMinor } satisfies Money,
         description: description.slice(0, 200),
         reference: reference.slice(0, 200),
@@ -273,11 +341,14 @@ export const starlingConnector: TokenBankTransactionConnector = {
       transactions: transactions.sort(
         (a, b) =>
           a.completedDate.localeCompare(b.completedDate) ||
+          (a.bookedAt ?? "").localeCompare(b.bookedAt ?? "") ||
           a.externalId.localeCompare(b.externalId),
       ),
       latestBalanceMinorUnits:
         cleared && cleared.currency === account.currency ? cleared.minorUnits : null,
       latestBalanceAt: null,
+      ...(warnings.length ? { warnings } : {}),
+      ...(unresolvedFromDate ? { unresolvedFromDate } : {}),
     };
   },
 };

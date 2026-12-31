@@ -12,21 +12,63 @@ export type EncryptedCredentials = {
   keyVersion: number;
 };
 
-const KEY_INFO = "ambial-bank-sync-credentials-v1";
+const KEY_INFO_PREFIX = "ambial-bank-sync-credentials-v";
 const KEY_SALT = "ambial-bank-sync-salt-v1";
 const MIN_SECRET_LENGTH = 16;
 
-function deriveKey(rawSecret?: string): Buffer {
-  const secret =
-    rawSecret ??
-    (process.env.AMBIAL_BANK_SYNC_KEY?.trim() || process.env.AMBIAL_SECRET?.trim() || "");
+export function activeKeyVersion(): number {
+  const raw = process.env.AMBIAL_BANK_SYNC_KEY_VERSION?.trim();
+  if (!raw) return 1;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 32_767) {
+    throw new BankSyncCryptoError(
+      "validation",
+      "AMBIAL_BANK_SYNC_KEY_VERSION must be a positive integer.",
+    );
+  }
+  return parsed;
+}
+
+function resolveSecretForVersion(
+  keyVersion: number,
+  rawSecret?: string,
+  keyRing?: Record<number, string>,
+): string {
+  if (keyRing && typeof keyRing[keyVersion] === "string" && keyRing[keyVersion].trim()) {
+    return keyRing[keyVersion].trim();
+  }
+  const versionedEnv = process.env[`AMBIAL_BANK_SYNC_KEY_V${keyVersion}`]?.trim();
+  if (versionedEnv) return versionedEnv;
+
+  if (rawSecret !== undefined) {
+    return rawSecret.trim();
+  }
+
+  const currentVersion = activeKeyVersion();
+  if (keyVersion === currentVersion) {
+    return process.env.AMBIAL_BANK_SYNC_KEY?.trim() || process.env.AMBIAL_SECRET?.trim() || "";
+  }
+  return "";
+}
+
+function deriveKey(
+  keyVersion: number,
+  rawSecret?: string,
+  keyRing?: Record<number, string>,
+): Buffer {
+  if (!Number.isInteger(keyVersion) || keyVersion < 1) {
+    throw new BankSyncCryptoError("validation", "Invalid encryption key version.");
+  }
+  const secret = resolveSecretForVersion(keyVersion, rawSecret, keyRing);
   if (secret.length < MIN_SECRET_LENGTH) {
     throw new BankSyncCryptoError(
       "validation",
-      "AMBIAL_SECRET (at least 16 characters) is required to encrypt connected bank credentials.",
+      keyVersion === activeKeyVersion()
+        ? "AMBIAL_BANK_SYNC_KEY or AMBIAL_SECRET (at least 16 characters) is required to encrypt connected bank credentials."
+        : `Encryption key for version ${keyVersion} (AMBIAL_BANK_SYNC_KEY_V${keyVersion}) is not configured.`,
     );
   }
-  return Buffer.from(hkdfSync("sha256", secret, KEY_SALT, KEY_INFO, 32));
+  return Buffer.from(hkdfSync("sha256", secret, KEY_SALT, `${KEY_INFO_PREFIX}${keyVersion}`, 32));
 }
 
 function buildAad(companyId: string, connectorId: string, connectionId: string): Buffer {
@@ -44,8 +86,10 @@ export function encryptCredentials(
   connectorId: string,
   connectionId: string,
   rawSecret?: string,
+  options?: { keyVersion?: number; keyRing?: Record<number, string> },
 ): EncryptedCredentials {
-  const key = deriveKey(rawSecret);
+  const keyVersion = options?.keyVersion ?? activeKeyVersion();
+  const key = deriveKey(keyVersion, rawSecret, options?.keyRing);
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(buildAad(companyId, connectorId, connectionId));
@@ -56,18 +100,20 @@ export function encryptCredentials(
     ciphertext: encrypted.toString("base64url"),
     iv: iv.toString("base64url"),
     tag: tag.toString("base64url"),
-    keyVersion: 1,
+    keyVersion,
   };
 }
 
 export function decryptCredentials<T extends Record<string, unknown>>(
-  encrypted: Pick<EncryptedCredentials, "ciphertext" | "iv" | "tag">,
+  encrypted: Pick<EncryptedCredentials, "ciphertext" | "iv" | "tag"> & { keyVersion?: number },
   companyId: string,
   connectorId: string,
   connectionId: string,
   rawSecret?: string,
+  options?: { keyRing?: Record<number, string> },
 ): T {
-  const key = deriveKey(rawSecret);
+  const keyVersion = encrypted.keyVersion ?? 1;
+  const key = deriveKey(keyVersion, rawSecret, options?.keyRing);
   try {
     const iv = Buffer.from(encrypted.iv, "base64url");
     const tag = Buffer.from(encrypted.tag, "base64url");

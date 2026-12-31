@@ -17,6 +17,27 @@ export function isSyncedBankProvider(provider: string): boolean {
   return provider === "starling" || provider === "enable-banking";
 }
 
+/** Shared canonical wallet filter key used across Bank accounts and Transactions. */
+export function encodeWalletKey(wallet: {
+  provider?: StatementProvider | string;
+  account: string;
+  currency: Currency | string;
+}): string {
+  return JSON.stringify([wallet.provider ?? "revolut", wallet.account, wallet.currency]);
+}
+
+/** Matches either the canonical 3-part `[provider, account, currency]` or legacy 2-part `[account, currency]` filter. */
+export function matchesWalletFilter(
+  walletParam: string,
+  row: { provider?: StatementProvider | string; account: string; currency: Currency | string },
+): boolean {
+  if (!walletParam) return true;
+  return (
+    walletParam === encodeWalletKey(row) ||
+    walletParam === JSON.stringify([row.account, row.currency])
+  );
+}
+
 export type CsvAmountMode = "signed" | "split";
 export type CsvDateFormat = "auto" | "iso" | "uk" | "us";
 
@@ -108,8 +129,10 @@ export type ImportedWallet = {
   account: string;
   currency: Currency;
   rowCount: number;
-  earliestDate: string;
-  latestDate: string;
+  earliestDate: string | null;
+  latestDate: string | null;
   latestBalance: SerializedMoney | null;
+  latestBalanceSource?: "statement" | "api" | null;
+  latestBalanceObservedAt?: string | null;
 };
 export type RecentStatementImport = { importedAt: string; rowCount: number };

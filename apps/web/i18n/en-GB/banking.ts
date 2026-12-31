@@ -144,6 +144,8 @@ export default {
   feedLastSynced: "Last synced {date}",
   feedNeverSynced: "Not synced yet",
   feedAutoSyncEvery: "Auto-syncs every {minutes} min",
+  feedAutoSyncPaused: "Automatic syncing paused",
+  feedBalanceObservedAt: "Observed {date}",
   feedSyncHistory: "Recent sync runs ({count})",
   feedRunSummary:
     "{imported, plural, one {1 imported} other {# imported}}, {duplicates, plural, one {1 duplicate} other {# duplicates}}",
@@ -151,8 +153,13 @@ export default {
     "{count, plural, one {1 skipped (locked period)} other {# skipped (locked period)}}",
   feedAccountSyncEnabled: "Syncing",
   feedAccountSyncPaused: "Paused",
+  feedAccountPauseLabel: "Pause",
+  feedAccountResumeLabel: "Resume",
   feedAccountPauseAction: "Pause sync for {account}",
   feedAccountResumeAction: "Resume sync for {account}",
+  noTransactionsYet: "No transactions yet",
+  theBalanceComesFromLiveSnapshot:
+    "The balance comes from a live balance snapshot observed on {date}. Imported transactions need review before they change your books.",
   feedRunStatusSucceeded: "Succeeded",
   feedRunStatusPartial: "Partial",
   feedRunStatusFailed: "Failed",

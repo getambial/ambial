@@ -17,6 +17,7 @@ export type BankRow = {
   account: string;
   source_file_hash: string;
   evidence_hash: string;
+  imported_at?: Date;
   evidence: SerializedStatementRow;
   expense: Treatment | null;
   advance: Treatment | null;
@@ -67,11 +68,12 @@ export type SyncedWalletBalanceRow = {
   currency: Currency;
   minor_units: string;
   observed_date: string;
+  observed_at: Date;
 };
 
 export async function balanceSheetRecords(client: PoolClient, companyId: string, asOf: string) {
   const bank = await client.query<BankRow>(
-    `SELECT t.id, t.provider, t.account, t.source_file_hash, t.evidence_hash, t.evidence,
+    `SELECT t.id, t.provider, t.account, t.source_file_hash, t.evidence_hash, t.imported_at, t.evidence,
        CASE WHEN e.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', e.evidence_hash, 'currency', e.currency, 'minor_units', e.minor_units, 'vat_minor_units', e.vat_minor_units) END AS expense,
        CASE WHEN a.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', a.evidence_hash, 'currency', a.currency, 'minor_units', a.minor_units::text, 'payer_id', a.lender_user_id) END AS advance,
        CASE WHEN r.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', r.evidence_hash, 'currency', r.currency, 'minor_units', r.minor_units::text, 'payer_id', r.lender_user_id) END AS repayment,
@@ -122,19 +124,18 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
     [companyId, asOf],
   );
   const syncedBalances = await client.query<SyncedWalletBalanceRow>(
-    `SELECT DISTINCT ON (c.connector_id, a.account_name, a.currency)
-       c.connector_id AS provider,
-       a.account_name AS account,
-       a.currency,
-       a.latest_balance_minor_units::text AS minor_units,
-       (a.latest_balance_at AT TIME ZONE 'UTC')::date::text AS observed_date
-     FROM bank_connection_account a
-     JOIN bank_connection c ON c.id = a.connection_id
-     WHERE a.company_id = $1
-       AND a.latest_balance_minor_units IS NOT NULL
-       AND a.latest_balance_at IS NOT NULL
-       AND (a.latest_balance_at AT TIME ZONE 'UTC')::date <= $2::date
-     ORDER BY c.connector_id, a.account_name, a.currency, a.latest_balance_at DESC`,
+    `SELECT DISTINCT ON (provider, account_name, currency)
+       provider,
+       account_name AS account,
+       currency,
+       balance_minor_units::text AS minor_units,
+       observed_date::text,
+       observed_at
+     FROM bank_account_balance_observation
+     WHERE company_id = $1
+       AND provider IN ('starling', 'enable-banking')
+       AND observed_date <= $2::date
+     ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC`,
     [companyId, asOf],
   );
   return {

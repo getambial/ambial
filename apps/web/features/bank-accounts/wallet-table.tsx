@@ -12,10 +12,10 @@ import {
 } from "@/components/ui/table";
 import { formatDate } from "@/lib/format";
 import { statementProviderLabel } from "@/lib/provider-label";
-import type { ImportedWallet } from "@/lib/statement-import";
+import { encodeWalletKey, type ImportedWallet } from "@/lib/statement-import";
 
 export function walletKey(wallet: Pick<ImportedWallet, "account" | "currency" | "provider">) {
-  return JSON.stringify([wallet.provider ?? "revolut", wallet.account, wallet.currency]);
+  return encodeWalletKey(wallet);
 }
 
 export function walletHref(companyId: string, wallet: ImportedWallet) {
@@ -75,7 +75,7 @@ export function WalletTable({
               )}
             </TableCell>
             <TableCell className="text-muted-foreground max-sm:hidden">
-              {formatDate(wallet.latestDate)}
+              {wallet.latestDate ? formatDate(wallet.latestDate) : t("banking.noTransactionsYet")}
             </TableCell>
             <TableCell align="end" className="max-md:hidden">
               {wallet.rowCount}

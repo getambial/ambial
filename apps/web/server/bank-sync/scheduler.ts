@@ -20,7 +20,8 @@ function pollIntervalMs(): number {
 
 /**
  * Starts the built-in background bank sync scheduler inside the Node.js server process.
- * Multi-replica safe via PostgreSQL advisory lock inside `syncDueConnections`.
+ * Multi-replica safe via per-connection `FOR UPDATE SKIP LOCKED` claims with lease ownership
+ * tokens inside `syncDueConnections`.
  */
 export function startBankSyncScheduler(): void {
   if (globalThis.__ambialBankSyncSchedulerTimer) return;
@@ -39,7 +40,10 @@ export function startBankSyncScheduler(): void {
     try {
       await bankSyncStore(getDatabase()).syncDueConnections();
     } catch (error) {
-      console.error("[bank-sync] Scheduled sync pass failed:", error);
+      console.error(
+        "[bank-sync] Scheduled sync pass failed:",
+        error instanceof Error ? error.name : "UnknownError",
+      );
     } finally {
       running = false;
     }

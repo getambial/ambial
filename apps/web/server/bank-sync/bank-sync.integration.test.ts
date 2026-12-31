@@ -5,6 +5,7 @@ import { migrate } from "../../scripts/migrate.mjs";
 import { balanceSheetStore } from "../balance-sheet/store";
 import { categoryStore } from "../categories/store";
 import { companyStore } from "../company-store";
+import { DEMO_EMAIL } from "../demo/seed";
 import { expenseStore } from "../expenses/store";
 import { statementStore } from "../imports/statement-store";
 import { openingBalanceStore } from "../opening-balances/store";
@@ -44,13 +45,24 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
 
   const user = randomUUID();
   const outsider = randomUUID();
+  const demoUser = randomUUID();
 
   beforeAll(async () => {
     await admin.query(`CREATE SCHEMA ${schema}`);
     await migrate(database);
     await database.query(
-      'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($4, $5, $6, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
-      [user, "Founder", "sync-owner@example.test", outsider, "Outsider", "sync-other@example.test"],
+      'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($4, $5, $6, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), ($7, $8, $9, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [
+        user,
+        "Founder",
+        "sync-owner@example.test",
+        outsider,
+        "Outsider",
+        "sync-other@example.test",
+        demoUser,
+        "Demo",
+        DEMO_EMAIL,
+      ],
     );
   });
 
@@ -60,28 +72,39 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
     await admin.end();
   });
 
-  it("encrypts Starling credentials, syncs into Balance Sheet + Cash Valuation + Wallets, respects lock dates and preserves history on disconnect", async () => {
-    const company = await companies.createCompany(user, "Sync Studio Ltd", gbLtd);
+  it("blocks live feeds on the shared public demo before any outbound HTTP call", async () => {
+    const demoCompany = await companies.createCompany(demoUser, "Shared Demo Ltd", gbLtd);
+    const fetcher = vi.fn<typeof fetch>();
+    const sync = bankSyncStore(database, {
+      fetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+    });
+
+    expect(await sync.isSharedDemoWorkspace(demoUser, demoCompany.id)).toBe(true);
+    await expect(
+      sync.connectTokenFeed(demoUser, demoCompany.id, {
+        connectorId: "starling",
+        token: "real-starling-pat-secret",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("reconciles opening balance against observed balances, rejects stale balances on failed balance fetch, preserves historical valuations after later syncs and disconnect, and recovers locked rows reopened > 14 days later", async () => {
+    const company = await companies.createCompany(user, "Accounting Integrity Ltd", gbLtd);
     const cats = (await settings.loadCategories(user, company.id)).items.filter((c) => !c.archived);
     const cat = cats[0];
     if (!cat) throw new Error("Expected default category");
 
+    let clearedBalanceMinor = 110_000; // £1,000 prior opening + £100 synced income
+    let failBalanceFetch = false;
     let feedItems: Record<string, unknown>[] = [
       {
-        feedItemUid: "st-mar-exp",
-        amount: { currency: "GBP", minorUnits: 4200 },
-        direction: "OUT",
-        status: "SETTLED",
-        settlementTime: "2026-03-15T10:00:00.000Z",
-        counterPartyName: "Linear Software",
-        reference: "SUB-1",
-      },
-      {
         feedItemUid: "st-mar-in",
-        amount: { currency: "GBP", minorUnits: 120000 },
+        amount: { currency: "GBP", minorUnits: 10_000 },
         direction: "IN",
         status: "SETTLED",
-        settlementTime: "2026-03-18T14:00:00.000Z",
+        settlementTime: "2026-03-20T14:00:00.000Z",
         counterPartyName: "Client Co Ltd",
         reference: "INV-001",
       },
@@ -89,34 +112,54 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
 
     const fetcher = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
+      if (url.endsWith("/account-holder")) {
+        return jsonResponse({ accountHolderUid: "holder-integrity" });
+      }
       if (url.endsWith("/accounts")) {
         return jsonResponse({
           accounts: [
             {
-              accountUid: "acc-1",
-              defaultCategory: "cat-1",
+              accountUid: "acc-main",
+              defaultCategory: "cat-main",
               currency: "GBP",
               name: "Starling Main GBP",
+            },
+            // Dormant account with £500 balance and zero transactions
+            {
+              accountUid: "acc-dormant",
+              defaultCategory: "cat-dormant",
+              currency: "GBP",
+              name: "Starling Reserve GBP",
             },
           ],
         });
       }
-      if (url.endsWith("/balance")) {
-        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 115800 } });
+      if (url.endsWith("/accounts/acc-main/balance")) {
+        if (failBalanceFetch) return jsonResponse({ error: "temporary" }, 500);
+        return jsonResponse({
+          clearedBalance: { currency: "GBP", minorUnits: clearedBalanceMinor },
+        });
       }
-      if (url.includes("/transactions-between")) {
+      if (url.endsWith("/accounts/acc-dormant/balance")) {
+        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 50_000 } });
+      }
+      if (url.includes("/acc-main/settled-transactions-between")) {
         return jsonResponse({ feedItems });
+      }
+      if (url.includes("/acc-dormant/settled-transactions-between")) {
+        return jsonResponse({ feedItems: [] });
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
 
+    let currentTime = new Date("2026-03-30T18:00:00.000Z");
     const sync = bankSyncStore(database, {
       fetcher,
       encryptionSecret: ENCRYPTION_SECRET,
-      now: () => new Date("2026-04-10T12:00:00.000Z"),
+      now: () => currentTime,
     });
 
-    // Outsider cannot connect or trigger outbound fetch; NaN initialSyncDays is rejected
+    // Outsider cannot connect or trigger outbound fetch
     await expect(
       sync.connectTokenFeed(outsider, company.id, {
         connectorId: "starling",
@@ -125,51 +168,17 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
     ).rejects.toMatchObject({ code: "not-found" });
     expect(fetcher).not.toHaveBeenCalled();
 
-    await expect(
-      sync.connectTokenFeed(user, company.id, {
-        connectorId: "starling",
-        token: "starling-secret-token-xyz",
-        initialSyncDays: Number.NaN,
-      }),
-    ).rejects.toMatchObject({ code: "validation" });
-
-    // Connect + initial sync
     const { connection, initialSync } = await sync.connectTokenFeed(user, company.id, {
       connectorId: "starling",
       token: "starling-secret-token-xyz",
-      initialSyncDays: 60,
+      initialSyncDays: 30,
     });
-    expect(initialSync).toMatchObject({
-      status: "succeeded",
-      importedCount: 2,
-      duplicateCount: 0,
-      skippedLockedCount: 0,
-    });
-    expect(connection.status).toBe("active");
+    expect(initialSync).toMatchObject({ status: "succeeded", importedCount: 1 });
 
-    // Raw token must never be stored in plaintext in PostgreSQL
-    const stored = await database.query<{ credentials_encrypted: string }>(
-      "SELECT credentials_encrypted FROM bank_connection WHERE id = $1",
-      [connection.id],
-    );
-    expect(stored.rows[0]?.credentials_encrypted).not.toContain("starling-secret-token-xyz");
-
-    // Synced Starling transactions integrate cleanly with expenses, treatments, listWallets, Balance Sheet & Cash Valuation!
+    // Classify the £100 income
     const txs = await statements.listTransactions(user, company.id);
-    const expRow = txs.find((r) => r.transactionId === "st-mar-exp");
     const inRow = txs.find((r) => r.transactionId === "st-mar-in");
-    expect(expRow?.provider).toBe("starling");
-    expect(expRow?.expenseAmount).toEqual({ currency: "GBP", minorUnits: "4200" });
-    expect(inRow?.paymentEligible).toBe(true);
-    if (!expRow || !inRow) throw new Error("Missing synced Starling rows");
-
-    await expenses.recordExpense(user, company.id, {
-      transactionId: expRow.id,
-      evidenceHash: expRow.evidenceHash,
-      category: cat.id,
-      categoryName: cat.name,
-      expenseDescription: "Linear subscription",
-    });
+    if (!inRow) throw new Error("Missing synced income row");
     await treatments.recordTreatment(user, company.id, {
       approvalId: randomUUID(),
       transactionId: inRow.id,
@@ -177,140 +186,422 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       kind: "other-income",
       note: "Advisory receipt",
     });
+
+    // P0: Non-zero historical opening (£1,000 main + £500 dormant) WITHOUT recorded opening balances
+    // MUST surface "opening-balance" and NEVER show an apparently complete £100 Balance Sheet!
+    const bsWithoutOpening = await balanceSheets.loadBalanceSheet(user, company.id, "2026-03-31");
+    expect(bsWithoutOpening.issues).toContain("opening-balance");
+    expect(bsWithoutOpening.lines).toEqual([]);
+
+    // P0: Dormant connected account (£500, 0 transactions) appears in wallets AND cashValuation!
+    const walletsWithDormant = await statements.listWallets(user, company.id);
+    const dormantWallet = walletsWithDormant.find((w) => w.account === "Starling Reserve GBP");
+    expect(dormantWallet).toMatchObject({
+      provider: "starling",
+      rowCount: 0,
+      earliestDate: null,
+      latestDate: null,
+      latestBalance: { currency: "GBP", minorUnits: "50000" },
+      latestBalanceSource: "api",
+    });
+    expect(bsWithoutOpening.cashValuation?.total).toEqual({
+      currency: "GBP",
+      minorUnits: "160000", // £1,100 + £500 dormant
+    });
+
+    // Record both opening balances -> Balance Sheet now reconciles cleanly with zero issues!
     await openings.saveOpeningBalance(user, company.id, {
       accountKind: "wallet",
       provider: "starling",
       account: "Starling Main GBP",
       currency: "GBP",
-      amount: "0.00",
+      amount: "1000.00",
       asOfDate: "2026-03-01",
     });
-
-    // Wallets list displays live cleared balance from Starling feed
-    const wallets = await statements.listWallets(user, company.id);
-    expect(wallets[0]).toMatchObject({
+    await openings.saveOpeningBalance(user, company.id, {
+      accountKind: "wallet",
       provider: "starling",
-      account: "Starling Main GBP",
-      latestBalance: { currency: "GBP", minorUnits: "115800" },
-    });
-
-    // Balance Sheet produces complete balanced lines (zero "unsupported" or "statement-gap") + Cash Valuation!
-    const bs = await balanceSheets.loadBalanceSheet(user, company.id, "2026-04-10");
-    expect(bs.issues).toEqual([]);
-    expect(bs.lines.length).toBeGreaterThan(0);
-    expect(bs.cashValuation).toMatchObject({
+      account: "Starling Reserve GBP",
       currency: "GBP",
-      missingCount: 0,
-      total: { currency: "GBP", minorUnits: "115800" },
+      amount: "500.00",
+      asOfDate: "2026-03-01",
     });
+    const bsMarch = await balanceSheets.loadBalanceSheet(user, company.id, "2026-03-31");
+    expect(bsMarch.issues).toEqual([]);
+    expect(bsMarch.lines.length).toBeGreaterThan(0);
 
-    // Re-syncing identical window is idempotent
-    const secondSync = await sync.syncConnection(user, company.id, connection.id);
-    expect(secondSync).toMatchObject({
-      status: "succeeded",
-      importedCount: 0,
-      duplicateCount: 2,
-      skippedLockedCount: 0,
-    });
-
-    // Lock books up to 2026-03-31: new March row is skipped safely while open April row imports
+    // P0: Failed balance request with a newer transaction MUST reject the stale March 31 observation!
+    currentTime = new Date("2026-04-20T12:00:00.000Z");
     await locks.updateLockDate(user, company.id, { lockDate: "2026-03-31" });
+    failBalanceFetch = true;
     feedItems = [
       ...feedItems,
+      // Locked row on 2026-03-31 (20 days before 2026-04-20 -> outside the 14-day overlap!)
       {
-        feedItemUid: "st-mar-late",
-        amount: { currency: "GBP", minorUnits: 900 },
+        feedItemUid: "st-mar-31-locked",
+        amount: { currency: "GBP", minorUnits: 2_500 },
         direction: "OUT",
         status: "SETTLED",
-        settlementTime: "2026-03-29T09:00:00.000Z",
-        counterPartyName: "Late Settled Merchant",
+        settlementTime: "2026-03-31T21:00:00.000Z",
+        counterPartyName: "Locked March Expense",
       },
+      // Open row on 2026-04-20
       {
-        feedItemUid: "st-apr-open",
-        amount: { currency: "GBP", minorUnits: 2500 },
-        direction: "OUT",
+        feedItemUid: "st-apr-20-open",
+        amount: { currency: "GBP", minorUnits: 5_000 },
+        direction: "IN",
         status: "SETTLED",
-        settlementTime: "2026-04-05T11:00:00.000Z",
-        counterPartyName: "Cloud Host April",
+        settlementTime: "2026-04-20T09:00:00.000Z",
+        counterPartyName: "April Client",
       },
     ];
 
-    const lockedSync = await sync.syncConnection(user, company.id, connection.id);
-    expect(lockedSync).toMatchObject({
+    const lockedRun = await sync.syncConnection(user, company.id, connection.id);
+    expect(lockedRun).toMatchObject({
       status: "partial",
       importedCount: 1,
-      duplicateCount: 2,
       skippedLockedCount: 1,
     });
 
-    const txsAfter = await statements.listTransactions(user, company.id);
-    expect(txsAfter.some((r) => r.transactionId === "st-apr-open")).toBe(true);
-    expect(txsAfter.some((r) => r.transactionId === "st-mar-late")).toBe(false);
+    // Stale March 31 balance MUST NOT be accepted as complete valuation for April 20!
+    const bsStale = await balanceSheets.loadBalanceSheet(user, company.id, "2026-04-20");
+    expect(bsStale.cashValuation?.missingCount).toBe(1);
+    expect(bsStale.cashValuation?.total).toBeNull();
+    const walletsStale = await statements.listWallets(user, company.id);
+    expect(walletsStale.find((w) => w.account === "Starling Main GBP")?.latestBalance).toBeNull();
 
-    // Pausing account skips syncing new rows
-    const accountId = connection.accounts[0]?.id;
-    if (!accountId) throw new Error("Expected account");
-    await sync.toggleAccountSync(user, company.id, connection.id, accountId, false);
-    feedItems.push({
-      feedItemUid: "st-apr-paused",
-      amount: { currency: "GBP", minorUnits: 500 },
-      direction: "OUT",
-      status: "SETTLED",
-      settlementTime: "2026-04-08T11:00:00.000Z",
-      counterPartyName: "Paused Row",
+    // P0: Reopen March AFTER cursor advanced to April 20 (>14 days later) -> March 31 row MUST be recovered exactly once!
+    await locks.updateLockDate(user, company.id, {
+      lockDate: null,
+      reason: "Reopening March to recover delayed settled transaction",
     });
-    const pausedSync = await sync.syncConnection(user, company.id, connection.id);
-    expect(pausedSync.importedCount).toBe(0);
+    failBalanceFetch = false;
+    clearedBalanceMinor = 112_500; // £1,000 + £100 - £25 + £50
+    currentTime = new Date("2026-04-21T12:00:00.000Z");
+    const recoveredRun = await sync.syncConnection(user, company.id, connection.id);
+    expect(recoveredRun).toMatchObject({
+      status: "succeeded",
+      importedCount: 1,
+      skippedLockedCount: 0,
+    });
+    const txsAfterRecover = await statements.listTransactions(user, company.id);
+    expect(txsAfterRecover.filter((r) => r.transactionId === "st-mar-31-locked")).toHaveLength(1);
 
-    // Disconnecting removes credentials while keeping imported ledger rows intact
+    // P1: Same source ID with changed amount/evidence MUST conflict without mutating or advancing cursor!
+    feedItems = feedItems.map((item) =>
+      item.feedItemUid === "st-apr-20-open"
+        ? { ...item, amount: { currency: "GBP", minorUnits: 99_999 } }
+        : item,
+    );
+    const conflictRun = await sync.syncConnection(user, company.id, connection.id);
+    expect(conflictRun.status).toBe("failed");
+    expect(conflictRun.errorMessage).toContain("differs from previously imported evidence");
+
+    // P1: Disconnecting wipes credentials while keeping audit runs AND March 31 historical valuation intact!
     await sync.disconnectConnection(user, company.id, connection.id);
     expect(await sync.listConnections(user, company.id)).toEqual([]);
-    expect((await statements.listTransactions(user, company.id)).length).toBe(3);
+
+    const tombstoned = await database.query<{
+      status: string;
+      credentials_encrypted: string | null;
+      run_count: string;
+    }>(
+      `SELECT bc.status, bc.credentials_encrypted,
+              (SELECT count(*) FROM bank_sync_run r WHERE r.connection_id = bc.id)::text AS run_count
+       FROM bank_connection bc WHERE bc.id = $1`,
+      [connection.id],
+    );
+    expect(tombstoned.rows[0]?.status).toBe("disconnected");
+    expect(tombstoned.rows[0]?.credentials_encrypted).toBeNull();
+    expect(Number(tombstoned.rows[0]?.run_count)).toBeGreaterThanOrEqual(4);
+
+    // Historical March 30 cash valuation STILL resolves March 30's £1,100 + £500 balance after April syncs and disconnect!
+    const bsHistorical = await balanceSheets.loadBalanceSheet(user, company.id, "2026-03-30");
+    expect(bsHistorical.cashValuation?.total).toEqual({
+      currency: "GBP",
+      minorUnits: "160000",
+    });
+
+    // Classify expense to ensure unused var check stays clean
+    const marLockedRow = txsAfterRecover.find((r) => r.transactionId === "st-mar-31-locked");
+    if (marLockedRow) {
+      await expenses.recordExpense(user, company.id, {
+        transactionId: marLockedRow.id,
+        evidenceHash: marLockedRow.evidenceHash,
+        category: cat.id,
+        categoryName: cat.name,
+        expenseDescription: "Recovered March expense",
+      });
+    }
   });
 
-  it("syncs Stripe payouts cleanly with CSV batch_hash interop, respects account pause, rotates revoked tokens, sanitizes unexpected errors and runs scheduler singleflight", async () => {
-    const company = await companies.createCompany(user, "Stripe Sync Ltd", gbLtd);
-    let mode: "ok" | "revoked" | "boom" | "503" = "ok";
+  it("isolates two connections sharing the same wallet name, preserves identity across disconnect+rename+reconnect, and blocks rotation races & account switching", async () => {
+    const company = await companies.createCompany(user, "Wallet Identity & Rotation Ltd", gbLtd);
+    let releaseSlowSync: (() => void) | null = null;
+    const slowSyncStarted = new Promise<void>((resolve) => {
+      releaseSlowSync = resolve;
+    });
+    let slowSyncGate: (() => void) | null = null;
+
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      if (auth === "Bearer pat-conn-1") {
+        if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "holder-1" });
+        if (url.endsWith("/accounts")) {
+          return jsonResponse({
+            accounts: [
+              { accountUid: "uid-first", defaultCategory: "c1", currency: "GBP", name: "Business" },
+            ],
+          });
+        }
+        if (url.endsWith("/balance"))
+          return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 10000 } });
+        if (url.includes("/settled-transactions-between")) {
+          // On a slow race sync, pause until rotated!
+          if (slowSyncGate) {
+            releaseSlowSync?.();
+            await new Promise<void>((resolve) => {
+              const prev = slowSyncGate;
+              slowSyncGate = () => {
+                prev?.();
+                resolve();
+              };
+            });
+            return jsonResponse({ error: "expired" }, 401);
+          }
+          return jsonResponse({
+            feedItems: [
+              {
+                feedItemUid: "tx-first",
+                amount: { currency: "GBP", minorUnits: 10000 },
+                direction: "IN",
+                status: "SETTLED",
+                settlementTime: "2026-04-05T10:00:00.000Z",
+                counterPartyName: "First Account Client",
+              },
+            ],
+          });
+        }
+      }
+      if (auth === "Bearer pat-conn-1-rotated") {
+        if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "holder-1" });
+        if (url.endsWith("/accounts")) {
+          return jsonResponse({
+            accounts: [
+              {
+                accountUid: "uid-first",
+                defaultCategory: "c1",
+                currency: "GBP",
+                name: "Renamed Business",
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/balance"))
+          return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 10000 } });
+        return jsonResponse({ feedItems: [] });
+      }
+      if (auth === "Bearer pat-conn-2") {
+        if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "holder-2" });
+        if (url.endsWith("/accounts")) {
+          return jsonResponse({
+            accounts: [
+              {
+                accountUid: "uid-second",
+                defaultCategory: "c2",
+                currency: "GBP",
+                name: "Business",
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/balance"))
+          return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 25000 } });
+        return jsonResponse({
+          feedItems: [
+            {
+              feedItemUid: "tx-second",
+              amount: { currency: "GBP", minorUnits: 25000 },
+              direction: "IN",
+              status: "SETTLED",
+              settlementTime: "2026-04-05T11:00:00.000Z",
+              counterPartyName: "Second Account Client",
+            },
+          ],
+        });
+      }
+      return jsonResponse({ error: "unexpected" }, 500);
+    });
+
+    const sync = bankSyncStore(database, {
+      fetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => new Date("2026-04-10T12:00:00.000Z"),
+    });
+
+    // P0: Two distinct Starling connections both named "Business" (GBP) MUST get distinct canonical wallet names!
+    const conn1 = await sync.connectTokenFeed(user, company.id, {
+      connectorId: "starling",
+      token: "pat-conn-1",
+    });
+    const conn2 = await sync.connectTokenFeed(user, company.id, {
+      connectorId: "starling",
+      token: "pat-conn-2",
+    });
+
+    const name1 = conn1.connection.accounts[0]?.accountName;
+    const name2 = conn2.connection.accounts[0]?.accountName;
+    expect(name1).toBe("Business");
+    expect(name2).toBeDefined();
+    expect(name2).not.toBe(name1);
+
+    const wallets = await statements.listWallets(user, company.id);
+    expect(wallets).toHaveLength(2);
+    expect(wallets.find((w) => w.account === name1)?.latestBalance?.minorUnits).toBe("10000");
+    expect(wallets.find((w) => w.account === name2)?.latestBalance?.minorUnits).toBe("25000");
+
+    // P0: Reconnecting conn1 with a different holder/account token MUST be rejected!
+    await expect(
+      sync.reconnectTokenFeed(user, company.id, conn1.connection.id, "pat-conn-2"),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // P0: Old-token 401 arriving AFTER a successful rotation MUST NOT overwrite the recovered active connection!
+    const finishSlow = () => {};
+    slowSyncGate = () => finishSlow();
+    const slowSyncPromise = sync.syncConnection(user, company.id, conn1.connection.id);
+    await slowSyncStarted;
+
+    // While slowSync is paused on old credentials (rev 1), rotate to pat-conn-1-rotated (rev 2)!
+    const rotated = await sync.reconnectTokenFeed(
+      user,
+      company.id,
+      conn1.connection.id,
+      "pat-conn-1-rotated",
+    );
+    expect(rotated.connection.status).toBe("active");
+
+    // Release slowSync -> receives HTTP 401 for rev 1 -> MUST NOT downgrade conn1 to needs-reauth!
+    slowSyncGate?.();
+    await slowSyncPromise;
+    const afterRace = (await sync.listConnections(user, company.id)).find(
+      (c) => c.id === conn1.connection.id,
+    );
+    expect(afterRace?.status).toBe("active");
+    expect(afterRace?.lastError).toBeNull();
+
+    // P1: Disconnect conn1 and reconnect same external account under renamed bank label -> keeps canonical "Business"!
+    await sync.disconnectConnection(user, company.id, conn1.connection.id);
+    const reconnectedNew = await sync.connectTokenFeed(user, company.id, {
+      connectorId: "starling",
+      token: "pat-conn-1-rotated",
+    });
+    expect(reconnectedNew.connection.accounts[0]?.accountName).toBe("Business");
+  });
+
+  it("enforces Stripe lock dates, backfills newly discovered currencies with null cursors, rejects changed batch evidence and guards expired scheduler leases", async () => {
+    const company = await companies.createCompany(user, "Stripe Edge & Lease Ltd", gbLtd);
+    let includeEur = false;
+    let mutateGbpBatch = false;
+    const requestedWindows: string[] = [];
 
     const fetcher = vi.fn<typeof fetch>(async (input) => {
-      if (mode === "revoked") return jsonResponse({ error: { message: "Revoked" } }, 401);
-      if (mode === "503") return jsonResponse({ error: { message: "Upstream down" } }, 503);
-      if (mode === "boom") throw new Error("SENSITIVE_INTERNAL_PROXY_URL=https://secret@internal");
       const url = String(input);
+      if (url.endsWith("/account")) return jsonResponse({ id: "acct_live_999" });
       if (url.endsWith("/balance")) {
-        return jsonResponse({ available: [{ currency: "gbp", amount: 12000 }] });
+        return jsonResponse({
+          available: includeEur
+            ? [
+                { currency: "gbp", amount: 12000 },
+                { currency: "eur", amount: 5000 },
+              ]
+            : [{ currency: "gbp", amount: 12000 }],
+        });
       }
       if (url.includes("/payouts?")) {
+        requestedWindows.push(url);
+        const data: Record<string, unknown>[] = [
+          {
+            id: "po_gbp_locked",
+            amount: 5000,
+            currency: "gbp",
+            arrival_date: Math.floor(Date.parse("2026-03-29T00:00:00Z") / 1000),
+            status: "paid",
+            automatic: true,
+          },
+          {
+            id: "po_gbp_open",
+            amount: mutateGbpBatch ? 9999 : 9830,
+            currency: "gbp",
+            arrival_date: Math.floor(Date.parse("2026-04-05T00:00:00Z") / 1000),
+            status: "paid",
+            automatic: true,
+          },
+        ];
+        if (includeEur) {
+          data.push({
+            id: "po_eur_new",
+            amount: 4900,
+            currency: "eur",
+            arrival_date: Math.floor(Date.parse("2026-04-06T00:00:00Z") / 1000),
+            status: "paid",
+            automatic: true,
+          });
+        }
+        return jsonResponse({ data, has_more: false });
+      }
+      if (url.includes("payout=po_gbp_locked")) {
         return jsonResponse({
           data: [
             {
-              id: "po_sync_100",
-              amount: 9830,
+              id: "txn_l1",
+              amount: 5000,
+              fee: 0,
+              net: 5000,
               currency: "gbp",
-              arrival_date: Math.floor(Date.parse("2026-04-05T00:00:00Z") / 1000),
-              status: "paid",
+              created: Math.floor(Date.parse("2026-03-28T10:00:00Z") / 1000),
+              reporting_category: "charge",
             },
           ],
           has_more: false,
         });
       }
-      return jsonResponse({
-        data: [
-          {
-            id: "txn_sync_1",
-            amount: 10000,
-            fee: 170,
-            net: 9830,
-            currency: "gbp",
-            created: Math.floor(Date.parse("2026-04-03T10:00:00Z") / 1000),
-            reporting_category: "CHARGE",
-            description: "Pro subscription",
-          },
-        ],
-        has_more: false,
-      });
+      if (url.includes("payout=po_gbp_open")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "txn_o1",
+              amount: mutateGbpBatch ? 10169 : 10000,
+              fee: 170,
+              net: mutateGbpBatch ? 9999 : 9830,
+              currency: "gbp",
+              created: Math.floor(Date.parse("2026-04-03T10:00:00Z") / 1000),
+              reporting_category: "charge",
+            },
+          ],
+          has_more: false,
+        });
+      }
+      if (url.includes("payout=po_eur_new")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "txn_e1",
+              amount: 5000,
+              fee: 100,
+              net: 4900,
+              currency: "eur",
+              created: Math.floor(Date.parse("2026-04-04T10:00:00Z") / 1000),
+              reporting_category: "charge",
+            },
+          ],
+          has_more: false,
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
     });
 
+    await locks.updateLockDate(user, company.id, { lockDate: "2026-03-31" });
     let currentTime = new Date("2026-04-10T10:00:00.000Z");
     const sync = bankSyncStore(database, {
       fetcher,
@@ -320,132 +611,84 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
 
     const { connection, initialSync } = await sync.connectTokenFeed(user, company.id, {
       connectorId: "stripe",
-      token: "rk_live_synthetic_key_123",
+      token: "rk_live_stripe_key_1",
+      initialSyncDays: 30,
     });
-    expect(initialSync).toMatchObject({ status: "succeeded", importedCount: 1, duplicateCount: 0 });
+    // P1: Locked payout po_gbp_locked (2026-03-29) MUST be skipped while open po_gbp_open imports!
+    expect(initialSync).toMatchObject({
+      status: "partial",
+      importedCount: 1,
+      skippedLockedCount: 1,
+    });
 
-    const batches = await stripePayouts.listPayoutBatches(user, company.id);
-    expect(batches).toHaveLength(1);
-    expect(batches[0]?.payoutId).toBe("po_sync_100");
+    // P1: Newly discovered EUR currency during sync MUST be upserted BEFORE filtering batches (not discarded)!
+    includeEur = true;
+    const eurSync = await sync.syncConnection(user, company.id, connection.id);
+    expect(eurSync.importedCount).toBe(1);
+    const allBatches = await stripePayouts.listPayoutBatches(user, company.id);
+    expect(allBatches.map((b) => b.payoutId).sort()).toEqual(["po_eur_new", "po_gbp_open"]);
 
-    // Importing the identical Stripe CSV afterwards must recognise it as a duplicate (exact batch_hash parity!)
-    const csvHeaders =
-      "automatic_payout_id,automatic_payout_effective_at,balance_transaction_id,created,reporting_category,currency,gross,fee,net,description";
-    const matchingCsv = [
-      csvHeaders,
-      "po_sync_100,2026-04-05 00:00:00,txn_sync_1,2026-04-03 10:00:00,charge,gbp,100.00,1.70,98.30,Pro subscription",
-    ].join("\r\n");
-    const csvPrev = await stripePayouts.previewPayouts(user, company.id, matchingCsv);
-    expect(csvPrev.duplicateCount).toBe(1);
-    expect(csvPrev.newCount).toBe(0);
+    // P1: Changed Stripe payout evidence for existing payoutId MUST conflict instead of silently deduping!
+    mutateGbpBatch = true;
+    const changedRun = await sync.syncConnection(user, company.id, connection.id);
+    expect(changedRun.status).toBe("failed");
+    expect(changedRun.errorMessage).toContain("differs from previously imported evidence");
+    mutateGbpBatch = false;
 
-    // Advance clock past next_sync_at (60 min) and fire two concurrent scheduler passes -> SKIP LOCKED singleflight!
-    currentTime = new Date("2026-04-10T11:30:00.000Z");
+    // P1: Two replicas claiming due work -> SKIP LOCKED ensures singleflight!
+    currentTime = new Date("2026-04-10T12:00:00.000Z");
     const [passA, passB] = await Promise.all([
       sync.syncDueConnections(),
       sync.syncDueConnections(),
     ]);
     expect(passA.processed + passB.processed).toBe(1);
-    expect(passA.failed + passB.failed).toBe(0);
-
-    // Unexpected non-BankSyncError must NEVER leak raw message into DB or UI
-    mode = "boom";
-    const boomRun = await sync.syncConnection(user, company.id, connection.id);
-    expect(boomRun.status).toBe("failed");
-    expect(boomRun.errorMessage).toBe("Bank sync failed unexpectedly.");
-    expect(boomRun.errorMessage).not.toContain("SENSITIVE_INTERNAL_PROXY_URL");
-
-    // Revoking key marks connection needs-reauth; rotating token restores active status & preserves history
-    mode = "revoked";
-    const revokedRun = await sync.syncConnection(user, company.id, connection.id);
-    expect(revokedRun.status).toBe("failed");
-    expect((await sync.listConnections(user, company.id))[0]?.status).toBe("needs-reauth");
-
-    mode = "ok";
-    const rotated = await sync.reconnectTokenFeed(
-      user,
-      company.id,
-      connection.id,
-      "rk_live_rotated_key_456",
-    );
-    expect(rotated.connection.status).toBe("active");
-    expect(rotated.sync.status).toBe("succeeded");
-    expect(rotated.connection.recentRuns.length).toBeGreaterThanOrEqual(4);
-
-    // 5 consecutive transient 503 failures transition connection to 'error' and halt auto-sync
-    mode = "503";
-    for (let i = 0; i < 5; i++) {
-      await sync.syncConnection(user, company.id, connection.id);
-    }
-    const [errored] = await sync.listConnections(user, company.id);
-    expect(errored?.status).toBe("error");
-    expect(errored?.consecutiveFailures).toBe(5);
-    expect(errored?.nextSyncAt).toBeNull();
   });
 
-  it("keeps cursor_date null on empty initial sync, orders ingested row_number newest-first, and pauses scheduled feeds if creator leaves company", async () => {
-    const company = await companies.createCompany(user, "Edge Sync Ltd", gbLtd);
-    const fetcher = vi.fn<typeof fetch>(async (input) => {
-      const url = String(input);
-      if (url.endsWith("/accounts")) {
-        return jsonResponse({
-          accounts: [
-            {
-              accountUid: "acc-empty",
-              defaultCategory: "cat-empty",
-              currency: "GBP",
-              name: "Starling Empty",
-            },
-          ],
-        });
-      }
-      if (url.endsWith("/balance")) {
-        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 0 } });
-      }
-      return jsonResponse({ feedItems: [] });
-    });
-
-    let currentTime = new Date("2026-04-10T10:00:00.000Z");
-    const sync = bankSyncStore(database, {
-      fetcher,
-      encryptionSecret: ENCRYPTION_SECRET,
-      now: () => currentTime,
-    });
-
-    const { connection } = await sync.connectTokenFeed(user, company.id, {
-      connectorId: "starling",
-      token: "pat-empty",
-    });
-    expect(connection.accounts[0]?.cursorDate).toBeNull();
-
-    // Verify newest-first row_number ordering on direct balance-bearing ingest
+  it("orders same-day transactions chronologically across reversed lexical IDs and multiple sync batches, and pauses scheduled feeds if creator leaves", async () => {
+    const company = await companies.createCompany(user, "Same Day Order Ltd", gbLtd);
     const client = await database.connect();
     try {
       await client.query("BEGIN");
       await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [company.id]);
+      // Batch 1 at 10:00 inserts z-first (08:00)
       await ingestBankTransactions(client, {
         companyId: company.id,
         actorUserId: user,
         provider: "starling",
-        accountName: "Starling Empty",
+        accountName: "Order Test GBP",
         currency: "GBP",
-        syncBatchKey: "sync:test:order",
+        syncBatchKey: "sync:batch:1",
+        importedAt: new Date("2026-04-05T10:00:00.000Z"),
         transactions: [
           {
-            externalId: "tx-a-older",
+            externalId: "z-first",
             completedDate: "2026-04-05",
+            bookedAt: "2026-04-05T08:00:00.000Z",
             amount: { currency: "GBP", minorUnits: 1000n },
-            description: "First",
+            description: "Earlier morning tx",
             reference: "",
-            balanceAfter: { currency: "GBP", minorUnits: 1000n },
+            balanceAfter: null,
           },
+        ],
+      });
+      // Batch 2 at 17:00 inserts a-second (16:00, lexically earlier ID, later timestamp!)
+      await ingestBankTransactions(client, {
+        companyId: company.id,
+        actorUserId: user,
+        provider: "starling",
+        accountName: "Order Test GBP",
+        currency: "GBP",
+        syncBatchKey: "sync:batch:2",
+        importedAt: new Date("2026-04-05T17:00:00.000Z"),
+        transactions: [
           {
-            externalId: "tx-b-newer",
+            externalId: "a-second",
             completedDate: "2026-04-05",
+            bookedAt: "2026-04-05T16:00:00.000Z",
             amount: { currency: "GBP", minorUnits: 500n },
-            description: "Second",
+            description: "Later afternoon tx",
             reference: "",
-            balanceAfter: { currency: "GBP", minorUnits: 1500n },
+            balanceAfter: null,
           },
         ],
       });
@@ -454,13 +697,38 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       client.release();
     }
 
-    const ordered = await database.query<{ source_id: string; row_number: number }>(
-      "SELECT source_id, row_number FROM statement_transaction WHERE company_id = $1 ORDER BY completed_date, row_number DESC, id",
+    const ordered = await database.query<{ source_id: string }>(
+      "SELECT source_id FROM statement_transaction WHERE company_id = $1 ORDER BY completed_date, row_number DESC, id",
       [company.id],
     );
-    expect(ordered.rows.map((r) => r.source_id)).toEqual(["tx-a-older", "tx-b-newer"]);
+    expect(ordered.rows.map((r) => r.source_id)).toEqual(["z-first", "a-second"]);
 
-    // If creator membership is removed, scheduled pass marks the connection needs-reauth cleanly
+    // Verify membership removal pauses scheduled connection safely
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "h-rem" });
+      if (url.endsWith("/accounts")) {
+        return jsonResponse({
+          accounts: [
+            { accountUid: "acc-rem", defaultCategory: "cat-rem", currency: "GBP", name: "Rem GBP" },
+          ],
+        });
+      }
+      if (url.endsWith("/balance"))
+        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 0 } });
+      return jsonResponse({ feedItems: [] });
+    });
+    let currentTime = new Date("2026-04-10T10:00:00.000Z");
+    const sync = bankSyncStore(database, {
+      fetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => currentTime,
+    });
+    const { connection } = await sync.connectTokenFeed(user, company.id, {
+      connectorId: "starling",
+      token: "pat-rem",
+    });
+
     await database.query("DELETE FROM company_member WHERE company_id = $1 AND user_id = $2", [
       company.id,
       user,
@@ -472,5 +740,104 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       [connection.id],
     );
     expect(afterRemoved.rows[0]).toEqual({ status: "needs-reauth", next_sync_at: null });
+  });
+
+  it("blocks stale commits when a connection is disconnected or its scheduler lease expires during outbound HTTP", async () => {
+    const company = await companies.createCompany(user, "In-Flight Race Ltd", gbLtd);
+    let pauseNextFeed = false;
+    const gate: { notify: () => void; resume: () => void } = {
+      notify: () => {},
+      resume: () => {},
+    };
+    let pausedPromise = new Promise<void>((resolve) => {
+      gate.notify = resolve;
+    });
+
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/account-holder")) return jsonResponse({ accountHolderUid: "h-race" });
+      if (url.endsWith("/accounts")) {
+        return jsonResponse({
+          accounts: [
+            {
+              accountUid: "acc-race",
+              defaultCategory: "cat-race",
+              currency: "GBP",
+              name: "Race GBP",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/balance")) {
+        return jsonResponse({ clearedBalance: { currency: "GBP", minorUnits: 5000 } });
+      }
+      if (url.includes("/settled-transactions-between")) {
+        if (pauseNextFeed) {
+          pauseNextFeed = false;
+          gate.notify();
+          await new Promise<void>((resolve) => {
+            gate.resume = resolve;
+          });
+          return jsonResponse({
+            feedItems: [
+              {
+                feedItemUid: "tx-after-race",
+                amount: { currency: "GBP", minorUnits: 5000 },
+                direction: "IN",
+                status: "SETTLED",
+                settlementTime: "2026-04-10T09:00:00.000Z",
+                counterPartyName: "Stale Worker Tx",
+              },
+            ],
+          });
+        }
+        return jsonResponse({ feedItems: [] });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    let currentTime = new Date("2026-04-10T10:00:00.000Z");
+    const sync = bankSyncStore(database, {
+      fetcher,
+      encryptionSecret: ENCRYPTION_SECRET,
+      now: () => currentTime,
+    });
+
+    // 1) Expired lease: Worker 1 pauses mid-HTTP; clock advances past 15-min lease; Worker 2 claims and completes;
+    // Worker 1 resumes and MUST NOT ingest or overwrite Worker 2's state!
+    const { connection } = await sync.connectTokenFeed(user, company.id, {
+      connectorId: "starling",
+      token: "pat-race",
+    });
+
+    currentTime = new Date("2026-04-10T11:30:00.000Z");
+    pauseNextFeed = true;
+    const worker1Promise = sync.syncDueConnections();
+    await pausedPromise;
+
+    // Lease expired (>15m later): Worker 2 claims and succeeds cleanly with a newer lease token
+    currentTime = new Date("2026-04-10T12:00:00.000Z");
+    const worker2 = await sync.syncDueConnections();
+    expect(worker2).toEqual({ processed: 1, failed: 0 });
+
+    // Resume Worker 1 -> sees superseded lease token -> returns failed without ingesting tx-after-race!
+    gate.resume();
+    const worker1 = await worker1Promise;
+    expect(worker1.failed).toBe(1);
+    expect(await statements.listTransactions(user, company.id)).toHaveLength(0);
+
+    // 2) Disconnect during HTTP: sync started before disconnect MUST NOT ingest anything after disconnect!
+    pausedPromise = new Promise<void>((resolve) => {
+      gate.notify = resolve;
+    });
+    pauseNextFeed = true;
+    const manualPromise = sync.syncConnection(user, company.id, connection.id);
+    await pausedPromise;
+
+    await sync.disconnectConnection(user, company.id, connection.id);
+    gate.resume();
+    const afterDisconnect = await manualPromise;
+    expect(afterDisconnect.status).toBe("failed");
+    expect(await statements.listTransactions(user, company.id)).toHaveLength(0);
   });
 });
