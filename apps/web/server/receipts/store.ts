@@ -3,6 +3,7 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
+import { hasCompanyPermission } from "../../lib/company-capabilities";
 import {
   normalizeManualReceiptMetadata,
   type Receipt,
@@ -10,7 +11,7 @@ import {
   type ReceiptMatchDismissal,
   type ReceiptMetadataUpdateInput,
 } from "../../lib/receipts";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { type ReceiptBlobStore, readStoredReceiptBytes, receiptStorageKey } from "./blob-store";
 import { extractReceiptMetadata, getReceiptExtractor, type ReceiptExtractor } from "./extract";
 import { receiptFile } from "./file";
@@ -68,7 +69,8 @@ export function receiptStore(
   blobStore: ReceiptBlobStore | null = null,
   extractor: ReceiptExtractor = getReceiptExtractor(),
 ) {
-  const scoped = companyTransaction(database, unavailable);
+  const forbidden = () => new ReceiptError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
   const readOnly = companyReadOnly(database, unavailable);
 
   async function changePersonalReceiptLink(
@@ -78,7 +80,7 @@ export function receiptStore(
     expenseId: string,
     personalExpenseId: string | null,
   ): Promise<void> {
-    return scoped(userId, companyId, async (client) => {
+    return write(userId, companyId, "bookkeeping.write", async (client) => {
       const expense = await client.query(
         "SELECT id FROM personal_expense WHERE company_id = $1 AND id = $2 FOR UPDATE",
         [companyId, expenseId],
@@ -152,8 +154,11 @@ export function receiptStore(
       const extractedJson = extracted ? JSON.stringify(extracted) : null;
 
       if (blobStore) {
-        // Check membership and existing duplicate before writing to external object storage.
-        const existing = await readOnly(userId, companyId, async (client) => {
+        // Verify membership, bookkeeping write permission, and existing duplicate before writing to external object storage.
+        const existing = await readOnly(userId, companyId, async (client, role) => {
+          if (!hasCompanyPermission(role, "bookkeeping.write")) {
+            throw forbidden();
+          }
           const found = await client.query<ReceiptRow>(
             `SELECT ${columns} FROM receipt WHERE company_id = $1 AND file_hash = $2`,
             [companyId, hash],
@@ -165,7 +170,7 @@ export function receiptStore(
         const storageKey = receiptStorageKey(companyId, hash, blobStore.prefix);
         await blobStore.put(storageKey, bytes, contentType, hash);
 
-        return scoped(userId, companyId, async (client) => {
+        return write(userId, companyId, "bookkeeping.write", async (client) => {
           const inserted = await client.query<ReceiptRow>(
             `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)
              VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8::jsonb)
@@ -193,7 +198,7 @@ export function receiptStore(
         });
       }
 
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const inserted = await client.query<ReceiptRow>(
           `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)
            VALUES ($1,$2,$3,$4,$5,$6,NULL,$7,$8::jsonb)
@@ -243,7 +248,7 @@ export function receiptStore(
       expectedTransactionId: string | null,
       transactionId: string | null,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const result = await client.query<{
           transaction_id: string | null;
           personal_expense_id: string | null;
@@ -318,7 +323,7 @@ export function receiptStore(
       const receiptIds = sortedPairs.map((pair) => pair.receiptId);
       const transactionIds = [...seenTransactions].sort();
 
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const lockedReceipts = await client.query<{
           id: string;
           transaction_id: string | null;
@@ -390,7 +395,7 @@ export function receiptStore(
       if (!validId(receiptId) || !validId(transactionId)) {
         throw new ReceiptError("validation", t("server.receiptLinkSelectionRequired"));
       }
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const foundReceipt = await client.query(
           "SELECT id FROM receipt WHERE company_id = $1 AND id = $2 FOR SHARE",
           [companyId, receiptId],
@@ -428,7 +433,7 @@ export function receiptStore(
         );
       }
 
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const updated = await client.query<ReceiptRow>(
           `UPDATE receipt
            SET extracted_metadata = $3::jsonb
@@ -452,6 +457,11 @@ export function receiptStore(
       receiptId: string,
     ): Promise<Receipt> {
       if (!validId(receiptId)) throw unavailable();
+      await readOnly(userId, companyId, async (_client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw forbidden();
+        }
+      });
       const { bytes, receipt: existing } = await this.readReceiptFile(userId, companyId, receiptId);
       const extracted = await extractReceiptMetadata(
         bytes,
@@ -462,7 +472,7 @@ export function receiptStore(
       if (!extracted) {
         return existing;
       }
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const current = await client.query<ReceiptRow>(
           `SELECT ${columns} FROM receipt WHERE company_id = $1 AND id = $2 FOR UPDATE`,
           [companyId, receiptId],

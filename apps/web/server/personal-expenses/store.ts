@@ -5,17 +5,17 @@ import type { CountryPackRegistry } from "@ambial/core/country";
 import { type Currency, deserializeMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
-import { hasCompanyPermission } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   PersonalExpense,
   RecordPersonalExpenseInput,
   ReversePersonalExpenseInput,
 } from "../../lib/personal-expenses";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
 import { activeExpenseCategory, ExpenseStoreError, resolveExpenseVat } from "../expenses/approval";
+import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { PersonalExpenseError } from "./error";
 import { reversePersonalExpense } from "./reversal";
@@ -23,6 +23,7 @@ import { personalExpenseDetails } from "./validation";
 
 type ExpenseRow = {
   id: string;
+  party_id: string;
   supplier: string;
   expense_date: string;
   currency: Currency;
@@ -37,10 +38,12 @@ type ExpenseRow = {
   reversed_at: Date | null;
   reversed_by_name: string | null;
 };
+
 const columns =
-  "p.id, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.category, c.name AS category_name, p.purpose, p.approval_hash, u.name AS paid_by_name, p.vat_rate_id, r.reason AS reversal_reason, r.reversed_at, ru.name AS reversed_by_name";
+  "p.id, p.party_id, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.category, c.name AS category_name, p.purpose, p.approval_hash, cp.display_name AS paid_by_name, p.vat_rate_id, r.reason AS reversal_reason, r.reversed_at, ru.name AS reversed_by_name";
 const joins =
-  'JOIN "user" u ON u.id = p.paid_by JOIN company_expense_category c ON c.company_id = p.company_id AND c.id = p.category LEFT JOIN personal_expense_reversal r ON r.company_id = p.company_id AND r.expense_id = p.id LEFT JOIN "user" ru ON ru.id = r.reversed_by';
+  'JOIN company_party cp ON cp.company_id = p.company_id AND cp.id = p.party_id JOIN company_expense_category c ON c.company_id = p.company_id AND c.id = p.category LEFT JOIN personal_expense_reversal r ON r.company_id = p.company_id AND r.expense_id = p.id LEFT JOIN "user" ru ON ru.id = r.reversed_by';
+
 function expense(row: ExpenseRow): PersonalExpense {
   return {
     ...(row.reversal_reason && row.reversed_at
@@ -53,6 +56,7 @@ function expense(row: ExpenseRow): PersonalExpense {
         }
       : {}),
     paidByName: row.paid_by_name,
+    partyId: row.party_id,
     id: row.id,
     supplier: row.supplier,
     date: row.expense_date,
@@ -68,17 +72,21 @@ export function personalExpenseStore(
   database: Pool,
   registry: CountryPackRegistry = countryPackRegistry,
 ) {
-  const scoped = companyTransaction(
-    database,
-    () => new PersonalExpenseError("not-found", t("personalStore.unavailable")),
-    (error) =>
-      error instanceof DirectorLoanError || error instanceof ExpenseStoreError
-        ? new PersonalExpenseError(error.code, error.message)
-        : error,
-  );
+  const unavailable = () => new PersonalExpenseError("not-found", t("personalStore.unavailable"));
+  const forbidden = () =>
+    new PersonalExpenseError("validation", t("server.insufficientPermission"));
+  const translateError = (error: unknown) =>
+    error instanceof DirectorLoanError ||
+    error instanceof ExpenseStoreError ||
+    error instanceof PartyStoreError
+      ? new PersonalExpenseError(error.code, error.message)
+      : error;
+  const readOnly = companyReadOnly(database, unavailable, translateError);
+  const write = companyWrite(database, unavailable, forbidden, translateError);
+
   return {
     async listPersonalExpenses(userId: string, companyId: string): Promise<PersonalExpense[]> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const result = await client.query<ExpenseRow>(
           `SELECT ${columns} FROM personal_expense p ${joins} WHERE p.company_id = $1 ORDER BY p.expense_date DESC, p.created_at DESC, p.id`,
           [companyId],
@@ -91,22 +99,22 @@ export function personalExpenseStore(
       companyId: string,
       input: RecordPersonalExpenseInput,
     ): Promise<PersonalExpense> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new PersonalExpenseError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client, role) => {
         const { details, hash } = personalExpenseDetails(input);
         const lockDate = await readCompanyLockDate(client, companyId);
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
           JSON.stringify(["personal-expense", companyId, userId, input.approvalId]),
         ]);
         const previous = await client.query<ExpenseRow>(
-          `SELECT ${columns} FROM personal_expense p ${joins} WHERE p.company_id = $1 AND p.paid_by = $2 AND p.approval_id = $3`,
+          `SELECT ${columns} FROM personal_expense p ${joins} WHERE p.company_id = $1 AND p.recorded_by = $2 AND p.approval_id = $3`,
           [companyId, userId, input.approvalId],
         );
         const saved = previous.rows[0];
         if (saved) {
-          if (saved.approval_hash !== hash)
+          if (
+            saved.approval_hash !== hash ||
+            (input.partyId !== undefined && saved.party_id !== input.partyId.trim())
+          )
             throw new PersonalExpenseError("conflict", t("personalStore.approvalChanged"));
           return expense(saved);
         }
@@ -116,8 +124,9 @@ export function personalExpenseStore(
           (message) => new PersonalExpenseError("conflict", message),
         );
         await requireLoanBusinessProfile(client, companyId, registry);
+        const party = await resolveCompanyParty(client, companyId, userId, input.partyId);
         const categoryName = await activeExpenseCategory(client, companyId, details);
-        await lockLoanAccount(client, companyId, userId, details.amount.currency);
+        await lockLoanAccount(client, companyId, party.id, details.amount.currency);
         if (details.receiptId !== null) {
           const receipt = await client.query<{
             transaction_id: string | null;
@@ -143,14 +152,16 @@ export function personalExpenseStore(
         const id = randomUUID();
         await client.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
-             currency, minor_units, category, purpose,
+             id, company_id, paid_by, party_id, recorded_by, approval_id, approval_hash,
+             supplier, expense_date, currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
              vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
           [
             id,
             companyId,
+            party.linkedUserId,
+            party.id,
             userId,
             input.approvalId,
             hash,
@@ -181,12 +192,9 @@ export function personalExpenseStore(
             [randomUUID(), details.receiptId, userId, id],
           );
         }
-        const payer = await client.query<{ name: string }>(
-          'SELECT name FROM "user" WHERE id = $1',
-          [userId],
-        );
         return {
-          paidByName: payer.rows[0]?.name ?? "",
+          paidByName: party.displayName,
+          partyId: party.id,
           id,
           supplier: details.supplier,
           date: details.date,
@@ -203,7 +211,7 @@ export function personalExpenseStore(
       companyId: string,
       input: ReversePersonalExpenseInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client) =>
+      return write(userId, companyId, "bookkeeping.write", (client) =>
         reversePersonalExpense(client, userId, companyId, input),
       );
     },

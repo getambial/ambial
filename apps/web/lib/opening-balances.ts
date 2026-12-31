@@ -14,6 +14,8 @@ export type OpeningBalance =
       id: string;
       accountKind: "director-loan";
       payerUserId: string;
+      partyId?: string;
+      partyName?: string;
       currency: Currency;
       amount: SerializedMoney;
       asOfDate: string;
@@ -46,4 +48,5 @@ export type SaveOpeningBalanceInput =
       currency: Currency;
       amount: string;
       asOfDate: string;
+      partyId?: string;
     };

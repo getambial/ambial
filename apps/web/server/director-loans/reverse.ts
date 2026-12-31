@@ -46,10 +46,10 @@ export async function reverseDirectorLoanAdvance(
 
   const activeResult = await client.query<{
     id: string;
-    lender_user_id: string;
+    party_id: string;
     currency: Currency;
   }>(
-    `SELECT id, lender_user_id, currency
+    `SELECT id, party_id, currency
      FROM director_loan_advance
      WHERE company_id = $1 AND transaction_id = $2 AND active
      FOR UPDATE`,
@@ -60,29 +60,29 @@ export async function reverseDirectorLoanAdvance(
     throw new DirectorLoanError("conflict", t("server.loanAdvanceNotActive"));
   }
 
-  await lockLoanAccount(client, companyId, advance.lender_user_id, advance.currency);
+  await lockLoanAccount(client, companyId, advance.party_id, advance.currency);
 
   // Verify no active director loan repayment becomes overpaid once this advance is removed.
   const check = await client.query<{ violated: boolean }>(
     `WITH repayments AS (
        SELECT t.completed_date FROM active_director_loan_repayment r
        JOIN statement_transaction t ON t.company_id = r.company_id AND t.id = r.transaction_id
-       WHERE r.company_id = $1 AND r.lender_user_id = $2 AND r.currency = $3
+       WHERE r.company_id = $1 AND r.party_id = $2 AND r.currency = $3
      ), movements AS (
        SELECT t.completed_date, a.minor_units::numeric AS minor_units FROM active_director_loan_advance a
        JOIN statement_transaction t ON t.company_id = a.company_id AND t.id = a.transaction_id
-       WHERE a.company_id = $1 AND a.lender_user_id = $2 AND a.currency = $3 AND a.id <> $4
+       WHERE a.company_id = $1 AND a.party_id = $2 AND a.currency = $3 AND a.id <> $4
        UNION ALL
        SELECT p.expense_date, p.minor_units::numeric FROM personal_expense p
-       WHERE p.company_id = $1 AND p.paid_by = $2 AND p.currency = $3
+       WHERE p.company_id = $1 AND p.party_id = $2 AND p.currency = $3
          AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id)
        UNION ALL
        SELECT t.completed_date, (-r.minor_units)::numeric FROM active_director_loan_repayment r
        JOIN statement_transaction t ON t.company_id = r.company_id AND t.id = r.transaction_id
-       WHERE r.company_id = $1 AND r.lender_user_id = $2 AND r.currency = $3
+       WHERE r.company_id = $1 AND r.party_id = $2 AND r.currency = $3
        UNION ALL
        SELECT o.as_of_date, o.minor_units::numeric FROM company_opening_balance o
-       WHERE o.company_id = $1 AND o.account_kind = 'director-loan' AND o.payer_user_id = $2 AND o.currency = $3
+       WHERE o.company_id = $1 AND o.account_kind = 'director-loan' AND o.party_id = $2 AND o.currency = $3
      ), daily AS (
        SELECT completed_date, sum(minor_units) AS delta FROM movements GROUP BY completed_date
      ), running AS (
@@ -93,7 +93,7 @@ export async function reverseDirectorLoanAdvance(
        LEFT JOIN running run ON run.completed_date >= rep.completed_date
        WHERE run.balance IS NULL OR run.balance < 0
      ) AS violated`,
-    [companyId, advance.lender_user_id, advance.currency, advance.id],
+    [companyId, advance.party_id, advance.currency, advance.id],
   );
   if (check.rows[0]?.violated) {
     throw new DirectorLoanError("conflict", t("server.loanAdvanceRepaymentConflict"));
@@ -135,10 +135,10 @@ export async function reverseDirectorLoanRepayment(
 
   const activeResult = await client.query<{
     id: string;
-    lender_user_id: string;
+    party_id: string;
     currency: Currency;
   }>(
-    `SELECT id, lender_user_id, currency
+    `SELECT id, party_id, currency
      FROM director_loan_repayment
      WHERE company_id = $1 AND transaction_id = $2 AND active
      FOR UPDATE`,
@@ -149,7 +149,7 @@ export async function reverseDirectorLoanRepayment(
     throw new DirectorLoanError("conflict", t("server.loanRepaymentNotActive"));
   }
 
-  await lockLoanAccount(client, companyId, repayment.lender_user_id, repayment.currency);
+  await lockLoanAccount(client, companyId, repayment.party_id, repayment.currency);
 
   await client.query(
     "UPDATE director_loan_repayment SET active = false WHERE company_id = $1 AND id = $2",

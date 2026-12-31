@@ -6,11 +6,16 @@ import { countryPackRegistry } from "../../lib/country-packs";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
+import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { lockLoanAccount, requireLoanBusinessProfile } from "./account";
 import { DirectorLoanError } from "./error";
 
-export type RecordDirectorLoanInput = { transactionId: string; evidenceHash: string };
+export type RecordDirectorLoanInput = {
+  transactionId: string;
+  evidenceHash: string;
+  partyId?: string;
+};
 
 export async function recordDirectorLoans(
   client: PoolClient,
@@ -28,7 +33,8 @@ export async function recordDirectorLoans(
         typeof item.transactionId !== "string" ||
         !item.transactionId.trim() ||
         typeof item.evidenceHash !== "string" ||
-        !item.evidenceHash.trim(),
+        !item.evidenceHash.trim() ||
+        (item.partyId !== undefined && (typeof item.partyId !== "string" || !item.partyId.trim())),
     ) ||
     new Set(items.map((item) => item.transactionId)).size !== items.length
   )
@@ -47,9 +53,10 @@ export async function recordDirectorLoans(
   );
   if (receipts.rows.length !== items.length)
     throw new DirectorLoanError("not-found", t("server.transactionUnavailable"));
-  const reviewed = new Map(items.map((item) => [item.transactionId, item.evidenceHash]));
+  const reviewedByTx = new Map(items.map((item) => [item.transactionId, item]));
   for (const receipt of receipts.rows) {
-    if (receipt.evidence_hash !== reviewed.get(receipt.id))
+    const reviewed = reviewedByTx.get(receipt.id);
+    if (!reviewed || receipt.evidence_hash !== reviewed.evidenceHash)
       throw new DirectorLoanError("conflict", t("server.receiptEvidenceChanged"));
     const { type, amount } = receipt.evidence;
     if (!isStatementPayment(receipt.provider, type, amount))
@@ -58,15 +65,24 @@ export async function recordDirectorLoans(
 
   const existing = await client.query<{
     transaction_id: string;
-    lender_user_id: string;
+    party_id: string;
+    approved_by: string;
     evidence_hash: string;
   }>(
-    "SELECT transaction_id, lender_user_id, evidence_hash FROM active_director_loan_advance WHERE company_id = $1 AND transaction_id = ANY($2::text[])",
+    "SELECT transaction_id, party_id, approved_by, evidence_hash FROM active_director_loan_advance WHERE company_id = $1 AND transaction_id = ANY($2::text[])",
     [companyId, transactionIds],
   );
-  for (const loan of existing.rows)
-    if (loan.lender_user_id !== userId || loan.evidence_hash !== reviewed.get(loan.transaction_id))
+  for (const loan of existing.rows) {
+    const reviewed = reviewedByTx.get(loan.transaction_id);
+    if (
+      !reviewed ||
+      loan.approved_by !== userId ||
+      loan.evidence_hash !== reviewed.evidenceHash ||
+      (reviewed.partyId !== undefined && loan.party_id !== reviewed.partyId.trim())
+    ) {
       throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
+    }
+  }
 
   const savedIds = new Set(existing.rows.map((loan) => loan.transaction_id));
   const pending = receipts.rows.filter((receipt) => !savedIds.has(receipt.id));
@@ -77,10 +93,45 @@ export async function recordDirectorLoans(
     (message) => new DirectorLoanError("conflict", message),
   );
   await requireLoanBusinessProfile(client, companyId, registry);
-  const currencies = [
-    ...new Set(pending.map((receipt) => receipt.evidence.amount.currency)),
-  ].sort();
-  for (const currency of currencies) await lockLoanAccount(client, companyId, userId, currency);
+
+  // Resolve target counterparty per pending item; cache by requested partyId within the transaction.
+  const partyByKey = new Map<string, Awaited<ReturnType<typeof resolveCompanyParty>>>();
+  const resolvedPending: Array<{
+    receipt: (typeof pending)[number];
+    party: Awaited<ReturnType<typeof resolveCompanyParty>>;
+  }> = [];
+  for (const receipt of pending) {
+    const requestedPartyId = reviewedByTx.get(receipt.id)?.partyId;
+    const cacheKey = requestedPartyId === undefined ? "__default__" : requestedPartyId.trim();
+    let party = partyByKey.get(cacheKey);
+    if (!party) {
+      try {
+        party = await resolveCompanyParty(client, companyId, userId, requestedPartyId);
+      } catch (error) {
+        if (error instanceof PartyStoreError) {
+          throw new DirectorLoanError(error.code, error.message);
+        }
+        throw error;
+      }
+      partyByKey.set(cacheKey, party);
+    }
+    resolvedPending.push({ receipt, party });
+  }
+
+  // Acquire per-(party, currency) advisory locks in deterministic sorted order.
+  const lockKeys = [
+    ...new Map(
+      resolvedPending.map(({ receipt, party }) => [
+        `${party.id}\0${receipt.evidence.amount.currency}`,
+        { partyId: party.id, currency: receipt.evidence.amount.currency },
+      ]),
+    ).entries(),
+  ]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, value]) => value);
+  for (const { partyId, currency } of lockKeys) {
+    await lockLoanAccount(client, companyId, partyId, currency);
+  }
 
   const conflict = await findActiveClassification(
     client,
@@ -95,11 +146,23 @@ export async function recordDirectorLoans(
         ? t("server.receiptAlreadyInvoicePayment")
         : t("server.treatmentAlreadyClassified"),
     );
-  for (const receipt of pending) {
-    const { amount } = receipt.evidence;
+
+  for (const { receipt, party } of resolvedPending) {
     await client.query(
-      "INSERT INTO director_loan_advance (company_id, transaction_id, evidence_hash, currency, minor_units, lender_user_id, approved_by) VALUES ($1,$2,$3,$4,$5,$6,$6)",
-      [companyId, receipt.id, receipt.evidence_hash, amount.currency, amount.minorUnits, userId],
+      `INSERT INTO director_loan_advance (
+         company_id, transaction_id, evidence_hash, currency, minor_units,
+         lender_user_id, party_id, approved_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [
+        companyId,
+        receipt.id,
+        receipt.evidence_hash,
+        receipt.evidence.amount.currency,
+        receipt.evidence.amount.minorUnits,
+        party.linkedUserId,
+        party.id,
+        userId,
+      ],
     );
   }
 }

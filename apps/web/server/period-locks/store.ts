@@ -15,7 +15,7 @@ import {
   type UpdateLockDateInput,
 } from "../../lib/period-locks";
 import type { SerializedStatementRow } from "../../lib/statement-import";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -112,14 +112,10 @@ async function queryHistory(client: PoolClient, companyId: string): Promise<Peri
 }
 
 export function periodLockStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new PeriodLockError("not-found", t("server.companyUnavailable")),
-  );
-  const readOnly = companyReadOnly(
-    database,
-    () => new PeriodLockError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new PeriodLockError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new PeriodLockError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
+  const readOnly = companyReadOnly(database, unavailable);
 
   return {
     async loadPeriodLock(userId: string, companyId: string): Promise<PeriodLockSummary> {
@@ -298,7 +294,7 @@ export function periodLockStore(database: Pool) {
         throw new PeriodLockError("validation", t("server.periodLockNoteTooLong"));
       }
 
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "periodLock.manage", async (client) => {
         const locked = await client.query<{ lock_date: string | null }>(
           "SELECT books_locked_through::text AS lock_date FROM company WHERE id = $1 FOR UPDATE",
           [companyId],

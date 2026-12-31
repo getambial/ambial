@@ -16,7 +16,7 @@ import {
   type StripePayoutPreview,
 } from "../../lib/stripe-payouts";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -78,10 +78,10 @@ function isPayoutDepositEligible(provider: string, row: SerializedStatementRow):
 }
 
 export function stripePayoutStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new StripePayoutError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new StripePayoutError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new StripePayoutError("validation", t("server.insufficientPermission"));
+  const readOnly = companyReadOnly(database, unavailable);
+  const write = companyWrite(database, unavailable, forbidden);
 
   async function classify(
     client: PoolClient,
@@ -141,7 +141,7 @@ export function stripePayoutStore(database: Pool) {
       companyId: string,
       input: string,
     ): Promise<StripePayoutPreview> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const batches = await classify(client, companyId, parseInput(input));
         const newCount = batches.filter((b) => b.status === "new").length;
         return {
@@ -159,7 +159,7 @@ export function stripePayoutStore(database: Pool) {
       input: string,
       fileHash: string,
     ): Promise<StripePayoutImportResult> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const parsed = parseInput(input);
         if (sha256(input) !== fileHash) {
           throw new StripePayoutError("conflict", t("server.statementPreviewChanged"));
@@ -205,7 +205,7 @@ export function stripePayoutStore(database: Pool) {
       userId: string,
       companyId: string,
     ): Promise<StripePayoutBatchSummary[]> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const rows = await client.query<{
           id: string;
           payout_id: string;
@@ -250,7 +250,7 @@ export function stripePayoutStore(database: Pool) {
       companyId: string,
       transactionId: string,
     ): Promise<StripePayoutCandidate[]> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const txRes = await client.query<{
           evidence: SerializedStatementRow;
           provider: string;
@@ -306,7 +306,7 @@ export function stripePayoutStore(database: Pool) {
       companyId: string,
       input: MatchStripePayoutInput,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         if (
           !input ||
           typeof input.approvalId !== "string" ||
@@ -415,7 +415,7 @@ export function stripePayoutStore(database: Pool) {
       companyId: string,
       input: ReverseStripePayoutMatchInput,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const reason = typeof input?.reason === "string" ? input.reason.trim() : "";
         if (!reason || reason.length > MAX_REVERSAL_REASON_LENGTH) {
           throw new StripePayoutError("validation", t("server.reversalReasonRequired"));

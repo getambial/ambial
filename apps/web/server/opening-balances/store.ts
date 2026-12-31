@@ -4,19 +4,18 @@ import { randomUUID } from "node:crypto";
 import { type Currency, isCurrency, parseMoney } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
-import { hasCompanyPermission } from "../../lib/company-capabilities";
 import type {
   OpeningBalance,
   OpeningBalancesData,
   SaveOpeningBalanceInput,
   SuggestedWalletOpening,
 } from "../../lib/opening-balances";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
-
-import { StoreError } from "@/server/store-error";
+import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
+import { StoreError } from "@/server/store-error";
 
 export class OpeningBalanceError extends StoreError {}
 
@@ -45,6 +44,8 @@ type StoredOpeningRow = {
   provider: string | null;
   account: string | null;
   payer_user_id: string | null;
+  party_id: string | null;
+  party_name?: string | null;
   currency: Currency;
   minor_units: string;
   as_of_date: string;
@@ -67,6 +68,8 @@ function mapRow(row: StoredOpeningRow): OpeningBalance {
     id: row.id,
     accountKind: "director-loan",
     payerUserId: row.payer_user_id ?? "",
+    ...(row.party_id ? { partyId: row.party_id } : {}),
+    ...(row.party_name ? { partyName: row.party_name } : {}),
     currency: row.currency,
     amount,
     asOfDate: row.as_of_date,
@@ -76,7 +79,7 @@ function mapRow(row: StoredOpeningRow): OpeningBalance {
 async function assertRepaymentsStayCovered(
   client: PoolClient,
   companyId: string,
-  payerUserId: string,
+  partyId: string,
   currency: Currency,
 ) {
   // Verify that no previously confirmed director loan repayment becomes overpaid after changing or deleting the opening balance.
@@ -84,22 +87,22 @@ async function assertRepaymentsStayCovered(
     `WITH repayments AS (
        SELECT t.completed_date FROM active_director_loan_repayment r
        JOIN statement_transaction t ON t.company_id = r.company_id AND t.id = r.transaction_id
-       WHERE r.company_id = $1 AND r.lender_user_id = $2 AND r.currency = $3
+       WHERE r.company_id = $1 AND r.party_id = $2 AND r.currency = $3
      ), movements AS (
        SELECT t.completed_date, a.minor_units::numeric AS minor_units FROM active_director_loan_advance a
        JOIN statement_transaction t ON t.company_id = a.company_id AND t.id = a.transaction_id
-       WHERE a.company_id = $1 AND a.lender_user_id = $2 AND a.currency = $3
+       WHERE a.company_id = $1 AND a.party_id = $2 AND a.currency = $3
        UNION ALL
        SELECT p.expense_date, p.minor_units::numeric FROM personal_expense p
-       WHERE p.company_id = $1 AND p.paid_by = $2 AND p.currency = $3
+       WHERE p.company_id = $1 AND p.party_id = $2 AND p.currency = $3
          AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id)
        UNION ALL
        SELECT t.completed_date, (-r.minor_units)::numeric FROM active_director_loan_repayment r
        JOIN statement_transaction t ON t.company_id = r.company_id AND t.id = r.transaction_id
-       WHERE r.company_id = $1 AND r.lender_user_id = $2 AND r.currency = $3
+       WHERE r.company_id = $1 AND r.party_id = $2 AND r.currency = $3
        UNION ALL
        SELECT o.as_of_date, o.minor_units::numeric FROM company_opening_balance o
-       WHERE o.company_id = $1 AND o.account_kind = 'director-loan' AND o.payer_user_id = $2 AND o.currency = $3
+       WHERE o.company_id = $1 AND o.account_kind = 'director-loan' AND o.party_id = $2 AND o.currency = $3
      ), daily AS (
        SELECT completed_date, sum(minor_units) AS delta FROM movements GROUP BY completed_date
      ), running AS (
@@ -110,7 +113,7 @@ async function assertRepaymentsStayCovered(
        JOIN running run ON run.completed_date >= rep.completed_date
        WHERE run.balance < 0
      ) AS violated`,
-    [companyId, payerUserId, currency],
+    [companyId, partyId, currency],
   );
   if (check.rows[0]?.violated) {
     throw new OpeningBalanceError("conflict", t("server.openingDirectorRepaymentConflict"));
@@ -118,19 +121,24 @@ async function assertRepaymentsStayCovered(
 }
 
 export function openingBalanceStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new OpeningBalanceError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new OpeningBalanceError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new OpeningBalanceError("validation", t("server.insufficientPermission"));
+  const translateError = (error: unknown) =>
+    error instanceof PartyStoreError ? new OpeningBalanceError(error.code, error.message) : error;
+  const readOnly = companyReadOnly(database, unavailable, translateError);
+  const write = companyWrite(database, unavailable, forbidden, translateError);
 
   return {
     async loadOpeningBalances(userId: string, companyId: string): Promise<OpeningBalancesData> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const saved = await client.query<StoredOpeningRow>(
-          `SELECT id, account_kind, provider, account, payer_user_id, currency, minor_units::text, as_of_date::text
-           FROM company_opening_balance
-           WHERE company_id = $1
-           ORDER BY account_kind, currency, account, as_of_date`,
+          `SELECT o.id, o.account_kind, o.provider, o.account, o.payer_user_id,
+                  o.party_id, cp.display_name AS party_name,
+                  o.currency, o.minor_units::text, o.as_of_date::text
+           FROM company_opening_balance o
+           LEFT JOIN company_party cp ON cp.company_id = o.company_id AND cp.id = o.party_id
+           WHERE o.company_id = $1
+           ORDER BY o.account_kind, o.currency, o.account, o.as_of_date`,
           [companyId],
         );
         const walletRows = await client.query<{
@@ -204,10 +212,7 @@ export function openingBalanceStore(database: Pool) {
       companyId: string,
       input: SaveOpeningBalanceInput,
     ): Promise<OpeningBalance> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "settings.manage")) {
-          throw new OpeningBalanceError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "settings.manage", async (client) => {
         if (!input || !isCurrency(input.currency)) {
           throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
         }
@@ -258,7 +263,7 @@ export function openingBalanceStore(database: Pool) {
                as_of_date = EXCLUDED.as_of_date,
                recorded_by = EXCLUDED.recorded_by,
                recorded_at = CURRENT_TIMESTAMP
-             RETURNING id, account_kind, provider, account, payer_user_id, currency, minor_units::text, as_of_date::text`,
+             RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text`,
             [
               randomUUID(),
               companyId,
@@ -274,12 +279,13 @@ export function openingBalanceStore(database: Pool) {
         }
 
         await requireUkLtd(client, companyId);
-        await lockLoanAccount(client, companyId, userId, input.currency);
+        const party = await resolveCompanyParty(client, companyId, userId, input.partyId);
+        await lockLoanAccount(client, companyId, party.id, input.currency);
         const existingLoan = await client.query<{ as_of_date: string }>(
           `SELECT as_of_date::text FROM company_opening_balance
-           WHERE company_id = $1 AND account_kind = 'director-loan' AND payer_user_id = $2 AND currency = $3
+           WHERE company_id = $1 AND account_kind = 'director-loan' AND party_id = $2 AND currency = $3
            FOR UPDATE`,
-          [companyId, userId, input.currency],
+          [companyId, party.id, input.currency],
         );
         if (existingLoan.rows[0]) {
           assertDatesAfterLock(
@@ -290,42 +296,41 @@ export function openingBalanceStore(database: Pool) {
         }
         const upserted = await client.query<StoredOpeningRow>(
           `INSERT INTO company_opening_balance
-             (id, company_id, account_kind, payer_user_id, currency, minor_units, as_of_date, recorded_by)
-           VALUES ($1,$2,'director-loan',$3,$4,$5,$6::date,$3)
-           ON CONFLICT (company_id, payer_user_id, currency) WHERE account_kind = 'director-loan'
+             (id, company_id, account_kind, payer_user_id, party_id, currency, minor_units, as_of_date, recorded_by)
+           VALUES ($1,$2,'director-loan',$3,$4,$5,$6,$7::date,$8)
+           ON CONFLICT (company_id, party_id, currency) WHERE account_kind = 'director-loan'
            DO UPDATE SET
              minor_units = EXCLUDED.minor_units,
              as_of_date = EXCLUDED.as_of_date,
              recorded_by = EXCLUDED.recorded_by,
              recorded_at = CURRENT_TIMESTAMP
-           RETURNING id, account_kind, provider, account, payer_user_id, currency, minor_units::text, as_of_date::text`,
+           RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency, minor_units::text, as_of_date::text`,
           [
             randomUUID(),
             companyId,
-            userId,
+            party.linkedUserId,
+            party.id,
             input.currency,
             parsed.minorUnits.toString(),
             input.asOfDate,
+            userId,
           ],
         );
-        await assertRepaymentsStayCovered(client, companyId, userId, input.currency);
-        return mapRow(upserted.rows[0] as StoredOpeningRow);
+        await assertRepaymentsStayCovered(client, companyId, party.id, input.currency);
+        return mapRow({ ...(upserted.rows[0] as StoredOpeningRow), party_name: party.displayName });
       });
     },
 
     async deleteOpeningBalance(userId: string, companyId: string, id: string): Promise<void> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "settings.manage")) {
-          throw new OpeningBalanceError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "settings.manage", async (client) => {
         // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
         const lockDate = await readCompanyLockDate(client, companyId);
         const peek = await client.query<{
           account_kind: "wallet" | "director-loan";
-          payer_user_id: string | null;
+          party_id: string | null;
           currency: Currency;
         }>(
-          "SELECT account_kind, payer_user_id, currency FROM company_opening_balance WHERE company_id = $1 AND id = $2",
+          "SELECT account_kind, party_id, currency FROM company_opening_balance WHERE company_id = $1 AND id = $2",
           [companyId, id],
         );
         const target = peek.rows[0];
@@ -335,16 +340,16 @@ export function openingBalanceStore(database: Pool) {
         if (target.account_kind === "director-loan") {
           await requireUkLtd(client, companyId);
         }
-        if (target.account_kind === "director-loan" && target.payer_user_id) {
-          await lockLoanAccount(client, companyId, target.payer_user_id, target.currency);
+        if (target.account_kind === "director-loan" && target.party_id) {
+          await lockLoanAccount(client, companyId, target.party_id, target.currency);
         }
         const existing = await client.query<{
           account_kind: "wallet" | "director-loan";
-          payer_user_id: string | null;
+          party_id: string | null;
           currency: Currency;
           as_of_date: string;
         }>(
-          "SELECT account_kind, payer_user_id, currency, as_of_date::text FROM company_opening_balance WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          "SELECT account_kind, party_id, currency, as_of_date::text FROM company_opening_balance WHERE company_id = $1 AND id = $2 FOR UPDATE",
           [companyId, id],
         );
         const row = existing.rows[0];
@@ -360,8 +365,8 @@ export function openingBalanceStore(database: Pool) {
           "DELETE FROM company_opening_balance WHERE company_id = $1 AND id = $2",
           [companyId, id],
         );
-        if (row.account_kind === "director-loan" && row.payer_user_id) {
-          await assertRepaymentsStayCovered(client, companyId, row.payer_user_id, row.currency);
+        if (row.account_kind === "director-loan" && row.party_id) {
+          await assertRepaymentsStayCovered(client, companyId, row.party_id, row.currency);
         }
       });
     },

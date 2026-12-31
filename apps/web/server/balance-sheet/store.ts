@@ -76,7 +76,7 @@ export async function queryBalanceSheetSnapshot(
       kind: "personal-expense",
       amount,
       ...(taxAmount ? { taxAmount } : {}),
-      payerId: row.paid_by,
+      payerId: row.party_id,
       source: {
         kind: "personal-expense",
         id: row.id,
@@ -109,7 +109,7 @@ export async function queryBalanceSheetSnapshot(
       events.push({
         kind: minor > 0n ? "opening-director-payable" : "opening-director-receivable",
         amount,
-        payerId: row.payer_user_id ?? undefined,
+        payerId: row.party_id ?? undefined,
         source: {
           kind: "opening-balance",
           id: row.id,

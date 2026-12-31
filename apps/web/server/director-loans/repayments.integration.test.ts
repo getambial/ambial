@@ -249,16 +249,38 @@ describe.skipIf(!databaseUrl)("Persistent director loan repayments", () => {
   it("constrains repayments to the transaction's company and exact positive minor units", async () => {
     const { companyId, input } = await setup();
     const foreignCompany = await company();
-    const insert = (targetCompany: string, units: string, before = "10000") =>
+    const partyFor = async (targetCompany: string) =>
+      (
+        await database.query<{ id: string }>(
+          "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+          [targetCompany],
+        )
+      ).rows[0]?.id;
+    const companyPartyId = await partyFor(companyId);
+    const foreignPartyId = await partyFor(foreignCompany);
+    const insert = (
+      targetCompany: string,
+      partyId: string | undefined,
+      units: string,
+      before = "10000",
+    ) =>
       database.query(
-        "INSERT INTO director_loan_repayment(company_id,transaction_id,evidence_hash,currency,minor_units,expected_before_minor_units,lender_user_id,approved_by) VALUES($1,$2,$3,'GBP',$4,$5,$6,$6)",
-        [targetCompany, input.transactionId, input.evidenceHash, units, before, user],
+        "INSERT INTO director_loan_repayment(company_id,transaction_id,evidence_hash,currency,minor_units,expected_before_minor_units,lender_user_id,party_id,approved_by) VALUES($1,$2,$3,'GBP',$4,$5,$6,$7,$6)",
+        [targetCompany, input.transactionId, input.evidenceHash, units, before, user, partyId],
       );
-    await expect(insert(foreignCompany, "3000")).rejects.toMatchObject({ code: "23503" });
+    await expect(insert(foreignCompany, foreignPartyId, "3000")).rejects.toMatchObject({
+      code: "23503",
+    });
     for (const units of ["0", "-1", "1.5"])
-      await expect(insert(companyId, units)).rejects.toMatchObject({ code: "23514" });
-    await expect(insert(companyId, "3000", "2999")).rejects.toMatchObject({ code: "23514" });
+      await expect(insert(companyId, companyPartyId, units)).rejects.toMatchObject({
+        code: "23514",
+      });
+    await expect(insert(companyId, companyPartyId, "3000", "2999")).rejects.toMatchObject({
+      code: "23514",
+    });
     await loans.recordDirectorLoanRepayment(user, companyId, input);
-    await expect(insert(companyId, "3000")).rejects.toMatchObject({ code: "23505" });
+    await expect(insert(companyId, companyPartyId, "3000")).rejects.toMatchObject({
+      code: "23505",
+    });
   });
 });

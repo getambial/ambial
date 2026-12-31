@@ -28,19 +28,19 @@ export async function reversePersonalExpense(
   // Acquire company FOR SHARE before advisory("director-loan") and child rows FOR UPDATE.
   const lockDate = await readCompanyLockDate(client, companyId);
   const expense = await client.query<{
-    paid_by: string;
+    party_id: string;
     currency: Currency;
     minor_units: string;
     expense_date: string;
   }>(
-    "SELECT paid_by, currency, minor_units::text, expense_date::text FROM personal_expense WHERE company_id = $1 AND id = $2",
+    "SELECT party_id, currency, minor_units::text, expense_date::text FROM personal_expense WHERE company_id = $1 AND id = $2",
     [companyId, input.expenseId],
   );
   const saved = expense.rows[0];
   if (!saved) throw new PersonalExpenseError("not-found", t("personalStore.unavailable"));
   if (saved.currency !== amount.currency || saved.minor_units !== amount.minorUnits.toString())
     throw new PersonalExpenseError("conflict", t("personalStore.reversalAmountChanged"));
-  await lockLoanAccount(client, companyId, saved.paid_by, saved.currency);
+  await lockLoanAccount(client, companyId, saved.party_id, saved.currency);
   await client.query(
     "SELECT id FROM personal_expense WHERE company_id = $1 AND id = $2 FOR UPDATE",
     [companyId, input.expenseId],

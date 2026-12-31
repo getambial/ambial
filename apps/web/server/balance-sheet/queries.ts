@@ -48,7 +48,7 @@ export type CreditNoteRow = {
 };
 type PersonalRow = {
   id: string;
-  paid_by: string;
+  party_id: string;
   supplier: string;
   expense_date: string;
   currency: Currency;
@@ -60,7 +60,7 @@ export type OpeningBalanceRow = {
   account_kind: "wallet" | "director-loan";
   provider: string | null;
   account: string | null;
-  payer_user_id: string | null;
+  party_id: string | null;
   currency: Currency;
   minor_units: string;
   as_of_date: string;
@@ -80,8 +80,8 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
   const bank = await client.query<BankRow>(
     `SELECT t.id, t.provider, t.account, t.source_file_hash, t.evidence_hash, t.imported_at, t.evidence,
        CASE WHEN e.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', e.evidence_hash, 'currency', e.currency, 'minor_units', e.minor_units, 'vat_minor_units', e.vat_minor_units) END AS expense,
-       CASE WHEN a.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', a.evidence_hash, 'currency', a.currency, 'minor_units', a.minor_units::text, 'payer_id', a.lender_user_id) END AS advance,
-       CASE WHEN r.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', r.evidence_hash, 'currency', r.currency, 'minor_units', r.minor_units::text, 'payer_id', r.lender_user_id) END AS repayment,
+       CASE WHEN a.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', a.evidence_hash, 'currency', a.currency, 'minor_units', a.minor_units::text, 'payer_id', a.party_id) END AS advance,
+       CASE WHEN r.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', r.evidence_hash, 'currency', r.currency, 'minor_units', r.minor_units::text, 'payer_id', r.party_id) END AS repayment,
        CASE WHEN m.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', m.evidence_hash, 'invoice_id', m.invoice_id) END AS payment,
        CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('evidence_hash', s.evidence_hash, 'kind', s.kind, 'currency', s.currency, 'minor_units', s.minor_units) END AS treatment,
        CASE WHEN sp.id IS NOT NULL THEN jsonb_build_object('evidence_hash', sp.evidence_hash, 'currency', sp.currency, 'minor_units', sp.net_minor_units::text) END AS "stripePayout"
@@ -115,14 +115,14 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
     [companyId, asOf],
   );
   const personal = await client.query<PersonalRow>(
-    `SELECT p.id, p.paid_by, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.vat_minor_units::text
+    `SELECT p.id, p.party_id, p.supplier, p.expense_date::text, p.currency, p.minor_units::text, p.vat_minor_units::text
      FROM personal_expense p WHERE p.company_id = $1 AND p.expense_date <= $2::date
        AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id)
      ORDER BY p.expense_date, p.id`,
     [companyId, asOf],
   );
   const openingBalances = await client.query<OpeningBalanceRow>(
-    `SELECT id, account_kind, provider, account, payer_user_id, currency, minor_units::text, as_of_date::text
+    `SELECT id, account_kind, provider, account, party_id, currency, minor_units::text, as_of_date::text
      FROM company_opening_balance
      WHERE company_id = $1 AND as_of_date <= $2::date
      ORDER BY as_of_date, id`,

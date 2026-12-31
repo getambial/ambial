@@ -400,10 +400,16 @@ describe.skipIf(!databaseUrl)(
         (t) => t.transactionId === "asym-in",
       );
       if (!lTx) throw new Error("Expected legacy loan tx");
+      const legacyPartyId = (
+        await database.query<{ id: string }>(
+          "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+          [legacyLoanCo.id],
+        )
+      ).rows[0]?.id;
       await database.query(
-        `INSERT INTO director_loan_advance (company_id, transaction_id, evidence_hash, currency, minor_units, lender_user_id, approved_by)
-         VALUES ($1, $2, $3, 'EUR', 50000, $4, $4)`,
-        [legacyLoanCo.id, lTx.id, lTx.evidenceHash, owner],
+        `INSERT INTO director_loan_advance (company_id, transaction_id, evidence_hash, currency, minor_units, lender_user_id, party_id, approved_by)
+         VALUES ($1, $2, $3, 'EUR', 50000, $4, $5, $4)`,
+        [legacyLoanCo.id, lTx.id, lTx.evidenceHash, owner, legacyPartyId],
       );
       await expect(
         settings.saveCompanySettings(owner, legacyLoanCo.id, {
@@ -1084,38 +1090,44 @@ describe.skipIf(!databaseUrl)(
       expect(vatReturn.entries.filter((e) => e.rateId === "uk-std-17-5")).toHaveLength(4);
 
       // 5) DB CHECK constraints & immutability triggers verified by exact constraint name across all 3 tables
+      const ownerPartyId = (
+        await database.query<{ id: string }>(
+          "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+          [company.id],
+        )
+      ).rows[0]?.id;
       await expect(
         database.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
-           ) VALUES ($1,$2,$3,$4,'h','Vendor','2026-04-12','GBP',1200,$5,'Test','uk-std-20',1000,200,0)`,
-          [randomUUID(), company.id, owner, randomUUID(), cat.id],
+           ) VALUES ($1,$2,$3,$3,$4,$5,'h','Vendor','2026-04-12','GBP',1200,$6,'Test','uk-std-20',1000,200,0)`,
+          [randomUUID(), company.id, owner, ownerPartyId, randomUUID(), cat.id],
         ),
       ).rejects.toMatchObject({ constraint: "personal_expense_vat_fields_all_or_none" });
 
       await expect(
         database.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
              vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,'h','Vendor','2026-04-12','GBP',1000,$5,'Test','uk-exempt',1000,0,0,'EXEMPT','Exempt','20','exempt',false)`,
-          [randomUUID(), company.id, owner, randomUUID(), cat.id],
+           ) VALUES ($1,$2,$3,$3,$4,$5,'h','Vendor','2026-04-12','GBP',1000,$6,'Test','uk-exempt',1000,0,0,'EXEMPT','Exempt','20','exempt',false)`,
+          [randomUUID(), company.id, owner, ownerPartyId, randomUUID(), cat.id],
         ),
       ).rejects.toMatchObject({ constraint: "personal_expense_vat_zero_treatment_percentage" });
 
       await expect(
         database.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
              vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,'h','Vendor','2026-04-12','GBP',1000,$5,'Test','uk-exempt',800,200,0,'EXEMPT','Exempt','0','exempt',false)`,
-          [randomUUID(), company.id, owner, randomUUID(), cat.id],
+           ) VALUES ($1,$2,$3,$3,$4,$5,'h','Vendor','2026-04-12','GBP',1000,$6,'Test','uk-exempt',800,200,0,'EXEMPT','Exempt','0','exempt',false)`,
+          [randomUUID(), company.id, owner, ownerPartyId, randomUUID(), cat.id],
         ),
       ).rejects.toMatchObject({ constraint: "personal_expense_vat_treatment_amounts_check" });
 
@@ -1205,10 +1217,6 @@ describe.skipIf(!databaseUrl)(
       try {
         await admin.query(`CREATE SCHEMA ${roleSchema}`);
         await migrate(roleDb);
-        // Temporarily widen the pre-PR4 owner-only check in this isolated test schema to verify viewer enforcement.
-        await roleDb.query(
-          "ALTER TABLE company_member DROP CONSTRAINT IF EXISTS company_member_role_check",
-        );
         const roleOwner = randomUUID();
         const roleViewer = randomUUID();
         await roleDb.query(

@@ -1,5 +1,5 @@
 import { t } from "@/i18n/server";
-import { type CompanyRole, hasCompanyPermission } from "../../lib/company-capabilities";
+import type { CompanyRole } from "../../lib/company-capabilities";
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -8,7 +8,7 @@ import { type Currency, type SerializedMoney, serializeMoney } from "@ambial/cor
 import type { Pool, PoolClient } from "pg";
 import { formatDate } from "../../lib/format";
 import { applyAutoApproveBankRules } from "../bank-rules/store";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { readCompanyLockDate } from "../period-locks/store";
 import type {
   CsvColumnMapping,
@@ -374,14 +374,11 @@ export async function queryStatementReport(
 }
 
 export function statementStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new StatementImportError("not-found", t("server.companyUnavailable")),
-  );
-  const readOnly = companyReadOnly(
-    database,
-    () => new StatementImportError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new StatementImportError("not-found", t("server.companyUnavailable"));
+  const forbidden = () =>
+    new StatementImportError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
+  const readOnly = companyReadOnly(database, unavailable);
 
   async function classify(
     client: PoolClient,
@@ -428,9 +425,6 @@ export function statementStore(database: Pool) {
     parsed: SerializedStatementRow[],
     fileHash: string,
   ): Promise<ImportResult> {
-    if (!hasCompanyPermission(role, "bookkeeping.write")) {
-      throw new StatementImportError("validation", t("server.insufficientPermission"));
-    }
     await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
     const rows = await classify(client, companyId, provider, parsed);
     const newRows = rows.filter((row) => row.status === "new");
@@ -489,7 +483,7 @@ export function statementStore(database: Pool) {
       companyId: string,
       input: string,
     ): Promise<CsvHeaderInspection> {
-      return scoped(userId, companyId, async () => {
+      return readOnly(userId, companyId, async () => {
         checkInputSize(input);
         try {
           return inspectBankCsv(input);
@@ -502,7 +496,7 @@ export function statementStore(database: Pool) {
       });
     },
     async preview(userId: string, companyId: string, input: string): Promise<StatementPreview> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const rows = await classify(client, companyId, "revolut", read(input));
         const newCount = rows.filter((row) => row.status === "new").length;
         return { fileHash: hash(input), rows, newCount, duplicateCount: rows.length - newCount };
@@ -514,7 +508,7 @@ export function statementStore(database: Pool) {
       input: string,
       mapping: CsvColumnMapping,
     ): Promise<StatementPreview> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const rows = await classify(client, companyId, "csv", readGeneric(input, mapping));
         const newCount = rows.filter((row) => row.status === "new").length;
         return {
@@ -531,7 +525,7 @@ export function statementStore(database: Pool) {
       input: string,
       fileHash: string,
     ): Promise<ImportResult> {
-      return scoped(userId, companyId, async (client, role) => {
+      return write(userId, companyId, "bookkeeping.write", async (client, role) => {
         const parsed = read(input);
         if (hash(input) !== fileHash)
           throw new StatementImportError("conflict", t("server.statementPreviewChanged"));
@@ -545,7 +539,7 @@ export function statementStore(database: Pool) {
       mapping: CsvColumnMapping,
       fileHash: string,
     ): Promise<ImportResult> {
-      return scoped(userId, companyId, async (client, role) => {
+      return write(userId, companyId, "bookkeeping.write", async (client, role) => {
         const parsed = readGeneric(input, mapping);
         if (genericFileHash(input, mapping) !== fileHash)
           throw new StatementImportError("conflict", t("server.statementPreviewChanged"));

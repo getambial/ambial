@@ -163,6 +163,8 @@ export default {
     "The authorised bank accounts did not match this existing feed. Connect it as a new feed instead.",
   oauthErrorAuthFailed:
     "Your bank rejected the Open Banking session. Check account permissions and try again.",
+  oauthErrorInsufficientPermission:
+    "You do not have permission to connect or renew bank feeds for this company.",
   oauthErrorUnsupportedAccounts:
     "No supported GBP, EUR or USD accounts were authorised on that bank.",
   oauthErrorConfig:

@@ -25,10 +25,10 @@ export async function requireLoanBusinessProfile(
 export async function lockLoanAccount(
   client: PoolClient,
   companyId: string,
-  userId: string,
+  partyId: string,
   currency: Currency,
 ) {
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-    JSON.stringify(["director-loan", companyId, userId, currency]),
+    JSON.stringify(["director-loan", companyId, partyId, currency]),
   ]);
 }

@@ -4,7 +4,6 @@ import "server-only";
 import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Currency } from "@ambial/core/money";
 import type { Pool } from "pg";
-import { hasCompanyPermission } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   ApprovedExpense,
@@ -14,7 +13,7 @@ import type {
   RecordExpensesInput,
 } from "../../lib/expenses";
 import type { SerializedStatementRow } from "../../lib/statement-import";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { isStatementPayment } from "../imports/statement-payment";
@@ -66,24 +65,17 @@ function validDate(value: string) {
   );
 }
 export function expenseStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
-  const scoped = companyTransaction(
-    database,
-    () => new ExpenseStoreError("not-found", t("server.companyUnavailable")),
-  );
-  const readOnly = companyReadOnly(
-    database,
-    () => new ExpenseStoreError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new ExpenseStoreError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new ExpenseStoreError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
+  const readOnly = companyReadOnly(database, unavailable);
   return {
     async recordExpense(
       userId: string,
       companyId: string,
       input: RecordExpenseInput,
     ): Promise<ApprovedExpense> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client, role) => {
         const expenseDescription = validateExpenseDetails(input);
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<{
@@ -152,24 +144,18 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       companyId: string,
       input: RecordExpensesInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
-        }
-        return recordExpenses(client, userId, companyId, input, role, registry);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client, role) =>
+        recordExpenses(client, userId, companyId, input, role, registry),
+      );
     },
     async changeExpenseCategories(
       userId: string,
       companyId: string,
       input: ChangeExpenseCategoriesInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
-        }
-        return changeExpenseCategories(client, userId, companyId, input);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        changeExpenseCategories(client, userId, companyId, input),
+      );
     },
     async countPendingReview(userId: string, companyId: string): Promise<number> {
       return readOnly(userId, companyId, async (client) => {
@@ -224,7 +210,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       companyId: string,
       period: { from: string; to: string },
     ): Promise<ExpenseReport> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         if (!validDate(period.from) || !validDate(period.to) || period.from > period.to)
           throw new ExpenseStoreError("validation", t("server.dateRangeInvalid"));
         const rows = await client.query<{

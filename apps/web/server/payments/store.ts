@@ -8,7 +8,7 @@ import type { Pool } from "pg";
 import type { MatchPaymentInput, PaymentCandidate } from "../../lib/payments";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 
@@ -55,10 +55,10 @@ function referenceMatches(reference: string, number: string) {
 }
 
 export function paymentStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new PaymentMatchError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new PaymentMatchError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new PaymentMatchError("validation", t("server.insufficientPermission"));
+  const readOnly = companyReadOnly(database, unavailable);
+  const write = companyWrite(database, unavailable, forbidden);
 
   return {
     async listPaymentCandidates(
@@ -66,7 +66,7 @@ export function paymentStore(database: Pool) {
       companyId: string,
       transactionId: string,
     ): Promise<PaymentCandidate[]> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const transaction = await client.query<PaymentTransaction>(
           "SELECT evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = $2",
           [companyId, transactionId],
@@ -119,7 +119,7 @@ export function paymentStore(database: Pool) {
     },
 
     async matchPayment(userId: string, companyId: string, input: MatchPaymentInput): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<PaymentTransaction>(
           "SELECT evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -213,7 +213,7 @@ export function paymentStore(database: Pool) {
       if (!reason || reason.length > MAX_REVERSAL_REASON_LENGTH) {
         throw new PaymentMatchError("validation", t("server.reversalReasonRequired"));
       }
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const lockDate = await readCompanyLockDate(client, companyId);
         const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
           "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",

@@ -21,7 +21,7 @@ export async function recordExpenses(
   userId: string,
   companyId: string,
   input: RecordExpensesInput,
-  role: CompanyRole = "owner",
+  role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
   if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())

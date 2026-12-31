@@ -190,4 +190,10 @@ export default {
   bankRuleOrderInvalid: "Bank rule order is invalid.",
   bankRuleOrderStale: "Bank rules changed before reordering. Refresh and try again.",
   insufficientPermission: "You do not have permission to make this change.",
+  partyUnavailable: "Choose an active director or counterparty for this company.",
+  partyRequired: "Choose a director or counterparty for this transaction.",
+  partyNameInvalid: "Enter a counterparty name between 1 and 120 characters.",
+  partyKindInvalid: "Choose a valid counterparty type.",
+  partyLinkedUserInvalid: "The linked user must be an active member of this company.",
+  partyLinkedUserConflict: "That user is already linked to another counterparty in this company.",
 } as const;

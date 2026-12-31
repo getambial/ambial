@@ -7,11 +7,7 @@ import type { Currency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import { isBusinessProfile } from "../../lib/business-profile";
-import {
-  type CompanyRole,
-  getCompanyCapabilities,
-  hasCompanyPermission,
-} from "../../lib/company-capabilities";
+import { type CompanyRole, getCompanyCapabilities } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import {
@@ -23,7 +19,7 @@ import {
   type ReverseBankExpenseInput,
   type ReverseBankTreatmentInput,
 } from "../../lib/treatments";
-import { companyTransaction } from "../company-transaction";
+import { companyWrite } from "../company-transaction";
 import { activeExpenseCategory, ExpenseStoreError } from "../expenses/approval";
 import { findActiveClassification } from "../imports/classification-guard";
 import { eligibleBankTreatments } from "../imports/statement-treatment";
@@ -92,9 +88,10 @@ export function bankTreatmentStore(
   database: Pool,
   registry: CountryPackRegistry = countryPackRegistry,
 ) {
-  const scoped = companyTransaction(
+  const write = companyWrite(
     database,
     () => new BankTreatmentError("not-found", t("server.companyUnavailable")),
+    () => new BankTreatmentError("validation", t("server.insufficientPermission")),
   );
 
   return {
@@ -103,10 +100,7 @@ export function bankTreatmentStore(
       companyId: string,
       input: RecordBankTreatmentInput,
     ): Promise<BankTreatment> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankTreatmentError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client, role) => {
         if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim()) {
           throw new BankTreatmentError("validation", t("server.treatmentApprovalRequired"));
         }
@@ -280,10 +274,7 @@ export function bankTreatmentStore(
       companyId: string,
       input: ReverseBankTreatmentInput,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankTreatmentError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const reason = validateReason(input?.reason);
         if (
           typeof input?.transactionId !== "string" ||
@@ -348,10 +339,7 @@ export function bankTreatmentStore(
       companyId: string,
       input: ReverseBankExpenseInput,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankTreatmentError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const reason = validateReason(input?.reason);
         if (
           typeof input?.transactionId !== "string" ||

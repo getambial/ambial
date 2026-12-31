@@ -16,6 +16,7 @@ import {
 } from "../lib/financial-year";
 import type { VatSettings } from "../lib/vat";
 import { seedCompanyCategories } from "./categories/seed";
+import { seedInitialCompanyParty } from "./parties/store";
 
 export type Company = {
   id: string;
@@ -125,6 +126,13 @@ export function companyStore(database: Pool, registry: CountryPackRegistry = cou
           [company.id, userId],
         );
         await seedCompanyCategories(connection, company.id, company.businessProfile, registry);
+        await seedInitialCompanyParty(
+          connection,
+          company.id,
+          userId,
+          company.businessProfile,
+          registry,
+        );
         await connection.query("COMMIT");
         return company;
       } catch (error) {

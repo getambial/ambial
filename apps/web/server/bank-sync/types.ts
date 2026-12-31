@@ -19,6 +19,7 @@ export type OAuthCallbackErrorReason =
   | "invalid_callback"
   | "account_mismatch"
   | "auth_failed"
+  | "insufficient_permission"
   | "unsupported_accounts"
   | "config_error"
   | "unexpected";

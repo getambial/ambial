@@ -1,0 +1,1392 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { createMoney } from "@ambial/core/money";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { migrate } from "../scripts/migrate.mjs";
+import { balanceSheetStore } from "./balance-sheet/store";
+import { bankRuleStore } from "./bank-rules/store";
+import { bankSyncStore } from "./bank-sync/store";
+import type {
+  BankConnectorRegistryMap,
+  OAuthBankTransactionConnector,
+  TokenBankTransactionConnector,
+} from "./bank-sync/types";
+import { categoryStore } from "./categories/store";
+import { companyStore } from "./company-store";
+import { directorLoanStore } from "./director-loans/store";
+import { expenseStore } from "./expenses/store";
+import { statementStore } from "./imports/statement-store";
+import { invoiceStore } from "./invoice-store";
+import { openingBalanceStore } from "./opening-balances/store";
+import { partyStore } from "./parties/store";
+import { paymentStore } from "./payments/store";
+import { periodLockStore } from "./period-locks/store";
+import { personalExpenseStore } from "./personal-expenses/store";
+import type { ReceiptBlobStore } from "./receipts/blob-store";
+import { receiptStore } from "./receipts/store";
+import { stripePayoutStore } from "./stripe-payouts/store";
+import { bankTreatmentStore } from "./treatments/store";
+
+vi.mock("server-only", () => ({}));
+
+const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
+const REVOLUT_HEADER =
+  "Date completed (UTC),ID,Type,State,Description,Reference,Account,Orig currency,Orig amount,Payment currency,Amount,Total amount,Fee,Fee currency,Balance,Exchange rate";
+
+const TEST_ENCRYPTION_SECRET = "test-pr4-bank-sync-encryption-secret-32chars!";
+
+const SELLER = {
+  name: "Meridian Advisory Ltd",
+  addressLine1: "14 Bishopsgate",
+  addressLine2: "",
+  city: "London",
+  postalCode: "EC2N 4BQ",
+  country: "United Kingdom",
+  email: "billing@meridian.test",
+  companyNumber: "12345678",
+};
+
+const BUYER = {
+  id: "buyer-acme-1",
+  name: "Acme Client Ltd",
+  addressLine1: "22 Baker Street",
+  addressLine2: "",
+  city: "London",
+  postalCode: "NW1 6XE",
+  country: "United Kingdom",
+  email: "ap@acme.test",
+};
+
+function makeRevolutCsv(
+  rows: Array<{
+    date: string;
+    id: string;
+    type: string;
+    desc: string;
+    amount: string;
+    balance: string;
+    currency?: string;
+    account?: string;
+  }>,
+) {
+  return [
+    REVOLUT_HEADER,
+    ...[...rows].reverse().map((row) => {
+      const ccy = row.currency ?? "GBP";
+      const acc = row.account ?? `Main ${ccy}`;
+      return `${row.date},${row.id},${row.type},COMPLETED,${row.desc},,${acc},${ccy},${row.amount},${ccy},${row.amount},${row.amount},0.00,${ccy},${row.balance},`;
+    }),
+  ].join("\n");
+}
+
+function pdfFile(name: string, label: string) {
+  return new File([Buffer.from(`%PDF-1.4\n${label}\n%%EOF`)], name, { type: "application/pdf" });
+}
+
+function must<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`Expected ${label}`);
+  return value;
+}
+
+describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisation", () => {
+  const schema = `parties_auth_${randomUUID().replaceAll("-", "")}`;
+  let admin: Pool;
+  let db: Pool;
+
+  beforeAll(async () => {
+    admin = new Pool({ connectionString: databaseUrl });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    db = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
+    await migrate(db);
+  });
+
+  afterAll(async () => {
+    await db?.end();
+    await admin?.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin?.end();
+  });
+
+  async function seedUser(pool: Pool, name: string, emailPrefix: string) {
+    const id = randomUUID();
+    await pool.query(
+      'INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+      [id, name, `${emailPrefix}-${id.slice(0, 8)}@example.test`],
+    );
+    return id;
+  }
+
+  async function addMember(
+    pool: Pool,
+    companyId: string,
+    userId: string,
+    role: "owner" | "accountant" | "bookkeeper" | "viewer",
+  ) {
+    await pool.query("INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, $3)", [
+      companyId,
+      userId,
+      role,
+    ]);
+  }
+
+  it("manages company_party lifecycle, uniqueness, archiving, and settings.manage gating", async () => {
+    const owner = await seedUser(db, "Alice Owner", "owner");
+    const director2 = await seedUser(db, "Bob Director", "dir2");
+    const accountant = await seedUser(db, "Carol Accountant", "acc");
+    const bookkeeper = await seedUser(db, "Dan Bookkeeper", "bk");
+    const viewer = await seedUser(db, "Eve Viewer", "vw");
+    const outsider = await seedUser(db, "Frank Outsider", "out");
+
+    const companies = companyStore(db);
+    const parties = partyStore(db);
+
+    const ltd = await companies.createCompany(owner, "Meridian Advisory Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const sole = await companies.createCompany(owner, "Alice Studio", {
+      countryCode: "GB",
+      businessType: "uk-sole-trader",
+    });
+    await addMember(db, ltd.id, director2, "owner");
+    await addMember(db, ltd.id, accountant, "accountant");
+    await addMember(db, ltd.id, bookkeeper, "bookkeeper");
+    await addMember(db, ltd.id, viewer, "viewer");
+
+    // Auto-seeded owner party matches entity kind
+    const ltdParties = await parties.listParties(owner, ltd.id);
+    expect(ltdParties).toHaveLength(1);
+    expect(ltdParties[0]).toMatchObject({
+      kind: "director",
+      displayName: "Alice Owner",
+      linkedUserId: owner,
+      archived: false,
+    });
+    const soleParties = await parties.listParties(owner, sole.id);
+    expect(soleParties).toHaveLength(1);
+    expect(soleParties[0]).toMatchObject({
+      kind: "owner",
+      displayName: "Alice Owner",
+      linkedUserId: owner,
+    });
+
+    // Owner creates linked director, non-user director, shareholder, and employee
+    const linkedDir = await parties.createParty(owner, ltd.id, {
+      kind: "director",
+      displayName: "Bob Director",
+      linkedUserId: director2,
+    });
+    const unlinkedDir = await parties.createParty(owner, ltd.id, {
+      kind: "director",
+      displayName: "Grace External Director",
+      linkedUserId: null,
+    });
+    const employee = await parties.createParty(owner, ltd.id, {
+      kind: "employee",
+      displayName: "Henry Staff",
+    });
+    expect(unlinkedDir.linkedUserId).toBeNull();
+    expect(employee.kind).toBe("employee");
+
+    // Validation & uniqueness invariants
+    await expect(
+      parties.createParty(owner, ltd.id, { kind: "director", displayName: "   " }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      parties.createParty(owner, ltd.id, {
+        kind: "director",
+        displayName: "Outsider",
+        linkedUserId: outsider,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      parties.createParty(owner, ltd.id, {
+        kind: "shareholder",
+        displayName: "Duplicate Bob",
+        linkedUserId: director2,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Update displayName, kind, unlink, and archive
+    const updated = await parties.updateParty(owner, ltd.id, linkedDir.id, {
+      displayName: "Robert Director",
+      kind: "shareholder",
+      linkedUserId: null,
+      archived: true,
+    });
+    expect(updated).toMatchObject({
+      id: linkedDir.id,
+      displayName: "Robert Director",
+      kind: "shareholder",
+      linkedUserId: null,
+      archived: true,
+    });
+    // Default list omits archived; includeArchived returns them
+    const activeOnly = await parties.listParties(viewer, ltd.id);
+    expect(activeOnly.some((p) => p.id === linkedDir.id)).toBe(false);
+    const withArchived = await parties.listParties(viewer, ltd.id, { includeArchived: true });
+    expect(withArchived.some((p) => p.id === linkedDir.id)).toBe(true);
+
+    // Cross-company update rejected
+    await expect(
+      parties.updateParty(owner, sole.id, unlinkedDir.id, { displayName: "Hijack" }),
+    ).rejects.toMatchObject({ code: "not-found" });
+
+    // Non-owner roles can read parties, cannot mutate them
+    for (const nonOwner of [accountant, bookkeeper, viewer]) {
+      expect(await parties.listParties(nonOwner, ltd.id)).toHaveLength(3);
+      await expect(
+        parties.createParty(nonOwner, ltd.id, { kind: "director", displayName: "Blocked" }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        parties.updateParty(nonOwner, ltd.id, unlinkedDir.id, { displayName: "Blocked" }),
+      ).rejects.toMatchObject({ code: "validation" });
+    }
+  });
+
+  it("separates bookkeeping actors from accounting counterparties across loans, personal expenses, opening balances, balance sheet, and concurrency", async () => {
+    const owner = await seedUser(db, "Alice Director", "sep-owner");
+    const bookkeeper = await seedUser(db, "Ben Bookkeeper", "sep-bk");
+
+    const companies = companyStore(db);
+    const categories = categoryStore(db);
+    const parties = partyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const personal = personalExpenseStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const balanceSheets = balanceSheetStore(db);
+
+    const co = await companies.createCompany(owner, "Two Directors Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    await addMember(db, co.id, bookkeeper, "bookkeeper");
+    const [aliceParty] = await parties.listParties(owner, co.id);
+    if (!aliceParty) throw new Error("Expected seeded owner party");
+    const seededCats = (await categories.loadCategories(owner, co.id)).items;
+    const travelCat = must(
+      seededCats.find((c) => c.id === "travel") ?? seededCats[0],
+      "travel category",
+    );
+    const subCat = must(
+      seededCats.find((c) => c.id === "subscriptions") ?? seededCats[1],
+      "subscriptions category",
+    );
+    const officeCat = must(
+      seededCats.find((c) => c.id === "office") ?? seededCats[0],
+      "office category",
+    );
+
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-04-01",
+        id: "sep-adv-1",
+        type: "TOPUP",
+        desc: "Alice loan in",
+        amount: "100.00",
+        balance: "100.00",
+      },
+      {
+        date: "2026-04-05",
+        id: "sep-rep-1",
+        type: "TRANSFER",
+        desc: "Repay Alice",
+        amount: "-40.00",
+        balance: "60.00",
+      },
+      {
+        date: "2026-04-06",
+        id: "sep-adv-2",
+        type: "TOPUP",
+        desc: "Non-user director loan in",
+        amount: "200.00",
+        balance: "260.00",
+      },
+      {
+        date: "2026-04-07",
+        id: "sep-rep-2",
+        type: "TRANSFER",
+        desc: "Repay non-user director",
+        amount: "-50.00",
+        balance: "210.00",
+      },
+      {
+        date: "2026-04-08",
+        id: "sep-race-1",
+        type: "TRANSFER",
+        desc: "Concurrent repay 1",
+        amount: "-100.00",
+        balance: "110.00",
+      },
+      {
+        date: "2026-04-08",
+        id: "sep-race-2",
+        type: "TRANSFER",
+        desc: "Concurrent repay 2",
+        amount: "-100.00",
+        balance: "10.00",
+      },
+    ]);
+    const preview = await statements.preview(bookkeeper, co.id, csv);
+    await statements.confirm(bookkeeper, co.id, csv, preview.fileHash);
+    const txs = await statements.listTransactions(bookkeeper, co.id);
+    const txById = (sourceId: string) => {
+      const found = txs.find((t) => t.transactionId === sourceId);
+      if (!found) throw new Error(`Missing tx ${sourceId}`);
+      return found;
+    };
+
+    // 1) Single active director: bookkeeper omits partyId -> resolves unambiguously to Alice, NOT bookkeeper
+    const adv1 = txById("sep-adv-1");
+    await loans.recordDirectorLoan(bookkeeper, co.id, {
+      transactionId: adv1.id,
+      evidenceHash: adv1.evidenceHash,
+    });
+    const advRow = await db.query<{
+      party_id: string;
+      lender_user_id: string | null;
+      approved_by: string;
+    }>(
+      "SELECT party_id, lender_user_id, approved_by FROM director_loan_advance WHERE company_id = $1 AND transaction_id = $2",
+      [co.id, adv1.id],
+    );
+    expect(advRow.rows[0]).toEqual({
+      party_id: aliceParty.id,
+      lender_user_id: owner,
+      approved_by: bookkeeper,
+    });
+
+    // Bookkeeper records personal expense without partyId -> resolves to Alice; recorded_by = bookkeeper
+    const peApprovalId = randomUUID();
+    const pe1 = await personal.recordPersonalExpense(bookkeeper, co.id, {
+      approvalId: peApprovalId,
+      supplier: "Trainline",
+      date: "2026-04-03",
+      amount: { currency: "GBP", minorUnits: "2000" },
+      category: travelCat.id,
+      categoryName: travelCat.name,
+      purpose: "Client visit",
+      receiptId: null,
+    });
+    expect(pe1.partyId).toBe(aliceParty.id);
+    expect(pe1.paidByName).toBe("Alice Director");
+    const peDb = await db.query<{
+      party_id: string;
+      paid_by: string | null;
+      recorded_by: string;
+    }>("SELECT party_id, paid_by, recorded_by FROM personal_expense WHERE id = $1", [pe1.id]);
+    expect(peDb.rows[0]).toEqual({
+      party_id: aliceParty.id,
+      paid_by: owner,
+      recorded_by: bookkeeper,
+    });
+
+    // Idempotent retry by same bookkeeper succeeds
+    const pe1Retry = await personal.recordPersonalExpense(bookkeeper, co.id, {
+      approvalId: peApprovalId,
+      supplier: "Trainline",
+      date: "2026-04-03",
+      amount: { currency: "GBP", minorUnits: "2000" },
+      category: travelCat.id,
+      categoryName: travelCat.name,
+      purpose: "Client visit",
+      receiptId: null,
+    });
+    expect(pe1Retry.id).toBe(pe1.id);
+
+    // Bookkeeper previews & records repayment without partyId -> sees Alice's £120.00 balance
+    const rep1 = txById("sep-rep-1");
+    const repPreview = await loans.previewDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: rep1.id,
+      evidenceHash: rep1.evidenceHash,
+    });
+    expect(repPreview).toEqual({
+      before: { currency: "GBP", minorUnits: "12000" },
+      repayment: { currency: "GBP", minorUnits: "4000" },
+      after: { currency: "GBP", minorUnits: "8000" },
+      eligible: true,
+    });
+    await loans.recordDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: rep1.id,
+      evidenceHash: rep1.evidenceHash,
+      expectedBefore: { currency: "GBP", minorUnits: "12000" },
+    });
+
+    // 2) Add a second director with NO user account (linkedUserId = null)
+    const externalDir = await parties.createParty(owner, co.id, {
+      kind: "director",
+      displayName: "Non-User Director B",
+      linkedUserId: null,
+    });
+
+    // Retrying same personal expense approvalId with a DIFFERENT partyId raises conflict
+    await expect(
+      personal.recordPersonalExpense(bookkeeper, co.id, {
+        approvalId: peApprovalId,
+        partyId: externalDir.id,
+        supplier: "Trainline",
+        date: "2026-04-03",
+        amount: { currency: "GBP", minorUnits: "2000" },
+        category: travelCat.id,
+        categoryName: travelCat.name,
+        purpose: "Client visit",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Now that 2 active directors exist, bookkeeper omitting partyId MUST fail closed
+    const adv2 = txById("sep-adv-2");
+    await expect(
+      loans.recordDirectorLoan(bookkeeper, co.id, {
+        transactionId: adv2.id,
+        evidenceHash: adv2.evidenceHash,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      personal.recordPersonalExpense(bookkeeper, co.id, {
+        approvalId: randomUUID(),
+        supplier: "Coffee Co",
+        date: "2026-04-06",
+        amount: { currency: "GBP", minorUnits: "1000" },
+        category: travelCat.id,
+        categoryName: travelCat.name,
+        purpose: "Ambiguous director",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Explicit partyId for non-user Director B works end-to-end with NULL lender_user_id / paid_by
+    await loans.recordDirectorLoan(bookkeeper, co.id, {
+      transactionId: adv2.id,
+      evidenceHash: adv2.evidenceHash,
+      partyId: externalDir.id,
+    });
+    const adv2Db = await db.query<{
+      party_id: string;
+      lender_user_id: string | null;
+      approved_by: string;
+    }>(
+      "SELECT party_id, lender_user_id, approved_by FROM director_loan_advance WHERE company_id = $1 AND transaction_id = $2",
+      [co.id, adv2.id],
+    );
+    expect(adv2Db.rows[0]).toEqual({
+      party_id: externalDir.id,
+      lender_user_id: null,
+      approved_by: bookkeeper,
+    });
+
+    const peB = await personal.recordPersonalExpense(bookkeeper, co.id, {
+      approvalId: randomUUID(),
+      partyId: externalDir.id,
+      supplier: "Cloud Host",
+      date: "2026-04-06",
+      amount: { currency: "GBP", minorUnits: "3000" },
+      category: subCat.id,
+      categoryName: subCat.name,
+      purpose: "Director B card",
+      receiptId: null,
+    });
+    expect(peB.partyId).toBe(externalDir.id);
+    expect(peB.paidByName).toBe("Non-User Director B");
+
+    const rep2 = txById("sep-rep-2");
+    await loans.recordDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: rep2.id,
+      evidenceHash: rep2.evidenceHash,
+      partyId: externalDir.id,
+      expectedBefore: { currency: "GBP", minorUnits: "23000" },
+    });
+
+    // 3) Opening balances per party + Balance Sheet separation (payables vs receivables)
+    // Alice currently owed £80.00; add +£20.00 opening -> £100.00 payable
+    // Director B currently owed £180.00 with a £50 repayment; trying to set -£300 opening would violate
+    // repayment coverage so it must be rejected with conflict.
+    await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "director-loan",
+      partyId: aliceParty.id,
+      asOfDate: "2026-03-31",
+      currency: "GBP",
+      amount: "20.00",
+    });
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        partyId: externalDir.id,
+        asOfDate: "2026-03-31",
+        currency: "GBP",
+        amount: "-300.00",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Director C (non-user) owes the company £120.00 (overdrawn DLA opening balance -£120.00)
+    const overdrawnDir = await parties.createParty(owner, co.id, {
+      kind: "director",
+      displayName: "Overdrawn Director C",
+      linkedUserId: null,
+    });
+    await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "director-loan",
+      partyId: overdrawnDir.id,
+      asOfDate: "2026-03-31",
+      currency: "GBP",
+      amount: "-120.00",
+    });
+
+    const sheet = await balanceSheets.loadBalanceSheet(owner, co.id, "2026-04-07");
+    expect(sheet.currencies).toEqual(["GBP"]);
+    expect(sheet.issues).toEqual([]);
+    const directorReceivable = sheet.lines.find((line) => line.account === "director-receivable");
+    const directorPayable = sheet.lines.find((line) => line.account === "director-payable");
+    // Director C net (-£120) -> receivable asset of £120.00
+    // Alice (+£100) + Director B (+£180) -> payable liability of £280.00 (never netted against Director C!)
+    expect(directorReceivable?.amount).toEqual({
+      currency: "GBP",
+      minorUnits: "12000",
+    });
+    expect(directorPayable?.amount).toEqual({
+      currency: "GBP",
+      minorUnits: "28000",
+    });
+
+    // 4) Concurrent repayments by TWO different actors (owner + bookkeeper) targeting the SAME partyId
+    //    must serialise on (companyId, partyId, currency) so only one succeeds against Alice's £100.00!
+    const race1 = txById("sep-race-1");
+    const race2 = txById("sep-race-2");
+    const raceOutcomes = await Promise.allSettled([
+      loans.recordDirectorLoanRepayment(owner, co.id, {
+        transactionId: race1.id,
+        evidenceHash: race1.evidenceHash,
+        partyId: aliceParty.id,
+        expectedBefore: { currency: "GBP", minorUnits: "10000" },
+      }),
+      loans.recordDirectorLoanRepayment(bookkeeper, co.id, {
+        transactionId: race2.id,
+        evidenceHash: race2.evidenceHash,
+        partyId: aliceParty.id,
+        expectedBefore: { currency: "GBP", minorUnits: "10000" },
+      }),
+    ]);
+    expect(raceOutcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(raceOutcomes.filter((r) => r.status === "rejected")).toHaveLength(1);
+
+    // 5) Archiving Director B blocks NEW bookings for them while keeping history visible & reversals allowed
+    await parties.updateParty(owner, co.id, externalDir.id, { archived: true });
+    await expect(
+      personal.recordPersonalExpense(bookkeeper, co.id, {
+        approvalId: randomUUID(),
+        partyId: externalDir.id,
+        supplier: "Blocked Co",
+        date: "2026-04-09",
+        amount: { currency: "GBP", minorUnits: "1500" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Archived director",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        partyId: externalDir.id,
+        asOfDate: "2026-03-31",
+        currency: "GBP",
+        amount: "1.00",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Report still shows archived Director B's historical entries
+    const report = await loans.loadDirectorLoanReport(owner, co.id, "2026-04-30");
+    expect(report.entries.some((e) => e.partyId === externalDir.id)).toBe(true);
+    // Reversal of existing entry for archived Director B still works
+    await personal.reversePersonalExpense(bookkeeper, co.id, {
+      expenseId: peB.id,
+      amount: peB.amount,
+      reason: "Correction after archiving",
+    });
+  });
+
+  it("enforces the full 4-role permission matrix across all write stores, external I/O pre-flights, and scheduled sync demotion", async () => {
+    const owner = await seedUser(db, "Matrix Owner", "mx-owner");
+    const accountant = await seedUser(db, "Matrix Accountant", "mx-acc");
+    const bookkeeper = await seedUser(db, "Matrix Bookkeeper", "mx-bk");
+    const viewer = await seedUser(db, "Matrix Viewer", "mx-vw");
+
+    const companies = companyStore(db);
+    const categories = categoryStore(db);
+    const parties = partyStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const periodLocks = periodLockStore(db);
+    const statements = statementStore(db);
+    const expenses = expenseStore(db);
+    const treatments = bankTreatmentStore(db);
+    const invoices = invoiceStore(db);
+    const payments = paymentStore(db);
+    const stripePayouts = stripePayoutStore(db);
+    const bankRules = bankRuleStore(db);
+    const loans = directorLoanStore(db);
+    const personal = personalExpenseStore(db);
+
+    const blobPut = vi.fn().mockResolvedValue(undefined);
+    const blobGet = vi.fn().mockResolvedValue(Buffer.from("%PDF-1.4\nBlob\n%%EOF"));
+    const mockBlobStore: ReceiptBlobStore = {
+      prefix: "test",
+      put: blobPut,
+      get: blobGet,
+    };
+    const receipts = receiptStore(db, mockBlobStore);
+
+    const tokenValidateSpy = vi.fn().mockResolvedValue({
+      displayName: "Mock Bank",
+      principalId: "principal-1",
+      accounts: [
+        {
+          externalAccountId: "ext-acc-1",
+          accountName: "Mock Current",
+          currency: "GBP" as const,
+          latestBalanceMinorUnits: 50000n,
+        },
+      ],
+    });
+    const tokenSyncSpy = vi.fn().mockResolvedValue({
+      transactions: [
+        {
+          externalId: "sync-tx-1",
+          completedDate: "2026-04-12",
+          amount: createMoney(-1500n, "GBP"),
+          description: "Synced SaaS",
+          reference: "SYNC1",
+        },
+      ],
+      latestBalanceMinorUnits: 48500n,
+    });
+    const mockTokenConnector: TokenBankTransactionConnector = {
+      descriptor: {
+        id: "starling",
+        name: "Mock Starling",
+        authKind: "token",
+        dataKind: "bank-transactions",
+        available: true,
+        setupHint: "",
+        docsUrl: "",
+      },
+      authKind: "token",
+      dataKind: "bank-transactions",
+      statementProvider: "starling",
+      validateAndDiscover: tokenValidateSpy,
+      syncAccount: tokenSyncSpy,
+    };
+    const oauthListSpy = vi.fn().mockResolvedValue([]);
+    const oauthStartSpy = vi.fn().mockResolvedValue({
+      authUrl: "https://bank.example.test/auth",
+      state: "unused",
+    });
+    const mockOAuthConnector: OAuthBankTransactionConnector = {
+      descriptor: {
+        id: "enable-banking",
+        name: "Mock Open Banking",
+        authKind: "oauth",
+        dataKind: "bank-transactions",
+        available: true,
+        setupHint: "",
+        docsUrl: "",
+      },
+      authKind: "oauth",
+      dataKind: "bank-transactions",
+      statementProvider: "enable-banking",
+      listInstitutions: oauthListSpy,
+      startAuthorization: oauthStartSpy,
+      completeAuthorization: vi.fn(),
+      syncAccount: vi.fn(),
+    };
+    const registry: BankConnectorRegistryMap = {
+      starling: mockTokenConnector,
+      "enable-banking": mockOAuthConnector,
+    };
+    let clock = new Date("2026-04-15T10:00:00Z");
+    const bankSync = bankSyncStore(db, {
+      registry,
+      encryptionSecret: TEST_ENCRYPTION_SECRET,
+      appBaseUrl: "https://ambial.example.test",
+      now: () => clock,
+    });
+
+    const co = await companies.createCompany(owner, "Role Matrix Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    await addMember(db, co.id, accountant, "accountant");
+    await addMember(db, co.id, bookkeeper, "bookkeeper");
+    await addMember(db, co.id, viewer, "viewer");
+
+    // Seed baseline data as owner
+    const matrixCats = (await categories.loadCategories(owner, co.id)).items;
+    const subCat = must(
+      matrixCats.find((c) => c.id === "subscriptions") ?? matrixCats[0],
+      "subscriptions category",
+    );
+    const officeCat = must(
+      matrixCats.find((c) => c.id === "office") ?? matrixCats[1],
+      "office category",
+    );
+
+    await invoices.saveSeller(owner, co.id, SELLER);
+    const seedCsv = makeRevolutCsv([
+      {
+        date: "2026-04-02",
+        id: "mx-exp-1",
+        type: "CARD_PAYMENT",
+        desc: "Hosting",
+        amount: "-50.00",
+        balance: "950.00",
+      },
+      {
+        date: "2026-04-03",
+        id: "mx-exp-2",
+        type: "CARD_PAYMENT",
+        desc: "Domain",
+        amount: "-25.00",
+        balance: "925.00",
+      },
+      {
+        date: "2026-04-04",
+        id: "mx-in-1",
+        type: "TRANSFER",
+        desc: "Client payment",
+        amount: "120.00",
+        balance: "1045.00",
+      },
+      {
+        date: "2026-04-05",
+        id: "mx-loan-1",
+        type: "TOPUP",
+        desc: "Director funding",
+        amount: "300.00",
+        balance: "1345.00",
+      },
+    ]);
+    const seedPrev = await statements.preview(owner, co.id, seedCsv);
+    await statements.confirm(owner, co.id, seedCsv, seedPrev.fileHash);
+    const txs = await statements.listTransactions(owner, co.id);
+    const txExp1 = must(
+      txs.find((t) => t.transactionId === "mx-exp-1"),
+      "txExp1",
+    );
+    const txExp2 = must(
+      txs.find((t) => t.transactionId === "mx-exp-2"),
+      "txExp2",
+    );
+    const txIn1 = must(
+      txs.find((t) => t.transactionId === "mx-in-1"),
+      "txIn1",
+    );
+    const txLoan1 = must(
+      txs.find((t) => t.transactionId === "mx-loan-1"),
+      "txLoan1",
+    );
+
+    await expenses.recordExpense(owner, co.id, {
+      transactionId: txExp1.id,
+      evidenceHash: txExp1.evidenceHash,
+      category: subCat.id,
+      categoryName: subCat.name,
+    });
+    const draft = await invoices.createDraft(owner, co.id, {
+      seller: SELLER,
+      customer: BUYER.name,
+      buyer: BUYER,
+      description: "Consulting",
+      amount: "120.00",
+      currency: "GBP",
+      issueDate: "2026-04-01",
+      dueDate: "2026-04-30",
+    });
+    const issued = await invoices.issue(owner, co.id, draft.id, draft.version, draft.invoice);
+    const existingRule = await bankRules.createBankRule(owner, co.id, {
+      name: "Hosting Rule",
+      enabled: true,
+      autoApprove: false,
+      matchField: "description",
+      matchOperator: "contains",
+      matchValue: "Hosting",
+      categoryId: subCat.id,
+    });
+    const existingReceipt = await receipts.uploadReceipt(
+      owner,
+      co.id,
+      pdfFile("owner-seed.pdf", "Owner Seed"),
+    );
+    const existingPersonal = await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: randomUUID(),
+      supplier: "Owner Shop",
+      date: "2026-04-02",
+      amount: { currency: "GBP", minorUnits: "1500" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Pens",
+      receiptId: null,
+    });
+    const { connection } = await bankSync.connectTokenFeed(owner, co.id, {
+      connectorId: "starling",
+      token: "starling-secret-token",
+    });
+    tokenValidateSpy.mockClear();
+    blobPut.mockClear();
+
+    // 1) VIEWER: rejected on EVERY write across EVERY store (and zero external I/O!)
+    const freshCsv = makeRevolutCsv([
+      {
+        date: "2026-04-10",
+        id: "mx-viewer-blocked",
+        type: "CARD_PAYMENT",
+        desc: "Blocked",
+        amount: "-10.00",
+        balance: "900.00",
+      },
+    ]);
+    const freshPrev = await statements.preview(viewer, co.id, freshCsv);
+    await expect(
+      categories.saveCompanySettings(viewer, co.id, { reportingCurrency: "EUR" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      parties.createParty(viewer, co.id, { kind: "director", displayName: "Viewer Dir" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      openingBalances.saveOpeningBalance(viewer, co.id, {
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Main GBP",
+        asOfDate: "2026-03-31",
+        currency: "GBP",
+        amount: "10.00",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      periodLocks.updateLockDate(viewer, co.id, { lockDate: "2026-03-31" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(invoices.saveSeller(viewer, co.id, SELLER)).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(invoices.saveCustomer(viewer, co.id, BUYER)).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(
+      invoices.createDraft(viewer, co.id, {
+        seller: SELLER,
+        customer: BUYER.name,
+        buyer: BUYER,
+        description: "Blocked",
+        amount: "50.00",
+        currency: "GBP",
+        issueDate: "2026-04-10",
+        dueDate: "2026-05-10",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      invoices.voidInvoice(viewer, co.id, issued.id, issued.version, "Blocked"),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      invoices.issueCreditNote(viewer, co.id, issued.id, issued.version, {
+        issueDate: "2026-04-10",
+        reason: "Blocked",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      statements.confirm(viewer, co.id, freshCsv, freshPrev.fileHash),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      expenses.recordExpense(viewer, co.id, {
+        transactionId: txExp2.id,
+        evidenceHash: txExp2.evidenceHash,
+        category: subCat.id,
+        categoryName: subCat.name,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      expenses.changeExpenseCategories(viewer, co.id, {
+        approvalId: randomUUID(),
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        transactions: [
+          {
+            transactionId: txExp1.id,
+            evidenceHash: txExp1.evidenceHash,
+            category: subCat.id,
+            categoryName: subCat.name,
+            categoryRevision: 0,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      treatments.reverseExpense(viewer, co.id, {
+        transactionId: txExp1.id,
+        evidenceHash: txExp1.evidenceHash,
+        reason: "Viewer blocked",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      payments.matchPayment(viewer, co.id, {
+        transactionId: txIn1.id,
+        evidenceHash: txIn1.evidenceHash,
+        invoiceId: issued.id,
+        invoiceVersion: issued.version,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      stripePayouts.confirmPayouts(viewer, co.id, "invalid", "hash"),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      bankRules.updateBankRule(viewer, co.id, existingRule.id, {
+        name: "Viewer Hack",
+        enabled: true,
+        autoApprove: false,
+        matchField: "description",
+        matchOperator: "contains",
+        matchValue: "Hosting",
+        categoryId: subCat.id,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(bankRules.deleteBankRule(viewer, co.id, existingRule.id)).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(
+      loans.recordDirectorLoan(viewer, co.id, {
+        transactionId: txLoan1.id,
+        evidenceHash: txLoan1.evidenceHash,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      personal.reversePersonalExpense(viewer, co.id, {
+        expenseId: existingPersonal.id,
+        amount: existingPersonal.amount,
+        reason: "Viewer blocked",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    // Receipt upload by viewer MUST block BEFORE calling blobStore.put!
+    await expect(
+      receipts.uploadReceipt(viewer, co.id, pdfFile("viewer-blocked.pdf", "Viewer Blocked")),
+    ).rejects.toMatchObject({ code: "validation" });
+    expect(blobPut).not.toHaveBeenCalled();
+    await expect(
+      receipts.setReceiptLink(viewer, co.id, existingReceipt.id, null, txExp1.id),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      receipts.dismissReceiptMatch(viewer, co.id, existingReceipt.id, txExp1.id),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      receipts.updateReceiptMetadata(viewer, co.id, existingReceipt.id, { supplier: "Blocked" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      receipts.rescanReceiptMetadata(viewer, co.id, existingReceipt.id),
+    ).rejects.toMatchObject({ code: "validation" });
+    // Bank sync operations by viewer MUST block BEFORE any outbound connector HTTP call!
+    await expect(
+      bankSync.connectTokenFeed(viewer, co.id, { connectorId: "starling", token: "tok" }),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+    expect(tokenValidateSpy).not.toHaveBeenCalled();
+    await expect(
+      bankSync.listOAuthInstitutions(viewer, co.id, "enable-banking", "GB"),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+    expect(oauthListSpy).not.toHaveBeenCalled();
+    await expect(
+      bankSync.startOAuthConnection(viewer, co.id, {
+        connectorId: "enable-banking",
+        institutionId: "Starling",
+        countryCode: "GB",
+      }),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+    expect(oauthStartSpy).not.toHaveBeenCalled();
+    await expect(bankSync.syncConnection(viewer, co.id, connection.id)).rejects.toMatchObject({
+      reason: "insufficient_permission",
+    });
+    const firstConnAccount = must(connection.accounts[0], "connected bank account");
+    await expect(
+      bankSync.toggleAccountSync(viewer, co.id, connection.id, firstConnAccount.id, false),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+    await expect(bankSync.disconnectConnection(viewer, co.id, connection.id)).rejects.toMatchObject(
+      { reason: "insufficient_permission" },
+    );
+
+    // 2) BOOKKEEPER: allowed on bookkeeping + invoices + manual sync; blocked on settings.manage & periodLock.manage
+    await expenses.recordExpense(bookkeeper, co.id, {
+      transactionId: txExp2.id,
+      evidenceHash: txExp2.evidenceHash,
+      category: subCat.id,
+      categoryName: subCat.name,
+    });
+    const bkDraft = await invoices.createDraft(bookkeeper, co.id, {
+      seller: SELLER,
+      customer: BUYER.name,
+      buyer: BUYER,
+      description: "Bookkeeper invoice",
+      amount: "80.00",
+      currency: "GBP",
+      issueDate: "2026-04-10",
+      dueDate: "2026-05-10",
+    });
+    const bkIssued = await invoices.issue(
+      bookkeeper,
+      co.id,
+      bkDraft.id,
+      bkDraft.version,
+      bkDraft.invoice,
+    );
+    await invoices.voidInvoice(bookkeeper, co.id, bkIssued.id, bkIssued.version, "Test void");
+    const bkSyncResult = await bankSync.syncConnection(bookkeeper, co.id, connection.id);
+    expect(bkSyncResult.status).toBe("succeeded");
+
+    await expect(
+      categories.saveCompanySettings(bookkeeper, co.id, { reportingCurrency: "EUR" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(invoices.saveSeller(bookkeeper, co.id, SELLER)).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(
+      periodLocks.updateLockDate(bookkeeper, co.id, { lockDate: "2026-03-31" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      bankSync.connectTokenFeed(bookkeeper, co.id, { connectorId: "starling", token: "tok" }),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+    await expect(
+      bankSync.disconnectConnection(bookkeeper, co.id, connection.id),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+
+    // 3) ACCOUNTANT: allowed on periodLock.manage, rejected on settings.manage
+    const lockUpdated = await periodLocks.updateLockDate(accountant, co.id, {
+      lockDate: "2026-03-31",
+    });
+    expect(lockUpdated.lockDate).toBe("2026-03-31");
+    await expect(
+      categories.saveCompanySettings(accountant, co.id, { reportingCurrency: "EUR" }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(invoices.saveSeller(accountant, co.id, SELLER)).rejects.toMatchObject({
+      code: "validation",
+    });
+    await expect(
+      bankSync.disconnectConnection(accountant, co.id, connection.id),
+    ).rejects.toMatchObject({ reason: "insufficient_permission" });
+
+    // 4) Scheduled sync demotion: demoting feed creator to viewer pauses auto-sync to needs-reauth
+    await db.query(
+      "UPDATE company_member SET role = 'viewer' WHERE company_id = $1 AND user_id = $2",
+      [co.id, owner],
+    );
+    clock = new Date("2026-04-15T12:00:00Z"); // past next_sync_at
+    const dueResult = await bankSync.syncDueConnections(10);
+    expect(dueResult.failed).toBe(1);
+    const connState = await db.query<{ status: string; next_sync_at: Date | null }>(
+      "SELECT status, next_sync_at FROM bank_connection WHERE id = $1",
+      [connection.id],
+    );
+    expect(connState.rows[0]).toEqual({ status: "needs-reauth", next_sync_at: null });
+  });
+
+  it("blocks mid-OAuth demotion both before token exchange and during commit (revoking the remote session)", async () => {
+    const owner = await seedUser(db, "OAuth Owner", "oauth-owner");
+    const companies = companyStore(db);
+    const co = await companies.createCompany(owner, "OAuth Guard Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+
+    const capturedStates: string[] = [];
+    const completeAuthSpy = vi.fn();
+    const revokeSessionSpy = vi.fn().mockResolvedValue(undefined);
+    const oauthConnector: OAuthBankTransactionConnector = {
+      descriptor: {
+        id: "enable-banking",
+        name: "Mock Enable Banking",
+        authKind: "oauth",
+        dataKind: "bank-transactions",
+        available: true,
+        setupHint: "",
+        docsUrl: "",
+      },
+      authKind: "oauth",
+      dataKind: "bank-transactions",
+      statementProvider: "enable-banking",
+      listInstitutions: vi.fn().mockResolvedValue([]),
+      startAuthorization: vi.fn().mockImplementation(async (input) => {
+        capturedStates.push(input.state);
+        return { authUrl: `https://bank.test/auth?state=${input.state}`, state: input.state };
+      }),
+      completeAuthorization: completeAuthSpy,
+      revokeSession: revokeSessionSpy,
+      syncAccount: vi.fn().mockResolvedValue({ transactions: [] }),
+    };
+
+    const bankSync = bankSyncStore(db, {
+      registry: { "enable-banking": oauthConnector },
+      encryptionSecret: TEST_ENCRYPTION_SECRET,
+      appBaseUrl: "https://ambial.example.test",
+    });
+
+    // Case A: Owner demoted to bookkeeper BEFORE callback arrives -> rejected at claim, ZERO token exchange
+    await bankSync.startOAuthConnection(owner, co.id, {
+      connectorId: "enable-banking",
+      institutionId: "Starling",
+      countryCode: "GB",
+    });
+    const stateA = must(capturedStates.at(-1), "OAuth state A");
+    await db.query(
+      "UPDATE company_member SET role = 'bookkeeper' WHERE company_id = $1 AND user_id = $2",
+      [co.id, owner],
+    );
+    await expect(
+      bankSync.completeOAuthCallback(owner, "enable-banking", { code: "code-a", state: stateA }),
+    ).rejects.toMatchObject({ reason: "insufficient_permission", companyId: co.id });
+    expect(completeAuthSpy).not.toHaveBeenCalled();
+
+    // Restore owner for Case B
+    await db.query(
+      "UPDATE company_member SET role = 'owner' WHERE company_id = $1 AND user_id = $2",
+      [co.id, owner],
+    );
+
+    // Case B: Owner passes claim, then is demoted DURING completeAuthorization outbound HTTP call
+    //         -> commit write() rejects AND revokes the newly obtained remote OAuth session!
+    await bankSync.startOAuthConnection(owner, co.id, {
+      connectorId: "enable-banking",
+      institutionId: "Starling",
+      countryCode: "GB",
+    });
+    const stateB = must(capturedStates.at(-1), "OAuth state B");
+    completeAuthSpy.mockImplementationOnce(async () => {
+      // Simulate concurrent demotion while talking to the bank API
+      await db.query(
+        "UPDATE company_member SET role = 'bookkeeper' WHERE company_id = $1 AND user_id = $2",
+        [co.id, owner],
+      );
+      return {
+        displayName: "Starling Bank",
+        principalId: "eb-principal-1",
+        accounts: [
+          {
+            externalAccountId: "eb-acc-1",
+            accountName: "Starling GBP",
+            currency: "GBP" as const,
+          },
+        ],
+        credentials: { sessionId: "remote-session-to-revoke" },
+        consentExpiresAt: "2026-07-15T00:00:00Z",
+      };
+    });
+
+    await expect(
+      bankSync.completeOAuthCallback(owner, "enable-banking", { code: "code-b", state: stateB }),
+    ).rejects.toMatchObject({ reason: "insufficient_permission", companyId: co.id });
+
+    expect(revokeSessionSpy).toHaveBeenCalledTimes(1);
+    expect(revokeSessionSpy.mock.calls[0]?.[0]).toEqual({
+      sessionId: "remote-session-to-revoke",
+    });
+    const persisted = await db.query("SELECT id FROM bank_connection WHERE company_id = $1", [
+      co.id,
+    ]);
+    expect(persisted.rowCount).toBe(0);
+  });
+
+  it("migrates pre-0040 data cleanly, backfills company_party and recorded_by, and enforces new triggers and role constraints", async () => {
+    const upgradeSchema = `upgrade_0040_${randomUUID().replaceAll("-", "")}`;
+    await admin.query(`CREATE SCHEMA ${upgradeSchema}`);
+    const upDb = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${upgradeSchema}`,
+    });
+
+    try {
+      // Apply migrations 0001..0039 only
+      await upDb.query(
+        "CREATE TABLE ambial_migration(name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+      );
+      const directory = new URL("../migrations/", import.meta.url);
+      const files = (await readdir(directory))
+        .filter((f) => f.endsWith(".sql") && f < "0040")
+        .sort();
+      for (const file of files) {
+        const sql = await readFile(new URL(file, directory), "utf8");
+        await upDb.query(sql);
+        await upDb.query("INSERT INTO ambial_migration(name, checksum) VALUES ($1, $2)", [
+          file,
+          createHash("sha256").update(sql).digest("hex"),
+        ]);
+      }
+
+      // Seed pre-0040 company, users, and legacy director-loan / personal-expense / opening-balance rows
+      const u1 = await seedUser(upDb, "Legacy Founder", "up-u1");
+      const u2 = await seedUser(upDb, "Legacy Co-Director", "up-u2");
+      const u3 = await seedUser(upDb, "Future Bookkeeper", "up-u3");
+      const coId = randomUUID();
+      await upDb.query(
+        `INSERT INTO company (id, name, country_code, business_type)
+         VALUES ($1, 'Legacy Upgrade Ltd', 'GB', 'uk-ltd')`,
+        [coId],
+      );
+      await upDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [coId, u1],
+      );
+      await upDb.query(
+        `INSERT INTO company_expense_category (company_id, id, name, description, group_key, position)
+         VALUES ($1, 'travel', 'Travel', 'Travel', 'travel', 0)`,
+        [coId],
+      );
+      const txAdvId = randomUUID();
+      const txRepId = randomUUID();
+      await upDb.query(
+        `INSERT INTO statement_transaction (
+           id, company_id, provider, account, currency, source_id, completed_date,
+           row_number, evidence, evidence_hash, source_file_hash, imported_by
+         ) VALUES
+           ($1,$3,'revolut','Main GBP','GBP','src-adv','2026-04-01',1,'{}'::jsonb,'h-adv','fh-1',$4),
+           ($2,$3,'revolut','Main GBP','GBP','src-rep','2026-04-02',2,'{}'::jsonb,'h-rep','fh-1',$4)`,
+        [txAdvId, txRepId, coId, u1],
+      );
+      await upDb.query(
+        `INSERT INTO director_loan_advance (
+           company_id, transaction_id, evidence_hash, currency, minor_units, lender_user_id, approved_by
+         ) VALUES ($1,$2,'h-adv','GBP',10000,$3,$4)`,
+        [coId, txAdvId, u2, u1],
+      );
+      await upDb.query(
+        `INSERT INTO director_loan_repayment (
+           company_id, transaction_id, evidence_hash, currency, minor_units, expected_before_minor_units, lender_user_id, approved_by
+         ) VALUES ($1,$2,'h-rep','GBP',4000,10000,$3,$4)`,
+        [coId, txRepId, u2, u1],
+      );
+      const peId = randomUUID();
+      await upDb.query(
+        `INSERT INTO personal_expense (
+           id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+           currency, minor_units, category, purpose
+         ) VALUES ($1,$2,$3,$4,'ph','Legacy Supplier','2026-04-01','GBP',2500,'travel','Trip')`,
+        [peId, coId, u1, randomUUID()],
+      );
+      const obId = randomUUID();
+      await upDb.query(
+        `INSERT INTO company_opening_balance (
+           id, company_id, account_kind, payer_user_id, as_of_date, currency, minor_units, recorded_by
+         ) VALUES ($1,$2,'director-loan',$3,'2026-03-31','GBP',5000,$4)`,
+        [obId, coId, u2, u1],
+      );
+
+      // Run forward migration 0040+
+      await migrate(upDb);
+
+      // Verify parties auto-seeded for both u1 and u2
+      const partyRows = await upDb.query<{
+        id: string;
+        kind: string;
+        display_name: string;
+        linked_user_id: string | null;
+      }>(
+        "SELECT id, kind, display_name, linked_user_id FROM company_party WHERE company_id = $1 ORDER BY display_name",
+        [coId],
+      );
+      expect(partyRows.rows).toHaveLength(2);
+      const p1 = must(
+        partyRows.rows.find((r) => r.linked_user_id === u1),
+        "party p1",
+      );
+      const p2 = must(
+        partyRows.rows.find((r) => r.linked_user_id === u2),
+        "party p2",
+      );
+      expect(p1).toMatchObject({ kind: "director", display_name: "Legacy Founder" });
+      expect(p2).toMatchObject({ kind: "director", display_name: "Legacy Co-Director" });
+
+      // Verify party_id & recorded_by backfilled across all 4 tables
+      const adv = await upDb.query<{ party_id: string }>(
+        "SELECT party_id FROM director_loan_advance WHERE company_id = $1 AND transaction_id = $2",
+        [coId, txAdvId],
+      );
+      expect(adv.rows[0]?.party_id).toBe(p2.id);
+
+      const rep = await upDb.query<{ party_id: string }>(
+        "SELECT party_id FROM director_loan_repayment WHERE company_id = $1 AND transaction_id = $2",
+        [coId, txRepId],
+      );
+      expect(rep.rows[0]?.party_id).toBe(p2.id);
+
+      const pe = await upDb.query<{ party_id: string; recorded_by: string }>(
+        "SELECT party_id, recorded_by FROM personal_expense WHERE id = $1",
+        [peId],
+      );
+      expect(pe.rows[0]).toEqual({ party_id: p1.id, recorded_by: u1 });
+
+      const ob = await upDb.query<{ party_id: string }>(
+        "SELECT party_id FROM company_opening_balance WHERE id = $1",
+        [obId],
+      );
+      expect(ob.rows[0]?.party_id).toBe(p2.id);
+
+      // Verify immutability triggers reject party_id / lender_user_id / recorded_by mutation
+      await expect(
+        upDb.query(
+          "UPDATE director_loan_advance SET party_id = $1 WHERE company_id = $2 AND transaction_id = $3",
+          [p1.id, coId, txAdvId],
+        ),
+      ).rejects.toThrow(/deactivated by reversal/i);
+      await expect(
+        upDb.query(
+          "UPDATE director_loan_advance SET lender_user_id = NULL WHERE company_id = $1 AND transaction_id = $2",
+          [coId, txAdvId],
+        ),
+      ).rejects.toThrow(/deactivated by reversal/i);
+      await expect(
+        upDb.query(
+          "UPDATE director_loan_repayment SET party_id = $1 WHERE company_id = $2 AND transaction_id = $3",
+          [p1.id, coId, txRepId],
+        ),
+      ).rejects.toThrow(/deactivated by reversal/i);
+      await expect(
+        upDb.query("UPDATE personal_expense SET party_id = $1 WHERE id = $2", [p2.id, peId]),
+      ).rejects.toThrow(/immutable/i);
+      await expect(
+        upDb.query("UPDATE personal_expense SET recorded_by = $1 WHERE id = $2", [u2, peId]),
+      ).rejects.toThrow(/immutable/i);
+
+      // Verify widened company_member role constraint accepts all 4 canonical roles and rejects unknown ones
+      await upDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'bookkeeper')",
+        [coId, u3],
+      );
+      await upDb.query(
+        "UPDATE company_member SET role = 'accountant' WHERE company_id = $1 AND user_id = $2",
+        [coId, u3],
+      );
+      await upDb.query(
+        "UPDATE company_member SET role = 'viewer' WHERE company_id = $1 AND user_id = $2",
+        [coId, u3],
+      );
+      await expect(
+        upDb.query(
+          "UPDATE company_member SET role = 'admin' WHERE company_id = $1 AND user_id = $2",
+          [coId, u3],
+        ),
+      ).rejects.toMatchObject({ constraint: "company_member_role_check" });
+
+      // Verify company_opening_balance CHECK constraint enforces party_id presence/absence per account_kind
+      await expect(
+        upDb.query(
+          `INSERT INTO company_opening_balance (
+             id, company_id, account_kind, party_id, as_of_date, currency, minor_units, recorded_by
+           ) VALUES ($1,$2,'director-loan',NULL,'2026-03-31','EUR',1000,$3)`,
+          [randomUUID(), coId, u1],
+        ),
+      ).rejects.toMatchObject({ constraint: "company_opening_balance_account_fields_check" });
+      await expect(
+        upDb.query(
+          `INSERT INTO company_opening_balance (
+             id, company_id, account_kind, provider, account, party_id, as_of_date, currency, minor_units, recorded_by
+           ) VALUES ($1,$2,'wallet','revolut','Main GBP',$3,'2026-03-31','GBP',1000,$4)`,
+          [randomUUID(), coId, p1.id, u1],
+        ),
+      ).rejects.toMatchObject({ constraint: "company_opening_balance_account_fields_check" });
+    } finally {
+      await upDb.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
+    }
+  });
+});

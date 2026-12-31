@@ -10,11 +10,13 @@ export type RecordPersonalExpenseInput = {
   purpose: string;
   receiptId: string | null;
   vatRateId?: string;
+  partyId?: string;
 };
 
 export type PersonalExpense = {
   reversal?: { reason: string; reversedAt: string; reversedByName: string } | null;
   paidByName: string;
+  partyId?: string;
   id: string;
   supplier: string;
   date: string;

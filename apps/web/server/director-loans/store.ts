@@ -1,10 +1,9 @@
-import { readLoanReport } from "./report";
 import { t } from "@/i18n/server";
 import "server-only";
 import type { CountryPackRegistry } from "@ambial/core/country";
 import type { SerializedMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
-import { hasCompanyPermission, isFeatureAccessible } from "../../lib/company-capabilities";
+import { isFeatureAccessible } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   PreviewDirectorLoanRepaymentInput,
@@ -12,10 +11,11 @@ import type {
 } from "../../lib/loan-repayments";
 import type { DirectorLoanTotals } from "../../lib/reports";
 import { readCompanyCapabilitiesInTx } from "../company-capabilities";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { DirectorLoanError } from "./error";
 import { recordDirectorLoans, type RecordDirectorLoanInput } from "./record";
 import { previewDirectorLoanRepayment, recordDirectorLoanRepayment } from "./repayment";
+import { readLoanReport } from "./report";
 import {
   reverseDirectorLoanAdvance,
   reverseDirectorLoanRepayment,
@@ -31,16 +31,17 @@ export function directorLoanStore(
   database: Pool,
   registry: CountryPackRegistry = countryPackRegistry,
 ) {
-  const scoped = companyTransaction(
-    database,
-    () => new DirectorLoanError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new DirectorLoanError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new DirectorLoanError("validation", t("server.insufficientPermission"));
+  const readOnly = companyReadOnly(database, unavailable);
+  const write = companyWrite(database, unavailable, forbidden);
+
   async function listDirectorLoanTotals(
     userId: string,
     companyId: string,
     asOf: string,
   ): Promise<DirectorLoanTotals[]> {
-    return scoped(
+    return readOnly(
       userId,
       companyId,
       async (client) => (await readLoanReport(client, companyId, asOf, false)).totals,
@@ -49,7 +50,7 @@ export function directorLoanStore(
   return {
     listDirectorLoanTotals,
     loadDirectorLoanReport(userId: string, companyId: string, asOf: string) {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId, registry);
         if (!capabilities || !isFeatureAccessible(capabilities.directorLoans.report)) {
           throw new DirectorLoanError("not-found", t("server.companyUnavailable"));
@@ -58,27 +59,21 @@ export function directorLoanStore(
       });
     },
     async recordDirectorLoan(userId: string, companyId: string, input: RecordDirectorLoanInput) {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new DirectorLoanError("validation", t("server.insufficientPermission"));
-        }
-        return recordDirectorLoans(client, userId, companyId, [input], registry);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        recordDirectorLoans(client, userId, companyId, [input], registry),
+      );
     },
     async recordDirectorLoans(userId: string, companyId: string, items: RecordDirectorLoanInput[]) {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new DirectorLoanError("validation", t("server.insufficientPermission"));
-        }
-        return recordDirectorLoans(client, userId, companyId, items, registry);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        recordDirectorLoans(client, userId, companyId, items, registry),
+      );
     },
     async previewDirectorLoanRepayment(
       userId: string,
       companyId: string,
       input: PreviewDirectorLoanRepaymentInput,
     ) {
-      return scoped(userId, companyId, (client) =>
+      return readOnly(userId, companyId, (client) =>
         previewDirectorLoanRepayment(client, userId, companyId, input, registry),
       );
     },
@@ -87,36 +82,27 @@ export function directorLoanStore(
       companyId: string,
       input: RecordDirectorLoanRepaymentInput,
     ) {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new DirectorLoanError("validation", t("server.insufficientPermission"));
-        }
-        return recordDirectorLoanRepayment(client, userId, companyId, input, registry);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        recordDirectorLoanRepayment(client, userId, companyId, input, registry),
+      );
     },
     async reverseDirectorLoanAdvance(
       userId: string,
       companyId: string,
       input: ReverseDirectorLoanInput,
     ) {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new DirectorLoanError("validation", t("server.insufficientPermission"));
-        }
-        return reverseDirectorLoanAdvance(client, userId, companyId, input);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        reverseDirectorLoanAdvance(client, userId, companyId, input),
+      );
     },
     async reverseDirectorLoanRepayment(
       userId: string,
       companyId: string,
       input: ReverseDirectorLoanInput,
     ) {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new DirectorLoanError("validation", t("server.insufficientPermission"));
-        }
-        return reverseDirectorLoanRepayment(client, userId, companyId, input);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        reverseDirectorLoanRepayment(client, userId, companyId, input),
+      );
     },
     async listDirectorLoanBalances(
       userId: string,

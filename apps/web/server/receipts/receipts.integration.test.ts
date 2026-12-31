@@ -177,9 +177,13 @@ describe.skipIf(!databaseUrl)("Company receipts", () => {
         "SELECT id FROM company_expense_category WHERE company_id = $1 LIMIT 1",
         [company],
       );
+      const parties = await database.query<{ id: string }>(
+        "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+        [company],
+      );
       await database.query(
-        "INSERT INTO personal_expense (id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date, currency, minor_units, category, purpose) VALUES ($1,$2,$3,$1,'synthetic-hash','Synthetic supplier','2026-12-03','GBP',2400,$4,'Hosting')",
-        [id, company, user, categories.rows[0]?.id],
+        "INSERT INTO personal_expense (id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date, currency, minor_units, category, purpose) VALUES ($1,$2,$3,$3,$4,$1,'synthetic-hash','Synthetic supplier','2026-12-03','GBP',2400,$5,'Hosting')",
+        [id, company, user, parties.rows[0]?.id, categories.rows[0]?.id],
       );
     }
     const receipt = await store.uploadReceipt(
@@ -254,9 +258,13 @@ describe.skipIf(!databaseUrl)("Company receipts", () => {
         "SELECT id FROM company_expense_category WHERE company_id = $1 LIMIT 1",
         [company],
       );
+      const party = await database.query<{ id: string }>(
+        "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+        [company],
+      );
       await database.query(
-        "INSERT INTO personal_expense (id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date, currency, minor_units, category, purpose) VALUES ($1,$2,$3,$1,'synthetic-hash','Synthetic supplier','2026-12-03','GBP',2400,$4,'Hosting')",
-        [id, company, user, category.rows[0]?.id],
+        "INSERT INTO personal_expense (id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date, currency, minor_units, category, purpose) VALUES ($1,$2,$3,$3,$4,$1,'synthetic-hash','Synthetic supplier','2026-12-03','GBP',2400,$5,'Hosting')",
+        [id, company, user, party.rows[0]?.id, category.rows[0]?.id],
       );
     }
     const receipt = await store.uploadReceipt(
