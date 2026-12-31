@@ -9,6 +9,7 @@ import {
   canonicalStripeBatchHash,
   type ParsedStripePayoutBatch,
 } from "../imports/stripe/read-payouts";
+import { applyAutoApproveBankRules } from "../bank-rules/store";
 import { readCompanyLockDate } from "../period-locks/store";
 import { BankSyncError, type NormalizedBankTransaction } from "./types";
 
@@ -16,6 +17,7 @@ export type IngestCounts = {
   importedCount: number;
   duplicateCount: number;
   skippedLockedCount: number;
+  autoApprovedCount?: number;
   /** Latest completed/payout date actually processed (imported or duplicate), excluding skipped locked rows. */
   maxProcessedDate: string | null;
   /** Earliest completed/payout date skipped due to company lock date so cursors never lose locked history. */
@@ -325,6 +327,7 @@ export async function ingestBankTransactions(
     };
   });
 
+  let autoApprovedCount = 0;
   if (toInsert.length) {
     await client.query(
       `INSERT INTO statement_transaction (
@@ -346,12 +349,19 @@ export async function ingestBankTransactions(
         JSON.stringify(toInsert),
       ],
     );
+    autoApprovedCount = await applyAutoApproveBankRules(client, {
+      companyId: params.companyId,
+      userId: params.actorUserId,
+      provider: params.provider,
+      insertedTransactions: toInsert,
+    });
   }
 
   return {
     importedCount: toInsert.length,
     duplicateCount,
     skippedLockedCount,
+    ...(autoApprovedCount > 0 ? { autoApprovedCount } : {}),
     maxProcessedDate,
     earliestSkippedLockedDate,
   };

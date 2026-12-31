@@ -1,5 +1,6 @@
 import type { FxRateInput } from "@ambial/core/fx";
 import { notFound, redirect } from "next/navigation";
+import { BankRuleError, listBankRules } from "@/server/bank-rules";
 import { CategoryStoreError, loadCategories } from "@/server/categories";
 import { getDatabase } from "@/server/database";
 import { listTransactions, StatementImportError } from "@/server/imports/statements";
@@ -18,13 +19,15 @@ export async function loadTransactionWorkspace(companyId: string) {
   const user = await getUser();
   if (!user) redirect("/app/login");
   try {
-    const [transactions, catalog, receipts, personalExpenses, dismissals] = await Promise.all([
-      listTransactions(user.id, companyId),
-      loadCategories(user.id, companyId),
-      listReceipts(user.id, companyId),
-      listPersonalExpenses(user.id, companyId),
-      listReceiptMatchDismissals(user.id, companyId),
-    ]);
+    const [transactions, catalog, receipts, personalExpenses, dismissals, bankRules] =
+      await Promise.all([
+        listTransactions(user.id, companyId),
+        loadCategories(user.id, companyId),
+        listReceipts(user.id, companyId),
+        listPersonalExpenses(user.id, companyId),
+        listReceiptMatchDismissals(user.id, companyId),
+        listBankRules(user.id, companyId),
+      ]);
     const categories = catalog.items
       .filter((category) => !category.archived)
       .map(({ id, name }) => ({ id, name }));
@@ -71,10 +74,11 @@ export async function loadTransactionWorkspace(companyId: string) {
       );
     }
 
-    return { transactions, categories, receipts, personalExpenses, dismissals, fxRates };
+    return { transactions, categories, receipts, personalExpenses, dismissals, fxRates, bankRules };
   } catch (error) {
     if (
-      (error instanceof CategoryStoreError ||
+      (error instanceof BankRuleError ||
+        error instanceof CategoryStoreError ||
         error instanceof StatementImportError ||
         error instanceof PersonalExpenseError ||
         error instanceof ReceiptError) &&

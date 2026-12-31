@@ -339,10 +339,13 @@ export function StatementImport({
                   imported: result.importedCount,
                   duplicates: result.duplicateCount,
                 })}
+                {result.autoApprovedCount && result.autoApprovedCount > 0
+                  ? ` ${t("banking.importAutoApprovedSummary", { count: result.autoApprovedCount })}`
+                  : ""}
               </p>
               <ButtonLink
                 href={
-                  result.importedCount > 0
+                  result.importedCount > (result.autoApprovedCount ?? 0)
                     ? `${base}/transactions?view=review`
                     : `${base}/transactions`
                 }
@@ -350,13 +353,15 @@ export function StatementImport({
                 trailingIcon={<ArrowRight />}
                 className="mt-3"
               >
-                {result.importedCount > 0
+                {result.importedCount > (result.autoApprovedCount ?? 0)
                   ? t("banking.reviewImportedTransactions")
                   : t("banking.viewTransactions")}
               </ButtonLink>
             </Feedback>
             <p className="text-caption text-muted-foreground">
-              {t("banking.importedTransactionsNeedReviewBeforeTheyChangeYour")}
+              {result.autoApprovedCount && result.autoApprovedCount > 0
+                ? t("banking.importAutoApprovedFootnote")
+                : t("banking.importedTransactionsNeedReviewBeforeTheyChangeYour")}
             </p>
           </Panel>
         ) : preview ? (

@@ -86,7 +86,11 @@ export type StatementPreview = {
   newCount: number;
   duplicateCount: number;
 };
-export type ImportResult = { importedCount: number; duplicateCount: number };
+export type ImportResult = {
+  importedCount: number;
+  duplicateCount: number;
+  autoApprovedCount?: number;
+};
 export type ExchangeCounterpart = {
   id: string;
   account: string;
@@ -110,6 +114,9 @@ export type ImportedStatementRow = SerializedStatementRow & {
   expenseCategoryRevision?: number;
   expenseCategoryHistory?: ExpenseCategoryChange[];
   expenseAmount: SerializedMoney | null;
+  bankRuleId?: string | null;
+  bankRuleName?: string | null;
+  autoApproved?: boolean;
   reviewable: boolean;
   directorLoan?: boolean;
   directorLoanRepayment?: boolean;

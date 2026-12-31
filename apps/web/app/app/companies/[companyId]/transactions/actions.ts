@@ -3,6 +3,7 @@
 import { t } from "@/i18n";
 
 import { revalidatePath } from "next/cache";
+import type { ApplyBankRuleBatchInput, BankRule, BankRuleInput } from "@/lib/bank-rules";
 import type {
   ChangeExpenseCategoriesInput,
   RecordExpenseInput,
@@ -24,6 +25,14 @@ import type {
   ReverseBankExpenseInput,
   ReverseBankTreatmentInput,
 } from "@/lib/treatments";
+import {
+  applyBankRuleBatch,
+  BankRuleError,
+  createBankRule,
+  deleteBankRule,
+  reorderBankRules,
+  updateBankRule,
+} from "@/server/bank-rules";
 import {
   DirectorLoanError,
   previewDirectorLoanRepayment,
@@ -66,6 +75,7 @@ function refreshCompanyReports(companyId: string) {
   revalidatePath(`${company}/reports`);
   revalidatePath(`${company}/reports/profit-and-loss`);
   revalidatePath(`${company}/reports/balance-sheet`);
+  revalidatePath(`${company}/reports/vat-return`);
   revalidatePath(`${company}/reports/director-loans`);
   revalidatePath(`${company}/reports/bank-statements`);
   revalidatePath(company);
@@ -404,5 +414,94 @@ export async function reverseDirectorLoanRepaymentAction(
     return error instanceof DirectorLoanError
       ? { error: error.message, stale: error.code === "conflict" }
       : { error: t("transactions.reversalUncertain") };
+  }
+}
+
+export async function createBankRuleAction(
+  companyId: string,
+  input: BankRuleInput,
+): Promise<{ data: BankRule } | { error: string }> {
+  const user = await getUser();
+  if (!user) return { error: t("transactions.expenseSessionEnded") };
+  try {
+    const data = await createBankRule(user.id, companyId, input);
+    revalidatePath(`/app/companies/${companyId}/transactions`);
+    return { data };
+  } catch (error) {
+    return {
+      error: error instanceof BankRuleError ? error.message : t("transactions.bankRuleSaveFailed"),
+    };
+  }
+}
+
+export async function updateBankRuleAction(
+  companyId: string,
+  ruleId: string,
+  input: BankRuleInput,
+): Promise<{ data: BankRule } | { error: string }> {
+  const user = await getUser();
+  if (!user) return { error: t("transactions.expenseSessionEnded") };
+  try {
+    const data = await updateBankRule(user.id, companyId, ruleId, input);
+    revalidatePath(`/app/companies/${companyId}/transactions`);
+    return { data };
+  } catch (error) {
+    return {
+      error: error instanceof BankRuleError ? error.message : t("transactions.bankRuleSaveFailed"),
+    };
+  }
+}
+
+export async function deleteBankRuleAction(
+  companyId: string,
+  ruleId: string,
+): Promise<{ success: true } | { error: string }> {
+  const user = await getUser();
+  if (!user) return { error: t("transactions.expenseSessionEnded") };
+  try {
+    await deleteBankRule(user.id, companyId, ruleId);
+    revalidatePath(`/app/companies/${companyId}/transactions`);
+    return { success: true };
+  } catch (error) {
+    return {
+      error:
+        error instanceof BankRuleError ? error.message : t("transactions.bankRuleDeleteFailed"),
+    };
+  }
+}
+
+export async function reorderBankRulesAction(
+  companyId: string,
+  orderedRuleIds: string[],
+): Promise<{ data: BankRule[] } | { error: string }> {
+  const user = await getUser();
+  if (!user) return { error: t("transactions.expenseSessionEnded") };
+  try {
+    const data = await reorderBankRules(user.id, companyId, orderedRuleIds);
+    revalidatePath(`/app/companies/${companyId}/transactions`);
+    return { data };
+  } catch (error) {
+    return {
+      error:
+        error instanceof BankRuleError ? error.message : t("transactions.bankRuleReorderFailed"),
+    };
+  }
+}
+
+export async function applyBankRuleBatchAction(
+  companyId: string,
+  input: ApplyBankRuleBatchInput,
+): Promise<{ recordedCount: number } | { error: string; stale?: boolean }> {
+  const user = await getUser();
+  if (!user) return { error: t("transactions.expenseSessionEnded") };
+  try {
+    const result = await applyBankRuleBatch(user.id, companyId, input);
+    revalidatePath(`/app/companies/${companyId}/transactions`);
+    refreshCompanyReports(companyId);
+    return result;
+  } catch (error) {
+    return error instanceof BankRuleError
+      ? { error: error.message, stale: error.code === "conflict" }
+      : { error: t("transactions.bulkApprovalUncertain") };
   }
 }

@@ -19,6 +19,7 @@ import { PersonalExpenseDialog } from "@/features/personal-expenses/personal-exp
 import { CompanyPage } from "@/features/shell/company-page";
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { type BankRule, planBankRuleMatches } from "@/lib/bank-rules";
 import { supportsDirectorLoan } from "@/lib/business-profile";
 import {
   buildMerchantCategoryHistory,
@@ -34,6 +35,9 @@ import {
   type ImportedStatementRow,
   matchesWalletFilter,
 } from "@/lib/statement-import";
+import { BankRuleBatchDialog, type BankRuleBatchRow } from "./bank-rule-batch-dialog";
+import { BankRuleDialog, type BankRuleDialogSeed } from "./bank-rule-dialog";
+import { BankRulesPanel } from "./bank-rules-panel";
 import { ImportedTransactionDetail, statementTypeLabels } from "./imported-transaction-detail";
 import { PersonalExpensesTable } from "./personal-expenses-table";
 import { canReviewExpense, needsTransactionReview } from "./review-eligibility";
@@ -49,6 +53,7 @@ export function TransactionsScreen({
   personalExpenses = [],
   dismissals = [],
   fxRates = [],
+  bankRules = [],
 }: {
   companyId: string;
   transactions: ImportedStatementRow[];
@@ -57,6 +62,7 @@ export function TransactionsScreen({
   personalExpenses?: PersonalExpense[];
   dismissals?: ReceiptMatchDismissal[];
   fxRates?: FxRateInput[];
+  bankRules?: BankRule[];
 }) {
   const params = useSearchParams();
   const period = transactionPeriod(params);
@@ -72,6 +78,10 @@ export function TransactionsScreen({
   const eligible = supportsDirectorLoan(company.businessProfile);
   const router = useRouter();
   const [recording, setRecording] = useState(false);
+  const [ruleDialog, setRuleDialog] = useState<
+    { mode: "create"; seed?: BankRuleDialogSeed | null } | { mode: "edit"; rule: BankRule } | null
+  >(null);
+  const [batchReviewOpen, setBatchReviewOpen] = useState(false);
   const id = useId();
   const [notice, setNotice] = useState("");
   const view =
@@ -80,7 +90,9 @@ export function TransactionsScreen({
       ? "personal"
       : params.get("view") === "review"
         ? "review"
-        : "all";
+        : params.get("view") === "rules"
+          ? "rules"
+          : "all";
   const query = params.get("q") ?? "";
   const wallet = params.get("wallet") ?? "";
   const receiptFilterParam = params.get("receipt");
@@ -101,6 +113,14 @@ export function TransactionsScreen({
   const receiptReadyIds = useMemo(
     () => new Set(receiptMatchPlan.byTransactionId.keys()),
     [receiptMatchPlan],
+  );
+  const ruleMatchPlan = useMemo(
+    () =>
+      planBankRuleMatches(transactions, bankRules, categories, {
+        lockDate: company.lockDate,
+        vatSettings: company.vatSettings,
+      }),
+    [transactions, bankRules, categories, company.lockDate, company.vatSettings],
   );
   const wallets = [
     ...new Set(
@@ -146,6 +166,19 @@ export function TransactionsScreen({
         .includes(search),
   );
   const selected = rows.find((row) => row.id === params.get("item"));
+  const selectedRuleMatch = selected
+    ? (ruleMatchPlan.byTransactionId.get(selected.id) ?? null)
+    : null;
+  const batchMatchRows = useMemo<BankRuleBatchRow[]>(
+    () =>
+      view === "review"
+        ? rows.flatMap((row) => {
+            const match = ruleMatchPlan.byTransactionId.get(row.id);
+            return match ? [{ transaction: row, match }] : [];
+          })
+        : [],
+    [view, rows, ruleMatchPlan],
+  );
   const categoryHistory = useMemo(
     () => buildMerchantCategoryHistory(transactions, categories),
     [transactions, categories],
@@ -252,6 +285,7 @@ export function TransactionsScreen({
                 },
               ]
             : []),
+          { id: "rules", label: t("transactions.rulesTab", { count: bankRules.length }) },
         ]}
       />
       <div
@@ -270,8 +304,46 @@ export function TransactionsScreen({
             hrefFor={(id) => href({ view: "personal", personalExpense: id })}
             onClose={() => update({ view: "personal", personalExpense: undefined })}
           />
+        ) : view === "rules" ? (
+          <BankRulesPanel
+            companyId={companyId}
+            rules={bankRules}
+            unreviewedCountByRuleId={ruleMatchPlan.unreviewedCountByRuleId}
+            onCreateRule={() => setRuleDialog({ mode: "create" })}
+            onEditRule={(rule) => setRuleDialog({ mode: "edit", rule })}
+            onChanged={(message) => {
+              setNotice(message);
+              router.refresh();
+            }}
+          />
         ) : (
           <>
+            {view === "review" && batchMatchRows.length > 0 ? (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-subtle/60 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-body font-medium text-foreground">
+                    {t("transactions.bankRuleBatchBannerTitle", {
+                      count: batchMatchRows.length,
+                    })}
+                  </div>
+                  <p className="text-caption text-muted-foreground">
+                    {t("transactions.bankRuleBatchBannerDescription")}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => update({ view: "rules", item: undefined })}
+                  >
+                    {t("transactions.bankRuleManageRules")}
+                  </Button>
+                  <Button size="sm" variant="primary" onClick={() => setBatchReviewOpen(true)}>
+                    {t("transactions.bankRuleReviewMatches")}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             <div className="mb-4 flex flex-wrap gap-2">
               <SearchField
                 label={t("transactions.searchTransactions")}
@@ -356,7 +428,9 @@ export function TransactionsScreen({
                       key={`${selected.id}:${selected.evidenceHash}:${receipts
                         .filter((r) => r.transactionId === selected.id)
                         .map((r) => r.id)
-                        .join(",")}`}
+                        .join(
+                          ",",
+                        )}:${selectedRuleMatch?.rule.id ?? ""}:${selectedRuleMatch?.rule.updatedAt ?? ""}`}
                       companyId={companyId}
                       companyName={companyName}
                       categories={categories}
@@ -364,6 +438,10 @@ export function TransactionsScreen({
                       receiptSuggestions={receiptMatchPlan.byTransactionId.get(selected.id) ?? []}
                       row={selected}
                       suggestedCategory={selectedCategorySuggestion}
+                      matchedRule={selectedRuleMatch}
+                      onEditRule={(rule) => setRuleDialog({ mode: "edit", rule })}
+                      onCreateRuleFromExpense={(seed) => setRuleDialog({ mode: "create", seed })}
+                      onNotice={setNotice}
                       onClose={() => update({ item: undefined })}
                       onCompleted={advanceAfterCompletion}
                     />
@@ -372,6 +450,7 @@ export function TransactionsScreen({
                 categories={categories}
                 categoryHistory={categoryHistory}
                 receiptReadyIds={receiptReadyIds}
+                ruleMatchesByTxId={ruleMatchPlan.byTransactionId}
                 onDepositsRecorded={(count) => setNotice(t("bulkDeposits.recorded", { count }))}
                 onCategoriesChanged={(count) =>
                   setNotice(t("transactions.categoriesChanged", { count }))
@@ -455,6 +534,38 @@ export function TransactionsScreen({
           }}
         />
       )}
+      {ruleDialog ? (
+        <BankRuleDialog
+          companyId={companyId}
+          rule={ruleDialog.mode === "edit" ? ruleDialog.rule : null}
+          seed={ruleDialog.mode === "create" ? ruleDialog.seed : null}
+          categories={categories}
+          transactions={transactions}
+          onClose={() => setRuleDialog(null)}
+          onSaved={(_saved, mode) => {
+            setRuleDialog(null);
+            setNotice(
+              mode === "update"
+                ? t("transactions.bankRuleUpdated")
+                : t("transactions.bankRuleCreated"),
+            );
+            router.refresh();
+          }}
+        />
+      ) : null}
+      {batchReviewOpen && batchMatchRows.length > 0 ? (
+        <BankRuleBatchDialog
+          companyId={companyId}
+          matches={batchMatchRows}
+          receipts={receipts}
+          onClose={() => setBatchReviewOpen(false)}
+          onApplied={(count) => {
+            setBatchReviewOpen(false);
+            setNotice(t("transactions.bankRuleBatchRecorded", { count }));
+            router.refresh();
+          }}
+        />
+      ) : null}
     </CompanyPage>
   );
 }

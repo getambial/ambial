@@ -186,4 +186,7 @@ export default {
   financialYearEndInvalid: "Choose a valid financial year-end date.",
   periodLockStatementBlocked:
     "This statement contains new transactions dated on or before your lock date ({lockDate}), starting on {date}. Unlock the period in Settings to import historical rows.",
+  bankRuleUnavailable: "Bank rule not found.",
+  bankRuleOrderInvalid: "Bank rule order is invalid.",
+  bankRuleOrderStale: "Bank rules changed before reordering. Refresh and try again.",
 } as const;

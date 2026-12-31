@@ -17,6 +17,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { type BankRule, type BankRuleMatch, suggestRuleMatchValue } from "@/lib/bank-rules";
 import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
@@ -32,6 +33,7 @@ import type { ImportedStatementRow } from "@/lib/statement-import";
 import { MAX_TREATMENT_NOTE_LENGTH } from "@/lib/treatments";
 import { getCountryVatRates } from "@/lib/vat";
 
+import type { BankRuleDialogSeed } from "./bank-rule-dialog";
 import {
   BankTreatmentDialog,
   ReversalHistorySection,
@@ -101,6 +103,10 @@ function ImportedOtherTransactionDetail({
   row,
   categories,
   suggestedCategory = null,
+  matchedRule = null,
+  onEditRule,
+  onCreateRuleFromExpense,
+  onNotice,
   onClose,
   onCompleted,
   receipts = [],
@@ -111,6 +117,10 @@ function ImportedOtherTransactionDetail({
   row: ImportedStatementRow;
   categories: ExpenseCategoryChoice[];
   suggestedCategory?: CategorySuggestion | null;
+  matchedRule?: BankRuleMatch | null;
+  onEditRule?: (rule: BankRule) => void;
+  onCreateRuleFromExpense?: (seed: BankRuleDialogSeed) => void;
+  onNotice?: (message: string) => void;
   onClose: () => void;
   onCompleted?: () => void;
   receipts?: Receipt[];
@@ -157,11 +167,19 @@ function ImportedOtherTransactionDetail({
   const receiptHints = row.expenseCategory
     ? {}
     : suggestExpenseHintsFromReceipts(row, linkedReceipts, vatRates);
-  const [expenseDescription, setExpenseDescription] = useState(receiptHints.description ?? "");
-  const [category, setCategory] = useState<string>(
-    row.expenseCategory ? "" : (suggestedCategory?.categoryId ?? ""),
+  const [expenseDescription, setExpenseDescription] = useState(
+    row.expenseCategory
+      ? ""
+      : (matchedRule?.rule.expenseDescription ?? receiptHints.description ?? ""),
   );
-  const [vatRateId, setVatRateId] = useState<string>(receiptHints.vatRateId ?? "");
+  const [category, setCategory] = useState<string>(
+    row.expenseCategory
+      ? ""
+      : (matchedRule?.rule.categoryId ?? suggestedCategory?.categoryId ?? ""),
+  );
+  const [vatRateId, setVatRateId] = useState<string>(
+    row.expenseCategory ? "" : (receiptHints.vatRateId ?? matchedRule?.effectiveVatRateId ?? ""),
+  );
   const [confirmationCategory, setConfirmationCategory] = useState<ExpenseCategoryChoice | null>(
     null,
   );
@@ -395,7 +413,7 @@ function ImportedOtherTransactionDetail({
                   category={category}
                   onCategoryChange={setCategory}
                   suggestionHint={
-                    suggestedCategory && category === suggestedCategory.categoryId
+                    !matchedRule && suggestedCategory && category === suggestedCategory.categoryId
                       ? t("transactions.suggestedFromHistory", {
                           count: suggestedCategory.matchCount,
                         })
@@ -408,8 +426,30 @@ function ImportedOtherTransactionDetail({
                   onVatRateChange={setVatRateId}
                   amount={expense}
                 />
+                {matchedRule ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-subtle/40 px-3 py-2">
+                    <div className="grid gap-0.5 text-caption text-muted-foreground">
+                      <span>
+                        {t("transactions.bankRuleSuggestedHint", { name: matchedRule.rule.name })}
+                      </span>
+                      {matchedRule.vatSkippedForDate ? (
+                        <span>{t("transactions.bankRuleVatSkippedNote")}</span>
+                      ) : null}
+                    </div>
+                    {onEditRule ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => onEditRule(matchedRule.rule)}
+                      >
+                        {t("transactions.bankRuleEditAction")}
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {((receiptHints.vatRateId && vatRateId === receiptHints.vatRateId) ||
-                  (receiptHints.description &&
+                  (!matchedRule?.rule.expenseDescription &&
+                    receiptHints.description &&
                     expenseDescription === receiptHints.description)) && (
                   <p className="text-caption text-muted-foreground">
                     {t("transactions.receiptPrefilledHint")}
@@ -418,17 +458,59 @@ function ImportedOtherTransactionDetail({
               </div>
             )}
           {row.expenseCategory ? (
-            <SummaryList
-              items={[
-                {
-                  label: t("transactions.approvedCategory"),
-                  value: row.expenseCategoryName ?? t("transactions.categoryUnavailable"),
-                },
-                ...(row.expenseDescription
-                  ? [{ label: t("transactions.expenseDescription"), value: row.expenseDescription }]
-                  : []),
-              ]}
-            />
+            <div className="grid gap-2.5">
+              <SummaryList
+                items={[
+                  {
+                    label: t("transactions.approvedCategory"),
+                    value: row.expenseCategoryName ?? t("transactions.categoryUnavailable"),
+                  },
+                  ...(row.expenseDescription
+                    ? [
+                        {
+                          label: t("transactions.expenseDescription"),
+                          value: row.expenseDescription,
+                        },
+                      ]
+                    : []),
+                  ...(row.bankRuleName
+                    ? [
+                        {
+                          label: t("transactions.bankRuleApprovedAttribution"),
+                          value: row.autoApproved
+                            ? t("transactions.bankRuleAutoApprovedValue", {
+                                name: row.bankRuleName,
+                              })
+                            : t("transactions.bankRuleAppliedValue", {
+                                name: row.bankRuleName,
+                              }),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+              {!row.bankRuleId &&
+              !row.bankRuleName &&
+              onCreateRuleFromExpense &&
+              !changingCategory ? (
+                <div>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      onCreateRuleFromExpense({
+                        matchValue:
+                          suggestRuleMatchValue(row.description) || row.description.trim(),
+                        categoryId: row.expenseCategory ?? undefined,
+                        expenseDescription: row.expenseDescription ?? null,
+                      })
+                    }
+                  >
+                    {t("transactions.bankRuleCreateFromApproved")}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           ) : null}
           {changingCategory && (
             <CategoryChangeFields
@@ -571,9 +653,12 @@ function ImportedOtherTransactionDetail({
           expenseDescription={expenseDescription.trim()}
           amount={expense}
           vatRate={selectedVatRate}
+          canSaveAsRule={!matchedRule}
           onClose={() => setConfirmationCategory(null)}
-          onApproved={() => {
+          onApproved={(outcome) => {
             setConfirmationCategory(null);
+            if (outcome?.ruleSaved) onNotice?.(t("transactions.bankRuleCreated"));
+            else if (outcome?.ruleError) onNotice?.(outcome.ruleError);
             router.refresh();
             if (onCompleted) onCompleted();
             else onClose();
