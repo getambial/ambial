@@ -68,28 +68,120 @@ function matchHeader(headers: string[], patterns: RegExp[]): string | undefined 
   return undefined;
 }
 
+// Non-currency 3-letter qualifiers commonly found in parentheses in bank CSV headers.
+const NON_CURRENCY_PARENTHESIZED = new Set([
+  "UTC",
+  "GMT",
+  "BST",
+  "CET",
+  "EST",
+  "EDT",
+  "PST",
+  "PDT",
+  "NET",
+  "VAT",
+  "TAX",
+  "INC",
+  "EXC",
+  "POS",
+  "NEG",
+  "REF",
+  "NUM",
+  "QTY",
+  "AVG",
+  "MIN",
+  "MAX",
+  "FEE",
+  "SUM",
+  "AMT",
+  "BAL",
+  "DAY",
+  "MON",
+  "TUE",
+  "WED",
+  "THU",
+  "FRI",
+  "SAT",
+  "SUN",
+]);
+
+// Common lowercase English words that collide with ISO 4217 codes (still matched when UPPERCASE or parenthesised).
+const LOWERCASE_ENGLISH_COLLISIONS = new Set([
+  "ALL",
+  "BOB",
+  "CUP",
+  "GEL",
+  "MAD",
+  "MOP",
+  "PEN",
+  "TOP",
+  "TRY",
+]);
+
+// Supplemental ISO 4217 fund/metal/special/recent codes omitted by some Intl runtime tables.
+const EXTRA_ISO_4217_CODES = [
+  "BOV",
+  "CHE",
+  "CHW",
+  "CLF",
+  "COU",
+  "MXV",
+  "SLE",
+  "USN",
+  "UYI",
+  "UYW",
+  "VED",
+  "XAG",
+  "XAU",
+  "XBA",
+  "XBB",
+  "XBC",
+  "XBD",
+  "XDR",
+  "XPD",
+  "XPT",
+  "XSU",
+  "XTS",
+  "XUA",
+  "XXX",
+  "ZWG",
+];
+
 const ISO_CURRENCY_CODES: ReadonlySet<string> = (() => {
+  const codes = new Set<string>(EXTRA_ISO_4217_CODES);
   if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
     try {
-      return new Set(Intl.supportedValuesOf("currency").map((code) => code.toUpperCase()));
+      for (const code of Intl.supportedValuesOf("currency")) {
+        codes.add(code.toUpperCase());
+      }
     } catch {
-      // Fallback below
+      // Fallback to supplemental + kernel codes
     }
   }
-  return new Set<string>();
+  return codes;
 })();
 
-function isIsoCurrencyHeaderCode(code: string): boolean {
+function isIsoCurrencyCode(code: string): boolean {
   return isCurrency(code) || ISO_CURRENCY_CODES.has(code);
 }
 
 function headerCurrencyCodes(header: string): string[] {
   const found: string[] = [];
-  for (const match of header.matchAll(/\(([A-Za-z]{3})\)|\b([A-Z]{3})\b/g)) {
-    const raw = (match[1] ?? match[2] ?? "").toUpperCase();
-    if (raw && isIsoCurrencyHeaderCode(raw) && !found.includes(raw)) {
-      found.push(raw);
+  // 1. Explicit parenthesised 3-letter codes, e.g. "Amount (CLF)", "Amount (XAU)", "Amount (usd)".
+  for (const match of header.matchAll(/\(([A-Za-z]{3})\)/g)) {
+    const code = (match[1] ?? "").toUpperCase();
+    if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
+      found.push(code);
     }
+  }
+  // 2. Standalone 3-letter currency tokens outside parentheses, e.g. "Amount in usd (net)", "Amount eur".
+  const withoutParens = header.replace(/\([^)]*\)/g, " ");
+  for (const match of withoutParens.matchAll(/\b([A-Za-z]{3})\b/g)) {
+    const raw = match[1] ?? "";
+    const upper = raw.toUpperCase();
+    if (!isIsoCurrencyCode(upper)) continue;
+    if (LOWERCASE_ENGLISH_COLLISIONS.has(upper) && raw !== upper) continue;
+    if (!found.includes(upper)) found.push(upper);
   }
   return found;
 }

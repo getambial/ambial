@@ -193,8 +193,8 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/GBP, EUR or USD/);
 
-    // Non-kernel ISO 4217 currencies (e.g. PKR, RUB) must also never default to or import as GBP
-    for (const code of ["PKR", "RUB"]) {
+    // Non-kernel & special ISO 4217 currencies (e.g. PKR, RUB, CLF, XAU) must never default to or import as GBP
+    for (const code of ["PKR", "RUB", "CLF", "XAU"]) {
       const nonKernelCsv = [
         `Date,Description,Amount (${code})`,
         "2026-04-01,Overseas Expense,-1000.00",
@@ -213,23 +213,27 @@ describe("readGenericBankCsv", () => {
       ).toThrow(/GBP, EUR or USD/);
     }
 
-    // Standalone ISO token inside header (e.g. "Amount in USD (net)") is detected and enforced
-    const usdNetHeaderCsv = [
-      "Date,Description,Amount in USD (net)",
-      "2026-04-01,US Vendor,-100.00",
-    ].join("\n");
-    expect(inspectBankCsv(usdNetHeaderCsv).suggested.currency).toBe("USD");
-    expect(() =>
-      readGenericBankCsv(usdNetHeaderCsv, {
-        accountName: "USD Wallet",
-        currency: "GBP",
-        dateColumn: "Date",
-        dateFormat: "iso",
-        descriptionColumn: "Description",
-        amountMode: "signed",
-        amountColumn: "Amount in USD (net)",
-      }),
-    ).toThrow(/GBP, EUR or USD/);
+    // Standalone ISO tokens (both uppercase and lowercase) inside headers are detected and enforced
+    for (const [header, expectedSuggested] of [
+      ["Amount in USD (net)", "USD"],
+      ["Amount in usd (net)", "USD"],
+      ["Amount eur", "EUR"],
+      ["Amount in jpy", undefined],
+    ] as const) {
+      const csv = [`Date,Description,${header}`, "2026-04-01,Foreign Vendor,-100.00"].join("\n");
+      expect(inspectBankCsv(csv).suggested.currency).toBe(expectedSuggested);
+      expect(() =>
+        readGenericBankCsv(csv, {
+          accountName: "Foreign Wallet",
+          currency: "GBP",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: header,
+        }),
+      ).toThrow(/GBP, EUR or USD/);
+    }
 
     // Duplicate Currency columns containing conflicting currencies (GBP and JPY) must be rejected
     const dupCurrencyCsv = [
