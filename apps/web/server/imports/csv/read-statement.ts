@@ -68,27 +68,49 @@ function matchHeader(headers: string[], patterns: RegExp[]): string | undefined 
   return undefined;
 }
 
-function headerCurrencyCode(header: string): Currency | null {
-  const paren = /\(([A-Z]{3})\)/i.exec(header);
-  if (paren?.[1]) {
-    const code = paren[1].toUpperCase();
-    if (isCurrency(code)) return code;
+const ISO_CURRENCY_CODES: ReadonlySet<string> = (() => {
+  if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+    try {
+      return new Set(Intl.supportedValuesOf("currency").map((code) => code.toUpperCase()));
+    } catch {
+      // Fallback below
+    }
   }
-  const suffix = /\s([A-Z]{3})$/i.exec(header.trim());
-  if (suffix?.[1]) {
-    const code = suffix[1].toUpperCase();
-    if (isCurrency(code)) return code;
+  return new Set<string>();
+})();
+
+function isIsoCurrencyHeaderCode(code: string): boolean {
+  return isCurrency(code) || ISO_CURRENCY_CODES.has(code);
+}
+
+function headerCurrencyCodes(header: string): string[] {
+  const found: string[] = [];
+  for (const match of header.matchAll(/\(([A-Za-z]{3})\)|\b([A-Z]{3})\b/g)) {
+    const raw = (match[1] ?? match[2] ?? "").toUpperCase();
+    if (raw && isIsoCurrencyHeaderCode(raw) && !found.includes(raw)) {
+      found.push(raw);
+    }
   }
-  return null;
+  return found;
+}
+
+function currencyColumnIndices(headers: string[]): number[] {
+  const indices: number[] = [];
+  for (let i = 0; i < headers.length; i += 1) {
+    if (/^currency$/i.test((headers[i] ?? "").trim())) indices.push(i);
+  }
+  return indices;
 }
 
 function detectCurrency(headers: string[], sampleRows: string[][]): Currency | undefined {
-  const currencyIdx = headers.findIndex((h) => /^currency$/i.test(h.trim()));
-  if (currencyIdx >= 0) {
+  const currencyCols = currencyColumnIndices(headers);
+  if (currencyCols.length > 0) {
     const found = new Set<string>();
     for (const row of sampleRows) {
-      const value = row[currencyIdx]?.trim().toUpperCase();
-      if (value) found.add(value);
+      for (const idx of currencyCols) {
+        const value = row[idx]?.trim().toUpperCase();
+        if (value) found.add(value);
+      }
     }
     if (found.size === 1) {
       const only = [...found][0];
@@ -96,10 +118,11 @@ function detectCurrency(headers: string[], sampleRows: string[][]): Currency | u
     }
     if (found.size > 1) return undefined;
   }
-  const headerCurrencies = new Set<Currency>();
+  const headerCurrencies = new Set<string>();
   for (const header of headers) {
-    const code = headerCurrencyCode(header);
-    if (code) headerCurrencies.add(code);
+    for (const code of headerCurrencyCodes(header)) {
+      headerCurrencies.add(code);
+    }
   }
   if (headerCurrencies.size === 1) {
     const only = [...headerCurrencies][0];
@@ -330,7 +353,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   const descIdx = colIndex(mapping.descriptionColumn);
   const refIdx = mapping.referenceColumn ? colIndex(mapping.referenceColumn) : -1;
   const balanceIdx = mapping.balanceColumn ? colIndex(mapping.balanceColumn) : -1;
-  const currencyIdx = headers.findIndex((h) => /^currency$/i.test(h.trim()));
+  const currencyCols = currencyColumnIndices(headers);
 
   let amountIdx = -1;
   let debitIdx = -1;
@@ -350,8 +373,8 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     mapping.balanceColumn,
   ]) {
     if (!colName) continue;
-    const headerCur = headerCurrencyCode(colName);
-    if (headerCur && headerCur !== mapping.currency) {
+    const headerCodes = headerCurrencyCodes(colName);
+    if (headerCodes.some((code) => code !== mapping.currency)) {
       throw new Error(t("server.genericCsvCurrencyRequired"));
     }
   }
@@ -369,13 +392,13 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     const raw = dataRows[i];
     if (!raw) continue;
     const csvLine = i + 2;
-    if (currencyIdx >= 0) {
-      const rowCurrency = (raw[currencyIdx] ?? "").trim().toUpperCase();
+    for (const idx of currencyCols) {
+      const rowCurrency = (raw[idx] ?? "").trim().toUpperCase();
       if (rowCurrency && rowCurrency !== mapping.currency) {
         throw new Error(
           t("server.genericCsvFieldInvalid", {
             rowNumber: csvLine,
-            field: headers[currencyIdx] ?? "Currency",
+            field: headers[idx] ?? "Currency",
           }),
         );
       }

@@ -168,13 +168,16 @@ describe.skipIf(!databaseUrl)("Durable normalized FX reference rate cache", () =
         batch.push(obs(date, quote, "1.2345"));
       }
     }
-    // Inject an intra-batch duplicate with a conflicting rate; ON CONFLICT DO NOTHING must keep the first.
+    // Inject both an intra-batch duplicate (within the first 10,000-row batch) AND a cross-batch
+    // duplicate (in the second batch); ON CONFLICT DO NOTHING must keep the first value in both cases.
+    batch.splice(100, 0, obs("2020-01-01", "USD", "8.8888"));
     batch.push(obs("2020-01-01", "GBP", "9.9999"));
     expect(batch.length).toBeGreaterThan(10_000);
 
     const store = ecbRateStore(database, async () => batch);
     const firstDay = await store.loadEcbRates("2020-01-01", "2020-01-01");
     expect(firstDay).toHaveLength(quotes.length);
+    expect(firstDay.find((r) => r.to === "USD")?.rate).toBe("1.2345");
     expect(firstDay.find((r) => r.to === "GBP")?.rate).toBe("1.2345");
     const totalCount = await database.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM fx_reference_rate",

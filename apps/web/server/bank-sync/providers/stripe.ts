@@ -213,8 +213,10 @@ function accountsFromBalance(
   observedAtIso: string | null = null,
 ): DiscoveredAccount[] {
   const byCurrency = new Map<VerifiedConnectorCurrency, bigint | null>();
+  let hadAnyBalanceEntry = false;
   if (balance) {
     for (const entry of Array.isArray(balance.available) ? balance.available : []) {
+      hadAnyBalanceEntry = true;
       const currency = normalizeCurrency(entry.currency);
       if (!currency || typeof entry.amount !== "number" || !Number.isSafeInteger(entry.amount)) {
         continue;
@@ -222,6 +224,7 @@ function accountsFromBalance(
       byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + BigInt(entry.amount));
     }
     for (const entry of Array.isArray(balance.pending) ? balance.pending : []) {
+      hadAnyBalanceEntry = true;
       const currency = normalizeCurrency(entry.currency);
       if (currency && !byCurrency.has(currency)) byCurrency.set(currency, 0n);
     }
@@ -230,7 +233,9 @@ function accountsFromBalance(
     if (!byCurrency.has(currency)) byCurrency.set(currency, null);
   }
   if (byCurrency.size === 0) {
-    byCurrency.set(defaultCurrency, balance ? 0n : null);
+    // Only synthesise a zero balance when Stripe genuinely reported an empty balance array;
+    // never fabricate a timestamped zero GBP balance when all reported balances were in unsupported currencies.
+    byCurrency.set(defaultCurrency, balance && !hadAnyBalanceEntry ? 0n : null);
   }
   return [...byCurrency.entries()].map(([currency, amount]) => ({
     externalAccountId: `stripe-balance-${currency.toLowerCase()}`,

@@ -554,6 +554,30 @@ describe("Stripe API connector", () => {
       fetcher,
     );
     expect(synced.batches).toEqual([]);
+
+    // ISK-only Stripe account must not fabricate a timestamped zero GBP balance observation
+    const iskOnlyFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          available: [{ currency: "isk", amount: 100000 }],
+          pending: [],
+        });
+      }
+      return jsonResponse({ id: "acct_isk" });
+    });
+    const iskDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      iskOnlyFetcher,
+      "GBP",
+    );
+    expect(iskDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: null,
+        latestBalanceAt: null,
+      }),
+    ]);
   });
 });
 

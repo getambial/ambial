@@ -192,5 +192,61 @@ describe("readGenericBankCsv", () => {
         amountColumn: "Amount (JPY)",
       }),
     ).toThrow(/GBP, EUR or USD/);
+
+    // Non-kernel ISO 4217 currencies (e.g. PKR, RUB) must also never default to or import as GBP
+    for (const code of ["PKR", "RUB"]) {
+      const nonKernelCsv = [
+        `Date,Description,Amount (${code})`,
+        "2026-04-01,Overseas Expense,-1000.00",
+      ].join("\n");
+      expect(inspectBankCsv(nonKernelCsv).suggested.currency).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(nonKernelCsv, {
+          accountName: `${code} Wallet`,
+          currency: "GBP",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: `Amount (${code})`,
+        }),
+      ).toThrow(/GBP, EUR or USD/);
+    }
+
+    // Standalone ISO token inside header (e.g. "Amount in USD (net)") is detected and enforced
+    const usdNetHeaderCsv = [
+      "Date,Description,Amount in USD (net)",
+      "2026-04-01,US Vendor,-100.00",
+    ].join("\n");
+    expect(inspectBankCsv(usdNetHeaderCsv).suggested.currency).toBe("USD");
+    expect(() =>
+      readGenericBankCsv(usdNetHeaderCsv, {
+        accountName: "USD Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount in USD (net)",
+      }),
+    ).toThrow(/GBP, EUR or USD/);
+
+    // Duplicate Currency columns containing conflicting currencies (GBP and JPY) must be rejected
+    const dupCurrencyCsv = [
+      "Date,Description,Currency,Currency,Amount",
+      "2026-04-01,Mixed Row,GBP,JPY,-100.00",
+    ].join("\n");
+    expect(inspectBankCsv(dupCurrencyCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(dupCurrencyCsv, {
+        accountName: "Mixed Wallet",
+        currency: "GBP",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Currency/);
   });
 });

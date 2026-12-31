@@ -73,11 +73,22 @@ describe("vatReturnCsv completeness reporting", () => {
           currency: "KWD",
         })),
         pendingReviewCount: 2,
+        unratedItems: [
+          {
+            sourceKind: "bank-expense",
+            id: "exp-1",
+            label: "=SUM(1,2)",
+            date: "2026-04-10",
+            amount: { currency: "GBP", minorUnits: "5000" },
+          },
+        ],
       }),
     );
     expect(csv).toContain(
-      '"Status","INCOMPLETE (13 missing GBP exchange rates; 2 unreviewed transactions) - do not file until resolved"',
+      '"Status","INCOMPLETE (13 missing GBP exchange rates; 1 unrated item; 2 unreviewed transactions) - do not file until resolved"',
     );
+    expect(csv).toContain('"Excluded items (no VAT rate)"');
+    expect(csv).toContain('"bank-expense","\'=SUM(1,2)","10 Apr 2026","GBP","50.00"');
     expect(csv).toContain('"Excluded items (missing GBP exchange rate)"');
     expect(csv).toContain('"invoice","\'=HYPERLINK(1)","15 Apr 2026","KWD"');
     expect(csv).toContain('"invoice","\'+SUM(A1:A2)","15 Apr 2026","KWD"');

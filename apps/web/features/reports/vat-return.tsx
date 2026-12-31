@@ -76,6 +76,20 @@ export function vatReturnCsv(report: UkVatReturnView): string {
     ["Box 8", t("reports.vatReturnBox8"), { raw: report.boxes.box8TotalValueGoodsSuppliedExVat }],
     ["Box 9", t("reports.vatReturnBox9"), { raw: report.boxes.box9TotalAcquisitionsExVat }],
   ];
+  if (report.unratedItems.length > 0) {
+    rows.push(
+      [""],
+      ["Excluded items (no VAT rate)"],
+      ["Source", "Reference", "Date", "Currency", "Amount"],
+      ...report.unratedItems.map((item) => [
+        item.sourceKind,
+        item.label,
+        formatDate(item.date),
+        item.amount.currency,
+        { raw: money(item.amount) },
+      ]),
+    );
+  }
   if (report.missingFxItems.length > 0) {
     rows.push(
       [""],

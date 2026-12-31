@@ -451,10 +451,11 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
           createHash("sha256").update(sql).digest("hex"),
         ]);
       }
+      const legacyImportedAt = "2026-03-10T16:00:00.000Z";
       await upgradeDb.query(
-        `INSERT INTO ecb_reference_rate(rate_date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url)
-         VALUES ('2026-03-10', '0.80', '0.64', '1.25', $1)`,
-        [ECB_HISTORY_URL],
+        `INSERT INTO ecb_reference_rate(rate_date, gbp_per_eur, gbp_per_usd, usd_per_eur, source_url, imported_at)
+         VALUES ('2026-03-10', '0.80', '0.64', '1.25', $1, $2::timestamptz)`,
+        [ECB_HISTORY_URL, legacyImportedAt],
       );
       await upgradeDb.query(
         `INSERT INTO ecb_reference_rate_refresh(source_url, last_attempt_at, last_success_at, latest_date)
@@ -474,8 +475,9 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
         quote_currency: string;
         rate: string;
         source_url: string;
+        fetched_at: Date;
       }>(
-        "SELECT rate_date::text, base_currency, quote_currency, rate::text, source_url FROM fx_reference_rate",
+        "SELECT rate_date::text, base_currency, quote_currency, rate::text, source_url, fetched_at FROM fx_reference_rate",
       );
       expect(rateRows.rows).toEqual([
         {
@@ -484,6 +486,7 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
           quote_currency: "GBP",
           rate: "0.80",
           source_url: ECB_HISTORY_URL,
+          fetched_at: new Date(legacyImportedAt),
         },
       ]);
       const legacy = await upgradeDb.query<{ present: string | null }>(
