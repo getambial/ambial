@@ -463,4 +463,10 @@ export default {
   bankRuleCreateFromApproved: "Create rule from this expense",
   bankRuleEditAction: "Edit rule",
   bankRuleRowBadge: "Rule: {category}",
+  bulkMixedVatDatesNotice:
+    "Some selected transactions are dated before your VAT registration date. Approve them without VAT, or select pre- and post-registration transactions separately.",
+  vatUnavailableBeforeRegistration:
+    "VAT does not apply because this transaction is dated before your VAT registration date ({date}).",
+  insufficientPermissionHelp:
+    "Your role on this company does not have permission to record this change.",
 } as const;

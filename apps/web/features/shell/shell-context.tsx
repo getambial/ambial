@@ -1,8 +1,13 @@
 "use client";
 
-import { createContext, type ReactNode, useCallback, useContext } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useMemo } from "react";
 
 import type { BusinessProfile } from "@/lib/business-profile";
+import {
+  type CompanyCapabilities,
+  type CompanyRole,
+  getCompanyCapabilities,
+} from "@/lib/company-capabilities";
 import type { AppCurrency } from "@/lib/currencies";
 import type { FinancialYearEnd } from "@/lib/financial-year";
 import type { VatSettings } from "@/lib/vat";
@@ -15,6 +20,7 @@ export type ShellCompany = {
   lockDate?: string | null;
   reportingCurrency?: AppCurrency;
   financialYearEnd?: FinancialYearEnd;
+  role?: CompanyRole;
 };
 
 type ShellValue = {
@@ -22,13 +28,30 @@ type ShellValue = {
   companies: { id: string; name: string }[];
   email: string;
   pendingReviewCount?: number;
+  capabilities?: CompanyCapabilities;
 };
 
-const ShellContext = createContext<ShellValue | null>(null);
+type ResolvedShellValue = Omit<ShellValue, "capabilities"> & {
+  capabilities: CompanyCapabilities;
+};
+
+const ShellContext = createContext<ResolvedShellValue | null>(null);
 
 /** Account and company details the sidebar needs, on desktop and in the mobile drawer. */
 export function ShellProvider({ value, children }: { value: ShellValue; children: ReactNode }) {
-  return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
+  const resolved = useMemo<ResolvedShellValue>(
+    () => ({
+      ...value,
+      capabilities:
+        value.capabilities ??
+        getCompanyCapabilities({
+          company: value.company,
+          role: value.company.role,
+        }),
+    }),
+    [value],
+  );
+  return <ShellContext.Provider value={resolved}>{children}</ShellContext.Provider>;
 }
 
 export function useOptionalShell() {
@@ -39,6 +62,10 @@ export function useShell() {
   const value = useContext(ShellContext);
   if (!value) throw new Error("useShell must be used inside ShellProvider");
   return value;
+}
+
+export function useCapabilities(): CompanyCapabilities {
+  return useShell().capabilities;
 }
 
 export function useCompany() {

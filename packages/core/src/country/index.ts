@@ -5,6 +5,9 @@ import type { TaxSchedule } from "../tax/index.ts";
 export const fieldScopes = ["company", "party-address", "bank-account"] as const;
 export type FieldScope = (typeof fieldScopes)[number];
 
+export const taxSystems = ["vat", "sales-tax", "none"] as const;
+export type TaxSystem = (typeof taxSystems)[number];
+
 export type FieldValidationResult =
   | Readonly<{ valid: true; normalized: string }>
   | Readonly<{ valid: false; code: string; message: string }>;
@@ -26,10 +29,22 @@ export type FieldSpec = Readonly<{
   validate(raw: string): FieldValidationResult;
 }>;
 
+/**
+ * Universal accounting structures supported by an entity type, independent of UI or user roles.
+ */
+export type EntityCapabilities = Readonly<{
+  directorLoan: boolean;
+  dividends: boolean;
+  ownerEquity: boolean;
+}>;
+
 export type CountryEntityType = Readonly<{
   id: string;
   label: string;
   defaultChartOfAccounts(): ChartOfAccounts;
+  capabilities: EntityCapabilities;
+  /** Optional entity-scoped module IDs namespaced by lowercase country code (e.g. "nl:urencriterium"). */
+  modules?: readonly string[];
 }>;
 
 export type FiscalYearEnd = Readonly<{
@@ -46,9 +61,12 @@ export type CountryPack = Readonly<{
   defaultCurrency: Currency;
   defaultLocale: string;
   defaultFiscalYearEnd: FiscalYearEnd;
+  taxSystem: TaxSystem;
   entityTypes: readonly CountryEntityType[];
   taxSchedule: TaxSchedule;
   fields: readonly FieldSpec[];
+  /** Country-scoped module IDs namespaced by lowercase country code (e.g. "gb:vat-return"). */
+  modules?: readonly string[];
 }>;
 
 export type CountryPackValidationCode =
@@ -57,8 +75,12 @@ export type CountryPackValidationCode =
   | "duplicate-country-code"
   | "invalid-currency"
   | "invalid-fiscal-year-end"
+  | "invalid-tax-system"
   | "empty-entity-types"
   | "duplicate-entity-type-id"
+  | "invalid-entity-capabilities"
+  | "invalid-module-id"
+  | "duplicate-module-id"
   | "duplicate-field-id"
   | "invalid-field-scope";
 
@@ -77,9 +99,12 @@ export type CountryPackRegistry = Readonly<{
   get(countryCode: string): CountryPack | undefined;
   has(countryCode: string): boolean;
   getFields(countryCode: string, scope?: FieldScope): readonly FieldSpec[];
+  getModules(countryCode: string, entityTypeId?: string): readonly string[];
+  hasModule(countryCode: string, moduleId: string, entityTypeId?: string): boolean;
 }>;
 
 const DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+const MODULE_ID_RE = /^[a-z]{2}:[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function compareAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -87,6 +112,67 @@ function compareAscii(a: string, b: string): number {
 
 function isFieldScope(value: unknown): value is FieldScope {
   return typeof value === "string" && (fieldScopes as readonly string[]).includes(value);
+}
+
+function isTaxSystem(value: unknown): value is TaxSystem {
+  return typeof value === "string" && (taxSystems as readonly string[]).includes(value);
+}
+
+function validateModules(
+  raw: readonly string[] | undefined,
+  countryCode: string,
+  ownerLabel: string,
+): readonly string[] {
+  if (raw === undefined) return Object.freeze([]);
+  if (!Array.isArray(raw)) {
+    throw new CountryPackValidationError(
+      "invalid-module-id",
+      `Modules on ${ownerLabel} must be an array of strings`,
+    );
+  }
+  const expectedPrefix = `${countryCode.toLowerCase()}:`;
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !MODULE_ID_RE.test(item) || !item.startsWith(expectedPrefix)) {
+      throw new CountryPackValidationError(
+        "invalid-module-id",
+        `Module id on ${ownerLabel} must start with "${expectedPrefix}" and use lowercase kebab-case: ${String(item)}`,
+      );
+    }
+    if (seen.has(item)) {
+      throw new CountryPackValidationError(
+        "duplicate-module-id",
+        `Duplicate module id "${item}" on ${ownerLabel}`,
+      );
+    }
+    seen.add(item);
+    normalized.push(item);
+  }
+  return Object.freeze(normalized);
+}
+
+function validateEntityCapabilities(
+  value: EntityCapabilities,
+  ownerLabel: string,
+): EntityCapabilities {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    typeof value.directorLoan !== "boolean" ||
+    typeof value.dividends !== "boolean" ||
+    typeof value.ownerEquity !== "boolean"
+  ) {
+    throw new CountryPackValidationError(
+      "invalid-entity-capabilities",
+      `Entity type ${ownerLabel} must declare boolean directorLoan, dividends, and ownerEquity capabilities`,
+    );
+  }
+  return Object.freeze({
+    directorLoan: value.directorLoan,
+    dividends: value.dividends,
+    ownerEquity: value.ownerEquity,
+  });
 }
 
 function validateFiscalYearEnd(value: FiscalYearEnd, countryCode: string): void {
@@ -157,6 +243,14 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
       );
     }
     validateFiscalYearEnd(pack.defaultFiscalYearEnd, pack.countryCode);
+    if (!isTaxSystem(pack.taxSystem)) {
+      throw new CountryPackValidationError(
+        "invalid-tax-system",
+        `Invalid taxSystem for ${pack.countryCode}: ${String(pack.taxSystem)}`,
+      );
+    }
+    const frozenPackModules = validateModules(pack.modules, pack.countryCode, pack.countryCode);
+    const packModuleSet = new Set(frozenPackModules);
     if (
       typeof pack.taxSchedule !== "object" ||
       pack.taxSchedule === null ||
@@ -197,11 +291,24 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
         );
       }
       entityIds.add(entityId);
+      const ownerLabel = `${pack.countryCode}.${entityId}`;
+      const frozenCapabilities = validateEntityCapabilities(entity.capabilities, ownerLabel);
+      const frozenEntityModules = validateModules(entity.modules, pack.countryCode, ownerLabel);
+      for (const mod of frozenEntityModules) {
+        if (packModuleSet.has(mod)) {
+          throw new CountryPackValidationError(
+            "duplicate-module-id",
+            `Module id "${mod}" on ${ownerLabel} is already declared at the country pack level`,
+          );
+        }
+      }
       frozenEntities.push(
         Object.freeze({
           id: entityId,
           label: entityLabel,
           defaultChartOfAccounts: entity.defaultChartOfAccounts,
+          capabilities: frozenCapabilities,
+          modules: frozenEntityModules,
         }),
       );
     }
@@ -267,9 +374,11 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
         month: pack.defaultFiscalYearEnd.month,
         day: pack.defaultFiscalYearEnd.day,
       }),
+      taxSystem: pack.taxSystem,
       entityTypes: Object.freeze(frozenEntities),
       taxSchedule: pack.taxSchedule,
       fields: Object.freeze(frozenFields),
+      modules: frozenPackModules,
     });
     byCode.set(pack.countryCode, frozenPack);
   }
@@ -277,6 +386,16 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
   const sorted = Object.freeze(
     [...byCode.values()].sort((a, b) => compareAscii(a.countryCode, b.countryCode)),
   );
+
+  function getModules(countryCode: string, entityTypeId?: string): readonly string[] {
+    const pack = byCode.get(countryCode);
+    if (!pack) return Object.freeze([]);
+    const packModules = pack.modules ?? [];
+    if (!entityTypeId) return Object.freeze([...packModules]);
+    const entity = pack.entityTypes.find((item) => item.id === entityTypeId);
+    const entityModules = entity?.modules ?? [];
+    return Object.freeze([...packModules, ...entityModules]);
+  }
 
   return Object.freeze({
     packs: sorted,
@@ -291,6 +410,10 @@ export function createCountryPackRegistry(packs: readonly CountryPack[]): Countr
       if (!pack) return Object.freeze([]);
       if (scope === undefined) return pack.fields;
       return Object.freeze(pack.fields.filter((field) => field.scope === scope));
+    },
+    getModules,
+    hasModule(countryCode: string, moduleId: string, entityTypeId?: string) {
+      return getModules(countryCode, entityTypeId).includes(moduleId);
     },
   });
 }

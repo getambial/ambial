@@ -1,4 +1,5 @@
 import { t } from "@/i18n/server";
+import { type CompanyRole, hasCompanyPermission } from "../../lib/company-capabilities";
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -421,11 +422,15 @@ export function statementStore(database: Pool) {
   async function persistImport(
     client: PoolClient,
     userId: string,
+    role: CompanyRole,
     companyId: string,
     provider: StatementProvider,
     parsed: SerializedStatementRow[],
     fileHash: string,
   ): Promise<ImportResult> {
+    if (!hasCompanyPermission(role, "bookkeeping.write")) {
+      throw new StatementImportError("validation", t("server.insufficientPermission"));
+    }
     await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
     const rows = await classify(client, companyId, provider, parsed);
     const newRows = rows.filter((row) => row.status === "new");
@@ -465,6 +470,7 @@ export function statementStore(database: Pool) {
       const autoApprovedCount = await applyAutoApproveBankRules(client, {
         companyId,
         userId,
+        role,
         provider,
         insertedTransactions: inserts,
       });
@@ -525,11 +531,11 @@ export function statementStore(database: Pool) {
       input: string,
       fileHash: string,
     ): Promise<ImportResult> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
         const parsed = read(input);
         if (hash(input) !== fileHash)
           throw new StatementImportError("conflict", t("server.statementPreviewChanged"));
-        return persistImport(client, userId, companyId, "revolut", parsed, fileHash);
+        return persistImport(client, userId, role, companyId, "revolut", parsed, fileHash);
       });
     },
     async confirmGenericCsv(
@@ -539,11 +545,11 @@ export function statementStore(database: Pool) {
       mapping: CsvColumnMapping,
       fileHash: string,
     ): Promise<ImportResult> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
         const parsed = readGeneric(input, mapping);
         if (genericFileHash(input, mapping) !== fileHash)
           throw new StatementImportError("conflict", t("server.statementPreviewChanged"));
-        return persistImport(client, userId, companyId, "csv", parsed, fileHash);
+        return persistImport(client, userId, role, companyId, "csv", parsed, fileHash);
       });
     },
     async listTransactions(userId: string, companyId: string): Promise<ImportedStatementRow[]> {

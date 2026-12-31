@@ -54,6 +54,35 @@ describe("gbCountryPack and default UK charts of accounts", () => {
     const registry = createCountryPackRegistry([gbCountryPack]);
     expect(registry.get("GB")?.defaultCurrency).toBe("GBP");
     expect(registry.get("GB")?.defaultFiscalYearEnd).toEqual({ month: 3, day: 31 });
+    expect(registry.get("GB")?.taxSystem).toBe("vat");
+    expect(registry.hasModule("GB", "gb:vat-return")).toBe(true);
+    const ukLtdEntity = must(
+      registry.get("GB")?.entityTypes.find((e) => e.id === "uk-ltd"),
+      "uk-ltd entity",
+    );
+    const ukSoleTraderEntity = must(
+      registry.get("GB")?.entityTypes.find((e) => e.id === "uk-sole-trader"),
+      "uk-sole-trader entity",
+    );
+    expect(ukLtdEntity.capabilities).toEqual({
+      directorLoan: true,
+      dividends: true,
+      ownerEquity: false,
+    });
+    expect(ukSoleTraderEntity.capabilities).toEqual({
+      directorLoan: false,
+      dividends: false,
+      ownerEquity: true,
+    });
+    // Declared entity capabilities must agree with each entity's default chart of accounts.
+    const ltdChart = ukLtdEntity.defaultChartOfAccounts();
+    expect(ltdChart.has("director-loan")).toBe(ukLtdEntity.capabilities.directorLoan);
+    expect(ltdChart.has("dividends")).toBe(ukLtdEntity.capabilities.dividends);
+    expect(ltdChart.has("owner-drawings")).toBe(ukLtdEntity.capabilities.ownerEquity);
+    const soleTraderChart = ukSoleTraderEntity.defaultChartOfAccounts();
+    expect(soleTraderChart.has("director-loan")).toBe(ukSoleTraderEntity.capabilities.directorLoan);
+    expect(soleTraderChart.has("dividends")).toBe(ukSoleTraderEntity.capabilities.dividends);
+    expect(soleTraderChart.has("owner-drawings")).toBe(ukSoleTraderEntity.capabilities.ownerEquity);
     expect(allCountryPacks.map((p) => p.countryCode)).toEqual(["GB"]);
     expect(createDefaultCountryPackRegistry().get("GB")?.countryCode).toBe("GB");
     expect(registry.getFields("GB", "company").map((f) => f.id)).toEqual([

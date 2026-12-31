@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
+import { ukVatRates } from "@ambial/countries/gb";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { ShellProvider } from "../shell/shell-context";
 import { TransactionTable } from "./transaction-table";
 
-const { record, refresh } = vi.hoisted(() => ({ record: vi.fn(), refresh: vi.fn() }));
+const { record, approveExpenses, refresh } = vi.hoisted(() => ({
+  record: vi.fn(),
+  approveExpenses: vi.fn(),
+  refresh: vi.fn(),
+}));
 vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
   recordDirectorLoansAction: record,
-  approveExpensesAction: vi.fn(),
+  approveExpensesAction: approveExpenses,
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 
@@ -146,4 +151,62 @@ it("blocks stale confirmations until reload and retries uncertain confirmations 
   fireEvent.click(dialog.getByRole("button", { name: "Reload transactions" }));
   expect(refresh).toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("clears stale VAT state and warns when a bulk expense selection crosses VAT registration effectiveFrom", async () => {
+  approveExpenses.mockResolvedValue({ success: true });
+  const vatCompany = {
+    ...company,
+    vatSettings: { registered: true, effectiveFrom: "2026-04-01" },
+  } as const;
+  const aprilExpense: ImportedStatementRow = {
+    ...deposit("april"),
+    type: "CARD_PAYMENT",
+    completedDate: "2026-04-15",
+    description: "April SaaS",
+    paymentEligible: false,
+    reviewable: true,
+    expenseAmount: { currency: "GBP", minorUnits: "12000" },
+  };
+  const marchExpense: ImportedStatementRow = {
+    ...deposit("march"),
+    type: "CARD_PAYMENT",
+    completedDate: "2026-03-15",
+    description: "March SaaS",
+    paymentEligible: false,
+    reviewable: true,
+    expenseAmount: { currency: "GBP", minorUnits: "6000" },
+  };
+
+  render(
+    <ShellProvider value={{ company: vatCompany, companies: [vatCompany], email: "t@e.test" }}>
+      <TransactionTable
+        rows={[aprilExpense, marchExpense]}
+        review={true}
+        hrefFor={(row) => `/transactions?item=${row.id}`}
+        dismissDetail={vi.fn()}
+        categories={[{ id: "software", name: "Software" }]}
+        onRecorded={vi.fn()}
+        onDepositsRecorded={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+
+  // Select eligible April expense and choose 20% VAT.
+  fireEvent.click(screen.getByRole("checkbox", { name: /Select April SaaS,/ }));
+  const panel = within(screen.getByRole("region", { name: "1 payment selected" }));
+  const vatSelect = panel.getByLabelText(/VAT/i) as HTMLSelectElement;
+  fireEvent.change(vatSelect, { target: { value: ukVatRates.standard20.id } });
+  expect(vatSelect.value).toBe(ukVatRates.standard20.id);
+
+  // Add pre-registration March expense -> VAT picker disappears and mixed-date notice appears.
+  fireEvent.click(screen.getByRole("checkbox", { name: /Select March SaaS,/ }));
+  const mixedPanel = within(screen.getByRole("region", { name: "2 payments selected" }));
+  expect(mixedPanel.queryByLabelText(/VAT/i)).toBeNull();
+  expect(mixedPanel.getByRole("status")).toBeTruthy();
+
+  // Deselect March expense -> stale VAT choice was explicitly cleared (must not silently reappear).
+  fireEvent.click(screen.getByRole("checkbox", { name: /Select March SaaS,/ }));
+  const singlePanel = within(screen.getByRole("region", { name: "1 payment selected" }));
+  expect((singlePanel.getByLabelText(/VAT/i) as HTMLSelectElement).value).toBe("");
 });

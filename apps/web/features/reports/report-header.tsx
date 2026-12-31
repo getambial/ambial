@@ -7,7 +7,7 @@ import { Badge, Button, buttonVariants, PageTabs } from "@/components/ui";
 import { LockPeriodDialog } from "@/features/companies/lock-period-dialog";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
-import { isSoleTrader } from "@/lib/business-profile";
+import { isActionAllowed, isFeatureActive } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import type { ReportPeriod } from "@/lib/reports";
 import { cn } from "@/lib/utils";
@@ -32,17 +32,22 @@ export function ReportHeader({
   asOf?: string;
 }) {
   const { path } = useCompany();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const pathname = usePathname();
   const router = useRouter();
   const [locking, setLocking] = useState(false);
   const lockDate = company.lockDate ?? null;
   const targetDate = asOf ?? period.to;
-  const canLockPeriod = !lockDate || targetDate > lockDate;
+  const canLockPeriod =
+    isActionAllowed(capabilities.periodLock.manage) && (!lockDate || targetDate > lockDate);
 
-  const showVatReturn =
-    company.businessProfile?.countryCode === "GB" || Boolean(company.vatSettings?.registered);
-  const showDirectorLoans = !isSoleTrader(company.businessProfile);
+  const showVatReturn = isFeatureActive(capabilities.vat.report);
+  const showDirectorLoans = isFeatureActive(capabilities.directorLoans.report);
+  const viewingHistoricalVat =
+    pathname === path("/reports/vat-return") && capabilities.vat.report.status === "historical";
+  const viewingHistoricalLoans =
+    pathname === path("/reports/director-loans") &&
+    capabilities.directorLoans.report.status === "historical";
   const pages = [
     basePages[0],
     basePages[1],
@@ -58,6 +63,9 @@ export function ReportHeader({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1>{t("reports.reports")}</h1>
+          {viewingHistoricalVat || viewingHistoricalLoans ? (
+            <Badge tone="neutral">{t("reports.historicalReportBadge")}</Badge>
+          ) : null}
           {lockDate ? (
             <Link href={path("/settings#lock-date")} className="no-underline">
               <Badge tone="accent">

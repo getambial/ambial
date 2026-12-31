@@ -23,7 +23,7 @@ import {
   TextField,
 } from "@/components/ui";
 import { useShell } from "@/features/shell/shell-context";
-import { supportsDirectorLoan, supportsOwnerEquity } from "@/lib/business-profile";
+import { isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { statementSourceAttribution } from "@/lib/provider-label";
@@ -78,11 +78,12 @@ export function ImportedPaymentDetail({
 }) {
   const router = useRouter();
   const id = useId();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const defaultSource = row.type === "CARD_REFUND" || row.type === "REFUND" ? "expense-refund" : "";
   const [source, setSource] = useState(defaultSource);
-  const canRecordLoan = supportsDirectorLoan(company.businessProfile);
-  const soleTrader = supportsOwnerEquity(company.businessProfile);
+  const canRecordLoan = isActionAllowed(capabilities.directorLoans.create);
+  const showPersonalFundsOption = isActionVisible(capabilities.directorLoans.create);
+  const canRecordOwnerCapital = isActionAllowed(capabilities.ownerEquity.create);
   const [state, setState] = useState<CandidatesState>({ status: "loading" });
   const [invoiceId, setInvoiceId] = useState("");
   const [refundCategoryId, setRefundCategoryId] = useState("");
@@ -102,7 +103,9 @@ export function ImportedPaymentDetail({
   const needsTreatment = !matched && !directorLoan && !activeTreatment && !matchedStripe;
   const canRefund = Boolean(row.eligibleTreatments?.includes("expense-refund"));
   const canOtherIncome = Boolean(row.eligibleTreatments?.includes("other-income"));
-  const canOwnerCapital = Boolean(soleTrader && row.eligibleTreatments?.includes("owner-capital"));
+  const canOwnerCapital = Boolean(
+    canRecordOwnerCapital && row.eligibleTreatments?.includes("owner-capital"),
+  );
   const canStripePayout = Boolean(row.paymentEligible || canOtherIncome);
   const selectedRefundCategory = categories.find((item) => item.id === refundCategoryId);
   const [stripeState, setStripeState] = useState<StripeCandidatesState>({ status: "loading" });
@@ -284,7 +287,7 @@ export function ImportedPaymentDetail({
               {row.paymentEligible && (
                 <>
                   <option value="customer">{t("transactions.aCustomer")}</option>
-                  {!soleTrader && (
+                  {showPersonalFundsOption && (
                     <option value="personal">{t("transactions.myPersonalFunds")}</option>
                   )}
                 </>
@@ -439,6 +442,9 @@ export function ImportedPaymentDetail({
                   amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
                 })}
               </p>
+            ) : capabilities.directorLoans.create.status === "disabled" &&
+              capabilities.directorLoans.create.reason === "insufficient-permission" ? (
+              <p>{t("transactions.insufficientPermissionHelp")}</p>
             ) : (
               <>
                 <p>{t("transactions.personalFundsProfileRequired")}</p>

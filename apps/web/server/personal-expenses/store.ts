@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { type Currency, deserializeMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
 import { t } from "@/i18n/server";
+import { hasCompanyPermission } from "../../lib/company-capabilities";
 import type {
   PersonalExpense,
   RecordPersonalExpenseInput,
@@ -85,7 +86,10 @@ export function personalExpenseStore(database: Pool) {
       companyId: string,
       input: RecordPersonalExpenseInput,
     ): Promise<PersonalExpense> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw new PersonalExpenseError("validation", t("server.insufficientPermission"));
+        }
         const { details, hash } = personalExpenseDetails(input);
         const lockDate = await readCompanyLockDate(client, companyId);
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
@@ -127,6 +131,8 @@ export function personalExpenseStore(database: Pool) {
           companyId,
           deserializeMoney(details.amount),
           details.vatRateId,
+          details.date,
+          role,
         );
         const id = randomUUID();
         await client.query(

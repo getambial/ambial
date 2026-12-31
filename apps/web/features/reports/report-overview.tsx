@@ -6,6 +6,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useOptimistic, useState, useTransition } from "react";
 import { MoneyAmount } from "@/components/money/money-amount";
 import {
+  Badge,
+  ButtonLink,
   Card,
   CardBody,
   CardHeader,
@@ -16,6 +18,7 @@ import {
 import { CompanyPage } from "@/features/shell/company-page";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { getPackDefaultCurrency } from "@/lib/company-capabilities";
 import type { ReportOverview, ReportPeriod } from "@/lib/reports";
 import { ReportHeader } from "./report-header";
 import { ReportReviewWarning } from "./report-review-warning";
@@ -30,7 +33,7 @@ export function ReportOverviewScreen(props: Props) {
 
 function OverviewContent({ report, today, initialCurrency }: Props) {
   const { path } = useCompany();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -46,11 +49,12 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
   ].sort();
   const requestedCurrency = initialCurrency ?? params.get("currency");
   const [selection, setSelection] = useState(requestedCurrency);
+  const packCurrency = getPackDefaultCurrency(company.businessProfile?.countryCode);
   const defaultCurrency =
     company.reportingCurrency && currencies.includes(company.reportingCurrency)
       ? company.reportingCurrency
-      : company.businessProfile?.countryCode === "GB" && currencies.includes("GBP")
-        ? "GBP"
+      : currencies.includes(packCurrency)
+        ? packCurrency
         : currencies[0];
   const currency = currencies.find((item) => item === selection) ?? defaultCurrency;
   const wallets = report.wallets.filter((wallet) => wallet.currency === currency);
@@ -197,6 +201,38 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
             <WalletBalances wallet={wallet} />
           </CardBody>
         </Card>
+        {capabilities.vat.report.status === "historical" ||
+        capabilities.directorLoans.report.status === "historical" ? (
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle>{t("reports.historicalReportsTitle")}</CardTitle>
+                <Badge tone="neutral">{t("reports.historicalReportBadge")}</Badge>
+              </div>
+            </CardHeader>
+            <CardBody className="grid gap-3">
+              <p className="text-caption text-muted-foreground">
+                {t("reports.historicalReportsHelp")}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {capabilities.vat.report.status === "historical" ? (
+                  <ButtonLink href={detailHref("vat-return")} size="sm" variant="secondary">
+                    {t("reports.vatReturn")}
+                  </ButtonLink>
+                ) : null}
+                {capabilities.directorLoans.report.status === "historical" ? (
+                  <ButtonLink
+                    href={detailHref("director-loans", { asOf: report.period.to })}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {t("reports.directorLoans")}
+                  </ButtonLink>
+                ) : null}
+              </div>
+            </CardBody>
+          </Card>
+        ) : null}
       </div>
     </CompanyPage>
   );

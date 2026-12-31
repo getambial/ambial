@@ -107,6 +107,10 @@ export default {
   setOpeningBalances: "Set opening balances in Settings",
   vatReturn: "VAT return",
   vatReturnTitle: "HMRC VAT Return (Boxes 1 to 9)",
+  historicalReportsTitle: "Historical reports",
+  historicalReportsHelp:
+    "Read-only reports for features that are currently turned off or no longer active for this company, kept accessible for audit history.",
+  historicalReportBadge: "Historical",
   vatReturnNotRegisteredTitle: "VAT registration is not enabled",
   vatReturnNotRegisteredHelp:
     "Enable VAT registration in Company settings to select VAT rates on invoices and expenses.",

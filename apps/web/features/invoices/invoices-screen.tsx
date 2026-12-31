@@ -25,6 +25,7 @@ import {
 import { CompanyPage } from "@/features/shell/company-page";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import type { InvoiceEditorDefaults, InvoiceRecord, InvoiceSummary } from "@/lib/invoices";
 import { getCountryVatRates } from "@/lib/vat";
@@ -63,7 +64,7 @@ export function InvoicesScreen({
   const shell = useOptionalShell();
   const base = `/app/companies/${companyId}/invoices`;
   const companyVatRates = getCountryVatRates(shell?.company.businessProfile?.countryCode);
-  const vatRates = shell?.company.vatSettings?.registered ? companyVatRates : [];
+  const vatRates = shell && isActionAllowed(shell.capabilities.vat.record) ? companyVatRates : [];
   const [savedInvoice, setSavedInvoice] = useState<InvoiceRecord | null>(null);
   const [customers, setCustomers] = useState(defaults?.customers ?? []);
   const [query, setQuery] = useState("");
@@ -129,14 +130,7 @@ export function InvoicesScreen({
               companyName={companyName}
               customers={customers}
               seller={seller}
-              vatRates={
-                vatRates.length > 0 ||
-                record?.invoice.sections?.some((section) =>
-                  section.lines.some((line) => Boolean(line.tax)),
-                )
-                  ? companyVatRates
-                  : []
-              }
+              vatRates={vatRates}
               actions={actions}
               onSaved={saved}
               onCustomerSaved={customerSaved}

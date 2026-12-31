@@ -3,11 +3,13 @@ import { t } from "@/i18n/server";
 import "server-only";
 import type { SerializedMoney } from "@ambial/core/money";
 import type { Pool } from "pg";
+import { isFeatureAccessible } from "../../lib/company-capabilities";
 import type {
   PreviewDirectorLoanRepaymentInput,
   RecordDirectorLoanRepaymentInput,
 } from "../../lib/loan-repayments";
 import type { DirectorLoanTotals } from "../../lib/reports";
+import { readCompanyCapabilitiesInTx } from "../company-capabilities";
 import { companyTransaction } from "../company-transaction";
 import { DirectorLoanError } from "./error";
 import { recordDirectorLoans, type RecordDirectorLoanInput } from "./record";
@@ -42,7 +44,13 @@ export function directorLoanStore(database: Pool) {
   return {
     listDirectorLoanTotals,
     loadDirectorLoanReport(userId: string, companyId: string, asOf: string) {
-      return scoped(userId, companyId, (client) => readLoanReport(client, companyId, asOf, true));
+      return scoped(userId, companyId, async (client) => {
+        const capabilities = await readCompanyCapabilitiesInTx(client, userId, companyId);
+        if (!capabilities || !isFeatureAccessible(capabilities.directorLoans.report)) {
+          throw new DirectorLoanError("not-found", t("server.companyUnavailable"));
+        }
+        return readLoanReport(client, companyId, asOf, true);
+      });
     },
     async recordDirectorLoan(userId: string, companyId: string, input: RecordDirectorLoanInput) {
       return scoped(userId, companyId, (client) =>

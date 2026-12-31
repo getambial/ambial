@@ -189,4 +189,5 @@ export default {
   bankRuleUnavailable: "Bank rule not found.",
   bankRuleOrderInvalid: "Bank rule order is invalid.",
   bankRuleOrderStale: "Bank rules changed before reordering. Refresh and try again.",
+  insufficientPermission: "You do not have permission to make this change.",
 } as const;

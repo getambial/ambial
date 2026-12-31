@@ -8,7 +8,7 @@ import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, NativeSelect, SummaryList } from "@/components/ui";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
-import { supportsDirectorLoan } from "@/lib/business-profile";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 
@@ -26,7 +26,7 @@ export function BulkDepositReview({
   onBack: () => void;
 }) {
   const { companyId, companyName } = useCompany();
-  const { company } = useShell();
+  const { capabilities } = useShell();
   const router = useRouter();
   const id = useId();
   const [source, setSource] = useState("");
@@ -36,7 +36,7 @@ export function BulkDepositReview({
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const totals = depositTotals(rows);
-  const eligible = supportsDirectorLoan(company.businessProfile) && totals && rows.length > 0;
+  const eligible = isActionAllowed(capabilities.directorLoans.create) && totals && rows.length > 0;
 
   function openReview() {
     if (!eligible || !totals || source !== "personal") return;

@@ -5,12 +5,13 @@ import { rich } from "@/i18n/rich";
 
 import { addMoney, type Currency, deserializeMoney, type Money } from "@ambial/core/money";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { approveExpensesAction } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, SummaryList } from "@/components/ui";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
+import { canRecordVatOn, isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice, RecordExpensesInput } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { ImportedStatementRow } from "@/lib/statement-import";
@@ -36,7 +37,7 @@ export function BulkExpenseReview({
   onBack: () => void;
 }) {
   const { companyId, companyName } = useCompany();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
   const router = useRouter();
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const categoryId = selectedCategoryId ?? suggestedCategory?.categoryId ?? "";
@@ -47,9 +48,16 @@ export function BulkExpenseReview({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const category = categories.find((item) => item.id === categoryId);
-  const vatRates = company.vatSettings?.registered
-    ? getCountryVatRates(company.businessProfile?.countryCode)
-    : [];
+  const hasIneligibleVatDates =
+    isActionAllowed(capabilities.vat.record) &&
+    rows.some((row) => !canRecordVatOn(company, row.completedDate, capabilities.role));
+  const canApplyVatToAll = isActionAllowed(capabilities.vat.record) && !hasIneligibleVatDates;
+  const vatRates = canApplyVatToAll ? getCountryVatRates(company.businessProfile?.countryCode) : [];
+  useEffect(() => {
+    if (hasIneligibleVatDates && vatRateId) {
+      setVatRateId("");
+    }
+  }, [hasIneligibleVatDates, vatRateId]);
   const selectedVatRate = vatRates.find((rate) => rate.id === vatRateId);
 
   const totals = selectionTotals(rows);
@@ -127,6 +135,9 @@ export function BulkExpenseReview({
             vatRateId={vatRateId}
             onVatRateChange={setVatRateId}
           />
+          {hasIneligibleVatDates && (
+            <Feedback tone="info" title={t("transactions.bulkMixedVatDatesNotice")} />
+          )}
           {!totals && <Feedback tone="danger" title={t("transactions.selectionStale")} />}
           <SummaryList
             items={(totals ?? []).map((total) => ({

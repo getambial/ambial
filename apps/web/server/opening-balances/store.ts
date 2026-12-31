@@ -5,6 +5,7 @@ import { type Currency, parseMoney } from "@ambial/core/money";
 import { isAppCurrency } from "@/lib/currencies";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
+import { hasCompanyPermission } from "../../lib/company-capabilities";
 import type {
   OpeningBalance,
   OpeningBalancesData,
@@ -204,7 +205,10 @@ export function openingBalanceStore(database: Pool) {
       companyId: string,
       input: SaveOpeningBalanceInput,
     ): Promise<OpeningBalance> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw new OpeningBalanceError("validation", t("server.insufficientPermission"));
+        }
         if (!input || !isAppCurrency(input.currency)) {
           throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
         }
@@ -311,7 +315,10 @@ export function openingBalanceStore(database: Pool) {
     },
 
     async deleteOpeningBalance(userId: string, companyId: string, id: string): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw new OpeningBalanceError("validation", t("server.insufficientPermission"));
+        }
         // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
         const lockDate = await readCompanyLockDate(client, companyId);
         const peek = await client.query<{
@@ -325,6 +332,9 @@ export function openingBalanceStore(database: Pool) {
         const target = peek.rows[0];
         if (!target) {
           throw new OpeningBalanceError("not-found", t("server.openingNotFound"));
+        }
+        if (target.account_kind === "director-loan") {
+          await requireUkLtd(client, companyId);
         }
         if (target.account_kind === "director-loan" && target.payer_user_id) {
           await lockLoanAccount(client, companyId, target.payer_user_id, target.currency);

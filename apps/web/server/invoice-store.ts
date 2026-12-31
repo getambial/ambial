@@ -1,3 +1,5 @@
+import { isBusinessProfile } from "@/lib/business-profile";
+import { canRecordVatOn, type CompanyRole, hasCompanyPermission } from "@/lib/company-capabilities";
 import { validateSellerLogo } from "@/lib/company-logo";
 import {
   validateAndNormalizePartyAddress,
@@ -131,22 +133,63 @@ function validated<T>(validate: () => T): T {
   }
 }
 
+type CompanyVatContext = {
+  country_code: string | null;
+  business_type: string | null;
+  vat_registered: boolean;
+  vat_effective_from: string | null;
+};
+
+async function readCompanyVatContext(
+  client: Pick<PoolClient, "query">,
+  companyId: string,
+): Promise<CompanyVatContext | null> {
+  const companyResult = await client.query<CompanyVatContext>(
+    `SELECT country_code, business_type, vat_registered, vat_effective_from::text
+     FROM company
+     WHERE id = $1
+     FOR SHARE`,
+    [companyId],
+  );
+  return companyResult.rows[0] ?? null;
+}
+
 async function assertCompanyInvoiceTaxRates(
   client: Pick<PoolClient, "query">,
   companyId: string,
   draft: InvoiceTerms,
+  role: CompanyRole = "owner",
+  companyContext?: CompanyVatContext | null,
 ) {
   const taxedLines = (draft.sections ?? [])
     .flatMap((section) => section.lines)
     .filter((line) => line.tax !== undefined);
   if (!taxedLines.length) return;
-  const companyResult = await client.query<{ country_code: string | null }>(
-    "SELECT country_code FROM company WHERE id = $1",
-    [companyId],
-  );
-  const schedule = getCountryTaxSchedule(companyResult.rows[0]?.country_code ?? null);
-  if (!schedule) {
+  const company =
+    companyContext !== undefined ? companyContext : await readCompanyVatContext(client, companyId);
+  const schedule = getCountryTaxSchedule(company?.country_code ?? null);
+  if (!schedule || !company) {
     throw new InvoiceStoreError("validation", t("server.vatCountryRequired"));
+  }
+  const candidate =
+    company.country_code && company.business_type
+      ? { countryCode: company.country_code, businessType: company.business_type }
+      : null;
+  const businessProfile = isBusinessProfile(candidate) ? candidate : null;
+  if (
+    !canRecordVatOn(
+      {
+        businessProfile,
+        vatSettings: {
+          registered: company.vat_registered,
+          effectiveFrom: company.vat_effective_from,
+        },
+      },
+      draft.issueDate,
+      role,
+    )
+  ) {
+    throw new InvoiceStoreError("validation", t("server.vatRateInvalid"));
   }
   for (const line of taxedLines) {
     const rate = line.tax ? schedule.get(line.tax.rateId) : undefined;
@@ -287,25 +330,41 @@ export function invoiceStore(database: Pool) {
       terms: InvoiceTerms,
       draftId: string = randomUUID(),
     ): Promise<InvoiceRecord> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "invoices.write")) {
+          throw new InvoiceStoreError("validation", t("server.insufficientPermission"));
+        }
         const draft = validated(() => {
           validateSellerLogo(terms.seller);
           return validateInvoiceTerms(terms);
         });
-        await assertCompanyInvoiceTaxRates(client, companyId, draft);
         if (!/^[a-f0-9-]{36}$/.test(draftId))
           throw new InvoiceStoreError("validation", t("server.invoiceDraftIdentityInvalid"));
+        // Lock hierarchy: company FOR SHARE -> invoice FOR UPDATE.
+        const companyContext = await readCompanyVatContext(client, companyId);
+        const existingResult = await client.query<InvoiceRow>(
+          "SELECT * FROM invoice WHERE company_id = $1 AND id = $2 FOR UPDATE",
+          [companyId, draftId],
+        );
+        const existing = existingResult.rows[0];
+        if (existing) {
+          if (existing.version !== 1 || !sameInvoiceTerms(existing.terms, draft)) {
+            throw new InvoiceStoreError("conflict", t("server.invoiceDraftChanged"));
+          }
+          return record(existing);
+        }
+        await assertCompanyInvoiceTaxRates(client, companyId, draft, role, companyContext);
         const result = await client.query<InvoiceRow>(
           "INSERT INTO invoice (id, company_id, terms) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING RETURNING *",
           [draftId, companyId, JSON.stringify(draft)],
         );
         const created = result.rows[0];
         if (created) return record(created);
-        const existing = await locked(client, companyId, draftId);
-        if (existing.version !== 1 || !sameInvoiceTerms(existing.terms, draft)) {
+        const raced = await locked(client, companyId, draftId);
+        if (raced.version !== 1 || !sameInvoiceTerms(raced.terms, draft)) {
           throw new InvoiceStoreError("conflict", t("server.invoiceDraftChanged"));
         }
-        return record(existing);
+        return record(raced);
       });
     },
     async saveDraft(
@@ -315,7 +374,12 @@ export function invoiceStore(database: Pool) {
       version: number,
       terms: InvoiceTerms,
     ): Promise<InvoiceRecord> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "invoices.write")) {
+          throw new InvoiceStoreError("validation", t("server.insufficientPermission"));
+        }
+        // Lock hierarchy: company FOR SHARE -> invoice FOR UPDATE.
+        const companyContext = await readCompanyVatContext(client, companyId);
         const row = await locked(client, companyId, id);
         if (row.number || row.version !== version)
           throw new InvoiceStoreError("conflict", t("server.invoiceSaveChanged"));
@@ -323,7 +387,7 @@ export function invoiceStore(database: Pool) {
           validateSellerLogo(terms.seller);
           return validateInvoiceTerms(terms);
         });
-        await assertCompanyInvoiceTaxRates(client, companyId, draft);
+        await assertCompanyInvoiceTaxRates(client, companyId, draft, role, companyContext);
         const result = await client.query<InvoiceRow>(
           "UPDATE invoice SET terms = $1, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING *",
           [JSON.stringify(draft), id],
@@ -340,8 +404,12 @@ export function invoiceStore(database: Pool) {
       version: number,
       expected: InvoiceTerms,
     ): Promise<InvoiceRecord> {
-      return scoped(userId, companyId, async (client) => {
+      return scoped(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "invoices.write")) {
+          throw new InvoiceStoreError("validation", t("server.insufficientPermission"));
+        }
         const lockDate = await readCompanyLockDate(client, companyId);
+        const companyContext = await readCompanyVatContext(client, companyId);
         const row = await locked(client, companyId, id);
         const reviewedVersion = row.number ? row.issued_from_version : row.version;
         if (reviewedVersion !== version)
@@ -351,6 +419,7 @@ export function invoiceStore(database: Pool) {
         }
         const issued = validated(() => issueInvoice(row.terms, expected, new Date()));
         if (row.number) return record(row);
+        await assertCompanyInvoiceTaxRates(client, companyId, issued, role, companyContext);
         assertDatesAfterLock(
           lockDate,
           issued.issueDate,

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 
 import type { BillingParty, InvoiceTerms } from "@ambial/core/invoices";
+import { ukVatRates } from "@ambial/countries/gb";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { ShellProvider } from "@/features/shell/shell-context";
 import type { InvoiceRecord } from "@/lib/invoices";
+import { toInvoiceLineTax } from "@/lib/vat";
 import type { InvoiceActions } from "./invoice-actions";
 import { InvoiceDetail } from "./invoice-detail";
 
@@ -125,4 +128,197 @@ it("applies current company billing details only when explicitly requested on an
   fireEvent.click(firstButton("Save draft"));
   await waitFor(() => expect(saveDraft).toHaveBeenCalledOnce());
   expect(saveDraft.mock.calls[0]?.[2].seller).toEqual(currentSeller);
+});
+
+const taxedDraft: InvoiceRecord = {
+  ...record,
+  id: "draft-vat",
+  invoice: {
+    ...terms,
+    issueDate: "2026-06-15",
+    dueDate: "2026-06-30",
+    amount: "120.00",
+    sections: [
+      {
+        id: "services",
+        title: "Services",
+        lines: [
+          {
+            id: "line-1",
+            description: "Advisory",
+            quantity: "1",
+            rate: "100.00",
+            unit: "day",
+            tax: toInvoiceLineTax(ukVatRates.standard20),
+          },
+        ],
+      },
+    ],
+  },
+};
+
+it("keeps gross total and allows explicit VAT removal when editing a taxed draft after deregistration", async () => {
+  const saveDraft = vi.fn(
+    async (_id: string | null, _version: number | null, invoice: InvoiceTerms) => ({
+      data: { ...taxedDraft, version: 2, invoice },
+    }),
+  );
+  const company = {
+    id: "company-one",
+    name: currentSeller.name,
+    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    vatSettings: { registered: false, effectiveFrom: null },
+  } as const;
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "owner@example.test" }}>
+      <InvoiceDetail
+        record={taxedDraft}
+        companyName={currentSeller.name}
+        customers={[]}
+        seller={currentSeller}
+        vatRates={[]}
+        actions={{ saveDraft, saveCustomer: vi.fn(), issue: vi.fn() }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  // Existing tax stays visible with true gross total (£120.00), not misleading £100.00 net-only.
+  expect(screen.getAllByText(/£120\.00/).length).toBeGreaterThan(0);
+  const removeBtn = screen.getByRole("button", { name: "Remove VAT from all lines" });
+  fireEvent.click(removeBtn);
+
+  expect(screen.queryByRole("button", { name: "Remove VAT from all lines" })).toBeNull();
+  expect(screen.queryAllByText(/£120\.00/)).toHaveLength(0);
+  expect(screen.getAllByText(/£100\.00/).length).toBeGreaterThan(0);
+  fireEvent.click(firstButton("Save draft"));
+  await waitFor(() => expect(saveDraft).toHaveBeenCalledOnce());
+  const savedLines = saveDraft.mock.calls[0]?.[2].sections?.[0]?.lines ?? [];
+  expect(savedLines).toHaveLength(1);
+  expect(savedLines[0]?.description).toBe("Advisory");
+  expect(savedLines[0]?.tax).toBeUndefined();
+});
+
+it("updates VAT eligibility across the registration date boundary when editing issue date", async () => {
+  const saveDraft = vi.fn(
+    async (_id: string | null, _version: number | null, invoice: InvoiceTerms) => ({
+      data: { ...taxedDraft, version: 2, invoice },
+    }),
+  );
+  const company = {
+    id: "company-one",
+    name: currentSeller.name,
+    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    vatSettings: { registered: true, effectiveFrom: "2026-06-01" },
+  } as const;
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "owner@example.test" }}>
+      <InvoiceDetail
+        record={taxedDraft}
+        companyName={currentSeller.name}
+        customers={[]}
+        seller={currentSeller}
+        vatRates={[ukVatRates.standard20, ukVatRates.zero]}
+        actions={{ saveDraft, saveCustomer: vi.fn(), issue: vi.fn() }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  expect(screen.queryByRole("button", { name: "Remove VAT from all lines" })).toBeNull();
+
+  // Move issue date before VAT registration effectiveFrom -> ineligibility banner appears.
+  const issueDateInput = screen.getByLabelText("Date") as HTMLInputElement;
+  fireEvent.change(issueDateInput, { target: { value: "2026-05-15" } });
+  const removeBtn = screen.getByRole("button", { name: "Remove VAT from all lines" });
+  expect(screen.getAllByText(/£120\.00/).length).toBeGreaterThan(0);
+
+  // Strip VAT for the pre-registration invoice.
+  fireEvent.click(removeBtn);
+  expect(screen.queryByRole("button", { name: "Remove VAT from all lines" })).toBeNull();
+
+  // Moving issue date back into the registered period restores VAT rate selection without crashing.
+  fireEvent.change(issueDateInput, { target: { value: "2026-06-15" } });
+  expect(screen.getByLabelText(/VAT/)).toBeTruthy();
+});
+
+it("keeps per-line VAT selectors visible on ineligible drafts and flags mixed-tax totals as incomplete instead of dropping VAT", () => {
+  const twoLineTaxedDraft: InvoiceRecord = {
+    ...taxedDraft,
+    id: "draft-two-vat-lines",
+    invoice: {
+      ...taxedDraft.invoice,
+      amount: "240.00",
+      sections: [
+        {
+          id: "services",
+          title: "Services",
+          lines: [
+            {
+              id: "line-1",
+              description: "Design",
+              quantity: "1",
+              rate: "100.00",
+              unit: "day",
+              tax: toInvoiceLineTax(ukVatRates.standard20),
+            },
+            {
+              id: "line-2",
+              description: "Build",
+              quantity: "1",
+              rate: "100.00",
+              unit: "day",
+              tax: toInvoiceLineTax(ukVatRates.standard20),
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const company = {
+    id: "company-one",
+    name: currentSeller.name,
+    businessProfile: { countryCode: "GB", businessType: "limited-company" },
+    vatSettings: { registered: false, effectiveFrom: null },
+  } as const;
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "owner@example.test" }}>
+      <InvoiceDetail
+        record={twoLineTaxedDraft}
+        companyName={currentSeller.name}
+        customers={[]}
+        seller={currentSeller}
+        vatRates={[]}
+        actions={{ saveDraft: vi.fn(), saveCustomer: vi.fn(), issue: vi.fn() }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Edit draft" }));
+  const vatSelects = screen.getAllByLabelText(/VAT/) as HTMLSelectElement[];
+  expect(vatSelects).toHaveLength(2);
+  const [firstVatSelect, secondVatSelect] = vatSelects;
+  if (!firstVatSelect || !secondVatSelect) throw new Error("Expected two VAT selectors");
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("£240.00");
+
+  // Removing VAT from only one line creates a mixed-tax state -> must report Incomplete, NOT £200.00!
+  fireEvent.change(firstVatSelect, { target: { value: "" } });
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toBe("Incomplete");
+  expect(
+    screen.getByText(/Choose a VAT rate for every line, or remove VAT from all lines/),
+  ).toBeTruthy();
+
+  // Removing VAT from the remaining line restores the valid untaxed £200.00 total.
+  fireEvent.change(secondVatSelect, { target: { value: "" } });
+  expect(screen.getByRole("status", { name: "Invoice total" }).textContent).toContain("£200.00");
+  expect(screen.queryByRole("button", { name: "Remove VAT from all lines" })).toBeNull();
 });

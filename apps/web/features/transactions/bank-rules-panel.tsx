@@ -14,6 +14,7 @@ import { Badge, Button, Card, Dialog, EmptyState, Feedback, IconButton } from "@
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { type BankRule, sortBankRules } from "@/lib/bank-rules";
+import { isActionAllowed } from "@/lib/company-capabilities";
 import { getCountryVatRate } from "@/lib/vat";
 
 function describeConditions(rule: BankRule): string {
@@ -68,7 +69,8 @@ export function BankRulesPanel({
   onEditRule: (rule: BankRule) => void;
   onChanged: (message: string) => void;
 }) {
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
+  const canRecordVat = isActionAllowed(capabilities.vat.record);
   const router = useRouter();
   const [isRefreshing, startRefresh] = useTransition();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export function BankRulesPanel({
     setError("");
     setBusyId(rule.id);
     const effectiveVatRateId =
-      company.vatSettings?.registered &&
+      canRecordVat &&
       rule.vatRateId &&
       getCountryVatRate(company.businessProfile?.countryCode, rule.vatRateId)
         ? rule.vatRateId
@@ -191,7 +193,7 @@ export function BankRulesPanel({
       <Card as="div" className="divide-y divide-border">
         {ordered.map((rule, index) => {
           const vatRate =
-            company.vatSettings?.registered && rule.vatRateId
+            canRecordVat && rule.vatRateId
               ? getCountryVatRate(company.businessProfile?.countryCode, rule.vatRateId)
               : null;
           const unreviewedCount = unreviewedCountByRuleId.get(rule.id) ?? 0;

@@ -2,6 +2,7 @@ import { t } from "@/i18n/server";
 import "server-only";
 
 import type { PoolClient } from "pg";
+import type { CompanyRole } from "../../lib/company-capabilities";
 import type { RecordExpensesInput } from "../../lib/expenses";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -18,6 +19,7 @@ export async function recordExpenses(
   userId: string,
   companyId: string,
   input: RecordExpensesInput,
+  role: CompanyRole = "owner",
 ): Promise<void> {
   if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())
     throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
@@ -94,6 +96,8 @@ export async function recordExpenses(
       row,
       expenseDescription,
       categoryName,
+      undefined,
+      role,
     );
   }
 }

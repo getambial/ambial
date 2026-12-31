@@ -75,6 +75,7 @@ export function InvoiceEditorLine({
   first,
   last,
   vatRates = [],
+  showVat = vatRates.length > 0,
   onChange,
   onMove,
   onRemove,
@@ -86,6 +87,7 @@ export function InvoiceEditorLine({
   first: boolean;
   last: boolean;
   vatRates?: readonly TaxRate[];
+  showVat?: boolean;
   onChange: (patch: Partial<InvoiceLine>) => void;
   onMove: (direction: -1 | 1) => void;
   onRemove: () => void;
@@ -93,7 +95,6 @@ export function InvoiceEditorLine({
   const errorId = useId();
   const [editingUnit, setEditingUnit] = useState(false);
   const showUnit = editingUnit || Boolean(line.unit);
-  const showVat = vatRates.length > 0;
   const name = t("invoices.lineName", { position, sectionName });
   const amount = amountFor(line, currency);
   const quantityInvalid = amountFor({ ...line, rate: "0" }, currency) === null;
@@ -194,7 +195,10 @@ export function InvoiceEditorLine({
               }}
               className="px-2 text-caption"
             >
-              {!line.tax ? <option value="">{t("invoices.noVat")}</option> : null}
+              <option value="">{t("invoices.noVat")}</option>
+              {line.tax && !vatRates.some((rate) => rate.id === line.tax?.rateId) ? (
+                <option value={line.tax.rateId}>{line.tax.name}</option>
+              ) : null}
               {vatRates.map((rate) => (
                 <option key={rate.id} value={rate.id}>
                   {rate.name}

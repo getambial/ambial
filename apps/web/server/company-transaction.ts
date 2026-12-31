@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Pool, PoolClient } from "pg";
+import { type CompanyRole, parsePersistedCompanyRole } from "../lib/company-capabilities";
 
 export function companyTransaction(
   database: Pool,
@@ -10,18 +11,20 @@ export function companyTransaction(
   return async function scoped<T>(
     userId: string,
     companyId: string,
-    run: (client: PoolClient) => Promise<T>,
+    run: (client: PoolClient, role: CompanyRole) => Promise<T>,
   ): Promise<T> {
     const client = await database.connect();
     try {
       await client.query("BEGIN");
-      // FOR SHARE prevents concurrent membership revocation while the company-scoped transaction executes.
-      const membership = await client.query(
-        "SELECT user_id FROM company_member WHERE company_id = $1 AND user_id = $2 FOR SHARE",
+      // FOR SHARE prevents concurrent membership revocation or role changes while the transaction executes.
+      const membership = await client.query<{ user_id: string; role: string }>(
+        "SELECT user_id, role FROM company_member WHERE company_id = $1 AND user_id = $2 FOR SHARE",
         [companyId, userId],
       );
-      if (!membership.rowCount) throw unavailable();
-      const result = await run(client);
+      const member = membership.rows[0];
+      if (!member) throw unavailable();
+      const role = parsePersistedCompanyRole(member.role);
+      const result = await run(client, role);
       await client.query("COMMIT");
       return result;
     } catch (error) {
@@ -44,17 +47,19 @@ export function companyReadOnly(
   return async function scopedRead<T>(
     userId: string,
     companyId: string,
-    run: (client: PoolClient) => Promise<T>,
+    run: (client: PoolClient, role: CompanyRole) => Promise<T>,
   ): Promise<T> {
     const client = await database.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      const membership = await client.query(
-        "SELECT user_id FROM company_member WHERE company_id = $1 AND user_id = $2",
+      const membership = await client.query<{ user_id: string; role: string }>(
+        "SELECT user_id, role FROM company_member WHERE company_id = $1 AND user_id = $2",
         [companyId, userId],
       );
-      if (!membership.rowCount) throw unavailable();
-      const result = await run(client);
+      const member = membership.rows[0];
+      if (!member) throw unavailable();
+      const role = parsePersistedCompanyRole(member.role);
+      const result = await run(client, role);
       await client.query("COMMIT");
       return result;
     } catch (error) {

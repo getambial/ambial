@@ -7,7 +7,7 @@ import { t } from "@/i18n";
 import { validateBillingParty, type BillingParty } from "@ambial/core/invoices";
 import { validateSellerLogo } from "@/lib/company-logo";
 import { getCountryFieldSpec, validateAndNormalizeSellerByCountry } from "@/lib/country-packs";
-import { getCountryTaxSchedule, type VatSettings } from "@/lib/vat";
+import type { VatSettings } from "@/lib/vat";
 import { type FormEvent, useEffect, useId, useState } from "react";
 import {
   Button,
@@ -23,12 +23,13 @@ import { bankDetailFields } from "@/features/invoices/bank-detail-fields";
 import { BillingAddressFields } from "@/features/invoices/billing-address-fields";
 import type { InvoiceActionResult } from "@/features/invoices/invoice-actions";
 import { CompanyPage } from "@/features/shell/company-page";
+import { useOptionalShell } from "@/features/shell/shell-context";
+import { type BusinessProfile, isBusinessProfile } from "@/lib/business-profile";
 import {
-  type BusinessProfile,
-  isBusinessProfile,
-  isSoleTrader,
-  supportsDirectorLoan,
-} from "@/lib/business-profile";
+  getCompanyCapabilities,
+  isActionAllowed,
+  resolvePackEntity,
+} from "@/lib/company-capabilities";
 import type { CategoryList, CompanySettingsInput } from "@/lib/categories";
 import type { AppCurrency } from "@/lib/currencies";
 import {
@@ -71,6 +72,7 @@ export function CompanySettings({
   save: (changes: CompanySettingsInput) => Promise<InvoiceActionResult<CompanySettingsInput>>;
 }) {
   const id = useId();
+  const shell = useOptionalShell();
   const [draft, setDraft] = useState<BillingParty>(
     seller ?? {
       name: companyName,
@@ -134,12 +136,33 @@ export function CompanySettings({
   }
   const activeCountryCode = profileDraft.countryCode || savedProfile.countryCode || null;
   const activeBusinessType = profileDraft.businessType || savedProfile.businessType || null;
-  const hideCompanyNumber = isSoleTrader(
-    activeCountryCode === "GB" && activeBusinessType === "sole-trader"
-      ? { countryCode: "GB", businessType: "sole-trader" }
-      : null,
+  const activeProfileCandidate =
+    activeCountryCode && activeBusinessType
+      ? { countryCode: activeCountryCode, businessType: activeBusinessType }
+      : null;
+  const activeProfile = isBusinessProfile(activeProfileCandidate) ? activeProfileCandidate : null;
+  const resolvedDraftEntity = resolvePackEntity(activeProfile);
+  const actorRole = shell?.company.role;
+  const draftCapabilities = getCompanyCapabilities({
+    company: {
+      businessProfile: activeProfile,
+      vatSettings: vatDraft,
+    },
+    role: actorRole,
+  });
+  const savedCapabilities = getCompanyCapabilities({
+    company: {
+      businessProfile: isBusinessProfile(savedProfile) ? savedProfile : null,
+      vatSettings: savedVat,
+    },
+    role: actorRole,
+  });
+  // Unincorporated sole-proprietor entities do not carry a corporate registration number.
+  const hideCompanyNumber = Boolean(
+    resolvedDraftEntity?.entity.capabilities.ownerEquity &&
+      !resolvedDraftEntity.entity.capabilities.dividends,
   );
-  const supportsVat = Boolean(getCountryTaxSchedule(activeCountryCode));
+  const supportsVat = draftCapabilities.vat.supported;
   const companyNumberSpec = getCountryFieldSpec(activeCountryCode, "company-number", "company");
   const vatNumberSpec = getCountryFieldSpec(activeCountryCode, "vat-number", "company");
   const sortCodeSpec = getCountryFieldSpec(activeCountryCode, "sort-code", "bank-account");
@@ -477,9 +500,7 @@ export function CompanySettings({
         {openingBalances && (
           <OpeningBalancesSettings
             data={openingBalances}
-            supportsDirectorLoan={supportsDirectorLoan(
-              isBusinessProfile(savedProfile) ? savedProfile : null,
-            )}
+            supportsDirectorLoan={isActionAllowed(savedCapabilities.directorLoans.create)}
           />
         )}
         {periodLock && <LockDateSettings initial={periodLock} />}

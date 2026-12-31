@@ -1,5 +1,6 @@
-import { t } from "@/i18n";
 import type { ReactNode } from "react";
+import { t } from "@/i18n";
+import type { CompanyCapabilities } from "@/lib/company-capabilities";
 
 import { ShellProvider, type ShellCompany } from "./shell-context";
 import { Sidebar } from "./sidebar";
@@ -9,16 +10,18 @@ export function CompanyShell({
   companies,
   email,
   pendingReviewCount = 0,
+  capabilities,
   children,
 }: {
   company: ShellCompany;
   companies: { id: string; name: string }[];
   email: string;
   pendingReviewCount?: number;
+  capabilities?: CompanyCapabilities;
   children: ReactNode;
 }) {
   return (
-    <ShellProvider value={{ company, companies, email, pendingReviewCount }}>
+    <ShellProvider value={{ company, companies, email, pendingReviewCount, capabilities }}>
       <div className="min-h-dvh bg-shell lg:grid lg:grid-cols-[var(--ctx-sidebar-width)_minmax(0,1fr)] print:block print:bg-white">
         <a
           href="#main"

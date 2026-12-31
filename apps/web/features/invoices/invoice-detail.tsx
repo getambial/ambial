@@ -30,6 +30,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
+import { canRecordVatOn } from "@/lib/company-capabilities";
 import { appCurrencies } from "@/lib/currencies";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
@@ -71,7 +72,13 @@ export function InvoiceDetail({
   const shell = useOptionalShell();
   const lockDate = shell?.company.lockDate ?? null;
   const defaultCurrency = shell?.company.reportingCurrency ?? "GBP";
-  const defaultVatRate = vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0];
+  const today = new Date().toISOString().slice(0, 10);
+  const defaultDateVatEligible = shell
+    ? canRecordVatOn(shell.company, today, shell.capabilities.role)
+    : vatRates.length > 0;
+  const defaultVatRate = defaultDateVatEligible
+    ? (vatRates.find((rate) => rate.treatment === "standard") ?? vatRates[0])
+    : undefined;
   const invoice: Invoice = record?.invoice ?? emptyInvoice(seller, defaultVatRate, defaultCurrency);
   const voided = record?.voided ?? null;
   const creditNote = record?.creditNote ?? null;
@@ -90,7 +97,6 @@ export function InvoiceDetail({
   const voidReasonId = useId();
   const creditNoteId = useId();
   const locked = isDateLocked(invoice.issueDate, lockDate);
-  const today = new Date().toISOString().slice(0, 10);
   const nextOpenDate = (() => {
     if (!lockDate) return null;
     const d = new Date(`${lockDate}T00:00:00Z`);
@@ -122,6 +128,20 @@ export function InvoiceDetail({
   const currency = invoiceCurrency(invoice);
   const draftCurrency = invoiceCurrency(terms);
   const amount = parseMoney(invoice.amount, currency);
+  const vatEligibleForDraftDate = shell
+    ? canRecordVatOn(shell.company, terms.issueDate, shell.capabilities.role)
+    : vatRates.length > 0;
+  const draftHasTaxLines = invoiceSections(terms).some((section) =>
+    section.lines.some((line) => Boolean(line.tax)),
+  );
+  function removeVatFromAllLines() {
+    update({
+      sections: invoiceSections(terms).map((section) => ({
+        ...section,
+        lines: section.lines.map(({ tax: _removed, ...rest }) => rest),
+      })),
+    });
+  }
 
   function update(patch: Partial<InvoiceTerms>) {
     setTerms((current) => ({ ...current, ...patch }));
@@ -326,10 +346,19 @@ export function InvoiceDetail({
           }}
         >
           <fieldset disabled={pending} className="m-0 grid min-w-0 gap-6 border-0 p-0">
+            {!vatEligibleForDraftDate && draftHasTaxLines ? (
+              <Feedback tone="warning" title={t("invoices.vatIneligibleDraftTitle")}>
+                <p className="mb-2">{t("invoices.vatIneligibleDraftBody")}</p>
+                <Button type="button" size="sm" variant="secondary" onClick={removeVatFromAllLines}>
+                  {t("invoices.removeVatFromAllLines")}
+                </Button>
+              </Feedback>
+            ) : null}
             <InvoiceLinesEditor
               currency={draftCurrency}
               sections={invoiceSections(terms)}
-              vatRates={vatRates}
+              vatRates={vatEligibleForDraftDate ? vatRates : []}
+              vatEligible={vatEligibleForDraftDate}
               onChange={(sections) => update({ sections })}
             />
           </fieldset>

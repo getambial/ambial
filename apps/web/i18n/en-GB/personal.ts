@@ -42,6 +42,8 @@ export default {
   noVat: "No VAT will be reclaimed.",
   vatRate: "VAT rate",
   chooseVatRate: "No VAT rate recorded",
+  vatUnavailableBeforeRegistration:
+    "VAT does not apply because this expense is dated before your VAT registration date ({date}).",
   consent:
     "I paid this cost personally for {companyName} and approve the expense and amount owed to me.",
   uncertain:

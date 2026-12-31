@@ -287,7 +287,7 @@ export function OpeningBalancesSettings({
             <p className="text-caption text-muted-foreground">{t("company.noWalletsForOpening")}</p>
           )}
         </div>
-        {supportsDirectorLoan && (
+        {(supportsDirectorLoan || directorBalances.length > 0) && (
           <div className="grid gap-3 border-t border-border pt-4">
             <div>
               <h3 className="text-body font-medium">{t("company.directorLoanOpening")}</h3>
@@ -318,73 +318,77 @@ export function OpeningBalancesSettings({
                             {t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
                           </Badge>
                         )}
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          disabled={dlPending || itemLocked}
-                          onClick={() => void removeDirectorLoan(item.id)}
-                        >
-                          {t("company.removeOpeningBalance")}
-                        </Button>
+                        {supportsDirectorLoan && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={dlPending || itemLocked}
+                            onClick={() => void removeDirectorLoan(item.id)}
+                          >
+                            {t("company.removeOpeningBalance")}
+                          </Button>
+                        )}
                       </div>
                     </li>
                   );
                 })}
               </ul>
             )}
-            <div className="grid gap-3 sm:grid-cols-[100px_160px_minmax(0,1fr)_auto] sm:items-end">
-              <div className="grid gap-1">
-                <label htmlFor={`${id}-dl-currency`} className="text-caption font-medium">
-                  {t("company.currency")}
-                </label>
-                <NativeSelect
-                  id={`${id}-dl-currency`}
-                  value={dlCurrency}
-                  disabled={dlPending}
-                  onChange={(event) => setDlCurrency(event.currentTarget.value as Currency)}
+            {supportsDirectorLoan && (
+              <div className="grid gap-3 sm:grid-cols-[100px_160px_minmax(0,1fr)_auto] sm:items-end">
+                <div className="grid gap-1">
+                  <label htmlFor={`${id}-dl-currency`} className="text-caption font-medium">
+                    {t("company.currency")}
+                  </label>
+                  <NativeSelect
+                    id={`${id}-dl-currency`}
+                    value={dlCurrency}
+                    disabled={dlPending}
+                    onChange={(event) => setDlCurrency(event.currentTarget.value as Currency)}
+                  >
+                    <option value="GBP">GBP</option>
+                    <option value="EUR">EUR</option>
+                    <option value="USD">USD</option>
+                  </NativeSelect>
+                </div>
+                <div className="grid gap-1">
+                  <label htmlFor={`${id}-dl-date`} className="text-caption font-medium">
+                    {t("company.openingDate")}
+                  </label>
+                  <Input
+                    id={`${id}-dl-date`}
+                    type="date"
+                    value={dlDate}
+                    disabled={dlPending}
+                    onChange={(event) => setDlDate(event.currentTarget.value)}
+                  />
+                </div>
+                <div className="grid gap-1">
+                  <label htmlFor={`${id}-dl-amount`} className="text-caption font-medium">
+                    {t("company.openingAmount")}
+                  </label>
+                  <Input
+                    id={`${id}-dl-amount`}
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={dlAmount}
+                    disabled={dlPending}
+                    onChange={(event) => setDlAmount(event.currentTarget.value)}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  loading={dlPending}
+                  disabled={!dlAmount.trim() || !dlDate}
+                  onClick={() => void saveDirectorLoan()}
                 >
-                  <option value="GBP">GBP</option>
-                  <option value="EUR">EUR</option>
-                  <option value="USD">USD</option>
-                </NativeSelect>
+                  {t("company.saveOpeningBalance")}
+                </Button>
               </div>
-              <div className="grid gap-1">
-                <label htmlFor={`${id}-dl-date`} className="text-caption font-medium">
-                  {t("company.openingDate")}
-                </label>
-                <Input
-                  id={`${id}-dl-date`}
-                  type="date"
-                  value={dlDate}
-                  disabled={dlPending}
-                  onChange={(event) => setDlDate(event.currentTarget.value)}
-                />
-              </div>
-              <div className="grid gap-1">
-                <label htmlFor={`${id}-dl-amount`} className="text-caption font-medium">
-                  {t("company.openingAmount")}
-                </label>
-                <Input
-                  id={`${id}-dl-amount`}
-                  inputMode="decimal"
-                  placeholder="0.00"
-                  value={dlAmount}
-                  disabled={dlPending}
-                  onChange={(event) => setDlAmount(event.currentTarget.value)}
-                />
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="primary"
-                loading={dlPending}
-                disabled={!dlAmount.trim() || !dlDate}
-                onClick={() => void saveDirectorLoan()}
-              >
-                {t("company.saveOpeningBalance")}
-              </Button>
-            </div>
+            )}
             {dlError && <Feedback tone="danger" title={dlError} />}
           </div>
         )}

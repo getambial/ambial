@@ -10,6 +10,7 @@ import { ReceiptPreview } from "@/features/documents/receipt-preview";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { canRecordVatOn, isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -34,9 +35,6 @@ export function PersonalExpenseDialog({
 }) {
   const id = useId();
   const shell = useOptionalShell();
-  const vatRates = shell?.company.vatSettings?.registered
-    ? getCountryVatRates(shell.company.businessProfile?.countryCode)
-    : [];
   const lockDate = shell?.company.lockDate ?? null;
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
@@ -64,6 +62,20 @@ export function PersonalExpenseDialog({
     vatRateId: "",
     purpose: "",
   });
+  const dateVatEligible = shell
+    ? canRecordVatOn(shell.company, fields.date, shell.capabilities.role)
+    : false;
+  const vatUnavailableBeforeRegistration = Boolean(
+    shell &&
+      isActionAllowed(shell.capabilities.vat.record) &&
+      !dateVatEligible &&
+      shell.company.vatSettings?.effectiveFrom &&
+      fields.date &&
+      fields.date < shell.company.vatSettings.effectiveFrom,
+  );
+  const vatRates = dateVatEligible
+    ? getCountryVatRates(shell?.company.businessProfile?.countryCode)
+    : [];
 
   function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -102,7 +114,7 @@ export function PersonalExpenseDialog({
         categoryName: category.name,
         purpose: fields.purpose.trim(),
         receiptId: receipt?.id ?? null,
-        ...(fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
+        ...(dateVatEligible && fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
       });
       setConfirmed(false);
     } catch {
@@ -228,7 +240,17 @@ export function PersonalExpenseDialog({
               value={fields.date}
               max={today}
               required
-              onChange={(event) => setFields({ ...fields, date: event.currentTarget.value })}
+              onChange={(event) => {
+                const nextDate = event.currentTarget.value;
+                const nextEligible = shell
+                  ? canRecordVatOn(shell.company, nextDate, shell.capabilities.role)
+                  : false;
+                setFields({
+                  ...fields,
+                  date: nextDate,
+                  vatRateId: nextEligible ? fields.vatRateId : "",
+                });
+              }}
             />
             <div className="grid grid-cols-[minmax(0,1fr)_100px] gap-3">
               <TextField
@@ -281,7 +303,7 @@ export function PersonalExpenseDialog({
                 {t("personal.categoriesRequired")}
               </p>
             )}
-            {vatRates.length > 0 && (
+            {vatRates.length > 0 ? (
               <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-vat-rate`}>
                 {t("personal.vatRate")}
                 <NativeSelect
@@ -299,7 +321,13 @@ export function PersonalExpenseDialog({
                   ))}
                 </NativeSelect>
               </label>
-            )}
+            ) : vatUnavailableBeforeRegistration && shell?.company.vatSettings?.effectiveFrom ? (
+              <p className="text-caption text-muted-foreground">
+                {t("personal.vatUnavailableBeforeRegistration", {
+                  date: formatDate(shell.company.vatSettings.effectiveFrom),
+                })}
+              </p>
+            ) : null}
             <TextField
               id={`${id}-purpose`}
               label={t("personal.purpose")}
