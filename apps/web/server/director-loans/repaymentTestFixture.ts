@@ -50,7 +50,20 @@ export function repaymentTestFixture() {
       "INSERT INTO company_member(company_id,user_id,role) VALUES($1,$2,'owner')",
       [companyId, other],
     );
+    await database.query(
+      "INSERT INTO company_party(id,company_id,kind,display_name,linked_user_id) VALUES($1,$2,'director','Synthetic lender',$3)",
+      [randomUUID(), companyId, other],
+    );
     return companyId;
+  }
+  async function partyId(companyId: string, actor = user): Promise<string> {
+    const res = await database.query<{ id: string }>(
+      "SELECT id FROM company_party WHERE company_id=$1 AND linked_user_id=$2",
+      [companyId, actor],
+    );
+    const id = res.rows[0]?.id;
+    if (!id) throw new Error("Synthetic party unavailable.");
+    return id;
   }
   async function payment(
     companyId: string,
@@ -86,7 +99,11 @@ export function repaymentTestFixture() {
     const companyId = await company();
     await advance(companyId);
     const transaction = await payment(companyId);
-    const input = { ...transaction, expectedBefore: money("10000") };
+    const input: RecordDirectorLoanRepaymentInput = {
+      ...transaction,
+      expectedBefore: money("10000"),
+      partyId: await partyId(companyId),
+    };
     return { companyId, input };
   }
   async function saved(companyId: string) {
@@ -94,12 +111,16 @@ export function repaymentTestFixture() {
       await database.query("SELECT * FROM director_loan_repayment WHERE company_id=$1", [companyId])
     ).rows;
   }
-  async function expenseInput(companyId: string, transaction: RecordDirectorLoanRepaymentInput) {
+  async function expenseInput(
+    companyId: string,
+    transaction: { transactionId: string; evidenceHash: string; expectedBefore?: unknown },
+  ) {
     const categories = await categoryStore(database).loadCategories(user, companyId);
     const category = categories.items[0];
     if (!category) throw new Error("Synthetic expense category unavailable.");
     return {
-      ...transaction,
+      transactionId: transaction.transactionId,
+      evidenceHash: transaction.evidenceHash,
       category: category.id,
       categoryName: category.name,
     };
@@ -114,6 +135,7 @@ export function repaymentTestFixture() {
     other,
     outsider,
     company,
+    partyId,
     payment,
     advance,
     setup,

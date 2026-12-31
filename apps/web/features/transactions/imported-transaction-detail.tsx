@@ -659,7 +659,12 @@ function ImportedOtherTransactionDetail({
             activeTreatment
               ? { kind: "treatment", treatmentId: activeTreatment.id }
               : repayment
-                ? { kind: "loan-repayment" }
+                ? {
+                    kind: "loan-repayment",
+                    ...(row.directorLoanRepaymentId
+                      ? { recordId: row.directorLoanRepaymentId }
+                      : {}),
+                  }
                 : { kind: "expense" }
           }
           onClose={() => setReversing(false)}

@@ -119,7 +119,9 @@ type StoredRow = {
   category_revision: number | null;
   category_history: ExpenseCategoryChange[] | null;
   director_loan: boolean;
+  director_loan_id: string | null;
   director_loan_repayment: boolean;
+  director_loan_repayment_id: string | null;
   matched_invoice: { id: string; number: string } | null;
   matched_stripe_payout: MatchedStripePayout | null;
   treatment: BankTreatment | null;
@@ -204,7 +206,9 @@ export async function queryTransactions(
             e.auto_approved, e.category_revision,
             CASE WHEN e.category_revision > 0 THEN ch.history END AS category_history,
             loan.transaction_id IS NOT NULL AS director_loan,
+            loan.id AS director_loan_id,
             repayment.transaction_id IS NOT NULL AS director_loan_repayment,
+            repayment.id AS director_loan_repayment_id,
             CASE WHEN i.id IS NOT NULL THEN jsonb_build_object('id', i.id, 'number', i.number) END AS matched_invoice,
             CASE WHEN sp.id IS NOT NULL THEN jsonb_build_object(
               'matchId', sp.id, 'batchId', sp.batch_id, 'payoutId', sp.payout_id,
@@ -270,7 +274,11 @@ export async function queryTransactions(
       ...(eligibleTreatments.length ? { eligibleTreatments } : {}),
       ...(row.reversal_history?.length ? { reversalHistory: row.reversal_history } : {}),
       directorLoan: row.director_loan,
+      ...(row.director_loan_id ? { directorLoanId: row.director_loan_id } : {}),
       directorLoanRepayment: row.director_loan_repayment,
+      ...(row.director_loan_repayment_id
+        ? { directorLoanRepaymentId: row.director_loan_repayment_id }
+        : {}),
       repaymentEligible:
         !row.director_loan_repayment &&
         !hasTreatment &&

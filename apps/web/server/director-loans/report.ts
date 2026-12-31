@@ -37,7 +37,7 @@ export async function readLoanReport(
              SELECT o.party_id, o.currency,
                CASE WHEN o.minor_units > 0 THEN o.minor_units::numeric ELSE 0::numeric END,
                0::numeric,
-               CASE WHEN o.minor_units < 0 THEN (-o.minor_units)::numeric ELSE 0::numeric END,
+               CASE WHEN o.minor_units < 0 THEN -(o.minor_units::numeric) ELSE 0::numeric END,
                o.id, o.as_of_date, 'Opening balance', 'opening-balance'
              FROM company_opening_balance o
              WHERE o.company_id = $1 AND o.account_kind = 'director-loan' AND o.as_of_date <= $2::date AND o.minor_units <> 0

@@ -53,12 +53,14 @@ describe.skipIf(!databaseUrl)("Persistent batch director loan advances", () => {
     ]);
     expect(await statements.listWallets(user, companyId)).toEqual(wallets);
     expect(
-      (await statements.listTransactions(user, companyId)).map((row) => ({
-        ...row,
-        directorLoan: false,
-        paymentEligible: true,
-        eligibleTreatments: ["other-income", "expense-refund", "owner-capital"],
-      })),
+      (await statements.listTransactions(user, companyId)).map(
+        ({ directorLoanId: _id, ...row }) => ({
+          ...row,
+          directorLoan: false,
+          paymentEligible: true,
+          eligibleTreatments: ["other-income", "expense-refund", "owner-capital"],
+        }),
+      ),
     ).toEqual(evidence);
   });
 

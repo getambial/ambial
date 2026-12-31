@@ -21,6 +21,7 @@ import { rich } from "@/i18n/rich";
 import { canRecordVatOn, isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PersonalExpense, RecordPersonalExpenseInput } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
@@ -44,6 +45,10 @@ export function PersonalExpenseDialog({
   const id = useId();
   const shell = useOptionalShell();
   const lockDate = shell?.company.lockDate ?? null;
+  const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
+  const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
+  const showPartyPicker =
+    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
   const extractedCurrency = extracted?.total
@@ -69,7 +74,9 @@ export function PersonalExpenseDialog({
     category: "",
     vatRateId: "",
     purpose: "",
+    partyId: defaultParty?.id ?? "",
   });
+  const selectedParty = directorParties.find((party) => party.id === fields.partyId) ?? null;
   const dateVatEligible = shell
     ? canRecordVatOn(shell.company, fields.date, shell.capabilities.role)
     : false;
@@ -89,7 +96,12 @@ export function PersonalExpenseDialog({
     event.preventDefault();
     setError("");
     const category = categories.find((item) => item.id === fields.category);
-    if (!category || !fields.supplier.trim() || !fields.purpose.trim()) {
+    if (
+      !category ||
+      !fields.supplier.trim() ||
+      !fields.purpose.trim() ||
+      (directorParties.length > 0 && !selectedParty)
+    ) {
       setError(t("personal.validation"));
       return;
     }
@@ -122,6 +134,7 @@ export function PersonalExpenseDialog({
         categoryName: category.name,
         purpose: fields.purpose.trim(),
         receiptId: receipt?.id ?? null,
+        ...(selectedParty ? { partyId: selectedParty.id } : {}),
         ...(dateVatEligible && fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
       });
       setConfirmed(false);
@@ -159,11 +172,18 @@ export function PersonalExpenseDialog({
         {proposal ? (
           <>
             <p>
-              {rich("personal.effect", {
-                amount: <MoneyAmount value={deserializeMoney(proposal.amount)} />,
-                category: proposal.categoryName,
-                companyName,
-              })}
+              {selectedParty
+                ? rich("personal.effectForParty", {
+                    amount: <MoneyAmount value={deserializeMoney(proposal.amount)} />,
+                    category: proposal.categoryName,
+                    companyName,
+                    partyName: selectedParty.displayName,
+                  })
+                : rich("personal.effect", {
+                    amount: <MoneyAmount value={deserializeMoney(proposal.amount)} />,
+                    category: proposal.categoryName,
+                    companyName,
+                  })}
             </p>
             <SummaryList
               items={[
@@ -171,7 +191,12 @@ export function PersonalExpenseDialog({
                 { label: t("personal.supplier"), value: proposal.supplier },
                 { label: t("personal.date"), value: formatDate(proposal.date) },
                 { label: t("personal.purpose"), value: proposal.purpose },
-                { label: t("personal.paidBy"), value: t("personal.personalFunds") },
+                {
+                  label: t("personal.paidBy"),
+                  value: selectedParty
+                    ? t("personal.paidByParty", { partyName: selectedParty.displayName })
+                    : t("personal.personalFunds"),
+                },
                 ...(proposal.vatRateId
                   ? [
                       {
@@ -200,7 +225,12 @@ export function PersonalExpenseDialog({
                 disabled={pending}
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
-              {t("personal.consent", { companyName })}
+              {selectedParty
+                ? t("personal.consentForParty", {
+                    companyName,
+                    partyName: selectedParty.displayName,
+                  })
+                : t("personal.consent", { companyName })}
             </label>
             {error && (
               <Feedback tone="danger" title={t("personal.failed")}>
@@ -241,6 +271,24 @@ export function PersonalExpenseDialog({
               required
               onChange={(event) => setFields({ ...fields, supplier: event.currentTarget.value })}
             />
+            {showPartyPicker && (
+              <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-party`}>
+                {t("personal.paidBy")}
+                <NativeSelect
+                  id={`${id}-party`}
+                  value={fields.partyId}
+                  required
+                  onChange={(event) => setFields({ ...fields, partyId: event.currentTarget.value })}
+                >
+                  <option value="">{t("personal.choosePaidBy")}</option>
+                  {directorParties.map((party) => (
+                    <option key={party.id} value={party.id}>
+                      {party.displayName}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
             <TextField
               id={`${id}-date`}
               type="date"

@@ -59,6 +59,8 @@ const preview: DirectorLoanRepaymentPreview = {
   repayment: { currency: "GBP", minorUnits: "4000" },
   after: { currency: "GBP", minorUnits: "8000" },
   eligible: true,
+  partyId: "party-founder",
+  partyName: "Founder",
 };
 const company = { id: "studio", name: "Example Studio" };
 function ui(row = outgoing, confirmed = true) {
@@ -140,6 +142,7 @@ it("fetches repayment preview lazily, gates submission on consent, and resets co
     transactionId: outgoing.id,
     evidenceHash: outgoing.evidenceHash,
     expectedBefore: preview.before,
+    partyId: preview.partyId,
   });
   expect(screen.queryByRole("button", { name: "Review repayment" })).toBeNull();
   expect(boundary.refresh).toHaveBeenCalled();
@@ -204,4 +207,76 @@ it("offers repayments only for eligible transactions on confirmed UK limited com
   expect(screen.queryByLabelText("What was this payment for?")).toBeNull();
   expect(boundary.preview).not.toHaveBeenCalled();
   expect(boundary.record).not.toHaveBeenCalled();
+});
+
+it("requires explicit director selection for delegated actors with multiple directors and names the selected counterparty in consent copy", async () => {
+  const aliceParty = {
+    id: "party-alice",
+    companyId: company.id,
+    kind: "director" as const,
+    displayName: "Alice Director",
+    linkedUserId: "user-alice",
+    archived: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  const bobParty = {
+    id: "party-bob",
+    companyId: company.id,
+    kind: "director" as const,
+    displayName: "Bob Director",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  };
+  boundary.preview.mockResolvedValue({
+    data: { ...preview, partyId: bobParty.id, partyName: bobParty.displayName },
+  });
+
+  render(
+    <ShellProvider
+      value={{
+        company: {
+          ...company,
+          businessProfile: { countryCode: "GB", businessType: "uk-ltd" },
+          role: "bookkeeper",
+        },
+        companies: [company],
+        email: "bookkeeper@example.test",
+        currentUserId: "user-bookkeeper",
+        parties: [aliceParty, bobParty],
+      }}
+    >
+      <TransactionsScreen
+        companyId={company.id}
+        transactions={[outgoing]}
+        categories={[{ id: "software", name: "Software" }]}
+      />
+    </ShellProvider>,
+  );
+
+  chooseRepayment();
+  const dialog = within(await screen.findByRole("dialog"));
+  // Must NOT auto-preview while counterparty is ambiguous
+  expect(boundary.preview).not.toHaveBeenCalled();
+
+  fireEvent.change(dialog.getByLabelText("Director"), { target: { value: bobParty.id } });
+  await waitFor(() =>
+    expect(boundary.preview).toHaveBeenCalledWith("studio", {
+      transactionId: outgoing.id,
+      evidenceHash: outgoing.evidenceHash,
+      partyId: bobParty.id,
+    }),
+  );
+  const consent = await dialog.findByRole("checkbox");
+  expect(dialog.getByText(/repaid money Example Studio owed Bob Director/i)).toBeTruthy();
+  fireEvent.click(consent);
+  fireEvent.click(dialog.getByRole("button", { name: "Confirm repayment" }));
+  await waitFor(() =>
+    expect(boundary.record).toHaveBeenCalledWith("studio", {
+      transactionId: outgoing.id,
+      evidenceHash: outgoing.evidenceHash,
+      expectedBefore: preview.before,
+      partyId: bobParty.id,
+    }),
+  );
 });

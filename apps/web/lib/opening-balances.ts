@@ -13,8 +13,9 @@ export type OpeningBalance =
   | {
       id: string;
       accountKind: "director-loan";
-      payerUserId: string;
-      partyId?: string;
+      /** Linked user at the time the opening balance was saved, or `null` for non-user parties. */
+      payerUserId: string | null;
+      partyId: string;
       partyName?: string;
       currency: Currency;
       amount: SerializedMoney;

@@ -18,6 +18,7 @@ describe.skipIf(!databaseUrl)("Personally paid expense reporting and repayment",
     other,
     outsider,
     company,
+    partyId,
     payment,
     advance,
   } = repaymentTestFixture();
@@ -78,18 +79,21 @@ describe.skipIf(!databaseUrl)("Personally paid expense reporting and repayment",
 
   it("repays personally paid expenses together with advances and keeps them as one recorded expense", async () => {
     const companyId = await company();
+    const userPartyId = await partyId(companyId);
     await advance(companyId, "100.00");
     await record(companyId);
     const repayment = await payment(companyId, "-124.00");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, repayment)).toEqual({
+    expect(await loans.previewDirectorLoanRepayment(user, companyId, repayment)).toMatchObject({
       before: money("12400"),
       repayment: money("12400"),
       after: money("0"),
       eligible: true,
+      partyId: userPartyId,
     });
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...repayment,
       expectedBefore: money("12400"),
+      partyId: userPartyId,
     });
     expect(await loans.listDirectorLoanTotals(user, companyId, "2026-11-30")).toEqual([
       {
@@ -149,12 +153,14 @@ describe.skipIf(!databaseUrl)("Personally paid expense reporting and repayment",
 
   it("rejects a backdated repayment that would spend a later personal reimbursement twice", async () => {
     const companyId = await company();
+    const userPartyId = await partyId(companyId);
     await record(companyId, "10000", "2026-11-01");
     const earlier = await payment(companyId, "-30.00", "2026-11-10");
     const later = await payment(companyId, "-80.00", "2026-11-20");
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...later,
       expectedBefore: money("10000"),
+      partyId: userPartyId,
     });
     await record(companyId, "10000", "2026-11-25");
     expect(await loans.previewDirectorLoanRepayment(user, companyId, earlier)).toMatchObject({
@@ -165,6 +171,7 @@ describe.skipIf(!databaseUrl)("Personally paid expense reporting and repayment",
       loans.recordDirectorLoanRepayment(user, companyId, {
         ...earlier,
         expectedBefore: money("10000"),
+        partyId: userPartyId,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });

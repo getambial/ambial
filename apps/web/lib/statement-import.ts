@@ -119,7 +119,9 @@ export type ImportedStatementRow = SerializedStatementRow & {
   autoApproved?: boolean;
   reviewable: boolean;
   directorLoan?: boolean;
+  directorLoanId?: string | null;
   directorLoanRepayment?: boolean;
+  directorLoanRepaymentId?: string | null;
   repaymentEligible?: boolean;
   paymentEligible?: boolean;
   matchedInvoice?: { id: string; number: string } | null;

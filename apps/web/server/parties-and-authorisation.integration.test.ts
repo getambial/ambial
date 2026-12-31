@@ -406,11 +406,14 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       repayment: { currency: "GBP", minorUnits: "4000" },
       after: { currency: "GBP", minorUnits: "8000" },
       eligible: true,
+      partyId: aliceParty.id,
+      partyName: "Alice Director",
     });
     await loans.recordDirectorLoanRepayment(bookkeeper, co.id, {
       transactionId: rep1.id,
       evidenceHash: rep1.evidenceHash,
       expectedBefore: { currency: "GBP", minorUnits: "12000" },
+      partyId: repPreview.partyId,
     });
 
     // 2) Add a second director with NO user account (linkedUserId = null)
@@ -568,7 +571,13 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     ]);
     expect(raceOutcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    expect(raceOutcomes.filter((r) => r.status === "rejected")).toHaveLength(1);
+    const raceRejected = raceOutcomes.find((r) => r.status === "rejected");
+    expect(raceRejected).toMatchObject({ reason: { code: "conflict" } });
+    const raceSavedCount = await db.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM active_director_loan_repayment WHERE company_id = $1 AND transaction_id = ANY($2::text[])",
+      [co.id, [race1.id, race2.id]],
+    );
+    expect(raceSavedCount.rows[0]?.count).toBe(1);
 
     // 5) Archiving Director B blocks NEW bookings for them while keeping history visible & reversals allowed
     await parties.updateParty(owner, co.id, externalDir.id, { archived: true });
@@ -634,7 +643,9 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       put: blobPut,
       get: blobGet,
     };
-    const receipts = receiptStore(db, mockBlobStore);
+    const extractSpy = vi.fn().mockResolvedValue(null);
+    const receipts = receiptStore(db, mockBlobStore, { id: "spy-extractor", extract: extractSpy });
+    const dbReceipts = receiptStore(db, null, { id: "spy-extractor", extract: extractSpy });
 
     const tokenValidateSpy = vi.fn().mockResolvedValue({
       displayName: "Mock Bank",
@@ -832,8 +843,19 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     });
     tokenValidateSpy.mockClear();
     blobPut.mockClear();
+    extractSpy.mockClear();
 
-    // 1) VIEWER: rejected on EVERY write across EVERY store (and zero external I/O!)
+    const denied = {
+      code: "validation",
+      message: expect.stringMatching(/do not have permission/i),
+    };
+
+    // 1) VIEWER: rejected on EVERY write across EVERY store (with valid inputs and zero external I/O!)
+    const validStripeCsv = [
+      "automatic_payout_id,automatic_payout_effective_at,balance_transaction_id,created,reporting_category,currency,gross,fee,net,description",
+      "po_viewer_1,2026-04-10 08:00:00,txn_viewer_1,2026-04-09 12:00:00,charge,gbp,100.00,2.50,97.50,Order 1",
+    ].join("\n");
+    const validStripePrev = await stripePayouts.previewPayouts(viewer, co.id, validStripeCsv);
     const freshCsv = makeRevolutCsv([
       {
         date: "2026-04-10",
@@ -847,10 +869,10 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     const freshPrev = await statements.preview(viewer, co.id, freshCsv);
     await expect(
       categories.saveCompanySettings(viewer, co.id, { reportingCurrency: "EUR" }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       parties.createParty(viewer, co.id, { kind: "director", displayName: "Viewer Dir" }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       openingBalances.saveOpeningBalance(viewer, co.id, {
         accountKind: "wallet",
@@ -860,16 +882,12 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         currency: "GBP",
         amount: "10.00",
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       periodLocks.updateLockDate(viewer, co.id, { lockDate: "2026-03-31" }),
-    ).rejects.toMatchObject({ code: "validation" });
-    await expect(invoices.saveSeller(viewer, co.id, SELLER)).rejects.toMatchObject({
-      code: "validation",
-    });
-    await expect(invoices.saveCustomer(viewer, co.id, BUYER)).rejects.toMatchObject({
-      code: "validation",
-    });
+    ).rejects.toMatchObject(denied);
+    await expect(invoices.saveSeller(viewer, co.id, SELLER)).rejects.toMatchObject(denied);
+    await expect(invoices.saveCustomer(viewer, co.id, BUYER)).rejects.toMatchObject(denied);
     await expect(
       invoices.createDraft(viewer, co.id, {
         seller: SELLER,
@@ -881,19 +899,19 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         issueDate: "2026-04-10",
         dueDate: "2026-05-10",
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       invoices.voidInvoice(viewer, co.id, issued.id, issued.version, "Blocked"),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       invoices.issueCreditNote(viewer, co.id, issued.id, issued.version, {
         issueDate: "2026-04-10",
         reason: "Blocked",
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       statements.confirm(viewer, co.id, freshCsv, freshPrev.fileHash),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       expenses.recordExpense(viewer, co.id, {
         transactionId: txExp2.id,
@@ -901,7 +919,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         category: subCat.id,
         categoryName: subCat.name,
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       expenses.changeExpenseCategories(viewer, co.id, {
         approvalId: randomUUID(),
@@ -917,14 +935,14 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
           },
         ],
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       treatments.reverseExpense(viewer, co.id, {
         transactionId: txExp1.id,
         evidenceHash: txExp1.evidenceHash,
         reason: "Viewer blocked",
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       payments.matchPayment(viewer, co.id, {
         transactionId: txIn1.id,
@@ -932,10 +950,14 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         invoiceId: issued.id,
         invoiceVersion: issued.version,
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
-      stripePayouts.confirmPayouts(viewer, co.id, "invalid", "hash"),
-    ).rejects.toMatchObject({ code: "validation" });
+      stripePayouts.confirmPayouts(viewer, co.id, validStripeCsv, validStripePrev.fileHash),
+    ).rejects.toMatchObject(denied);
+    expect(
+      (await db.query("SELECT id FROM stripe_payout_batch WHERE company_id = $1", [co.id]))
+        .rowCount,
+    ).toBe(0);
     await expect(
       bankRules.updateBankRule(viewer, co.id, existingRule.id, {
         name: "Viewer Hack",
@@ -946,40 +968,48 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         matchValue: "Hosting",
         categoryId: subCat.id,
       }),
-    ).rejects.toMatchObject({ code: "validation" });
-    await expect(bankRules.deleteBankRule(viewer, co.id, existingRule.id)).rejects.toMatchObject({
-      code: "validation",
-    });
+    ).rejects.toMatchObject(denied);
+    await expect(bankRules.deleteBankRule(viewer, co.id, existingRule.id)).rejects.toMatchObject(
+      denied,
+    );
     await expect(
       loans.recordDirectorLoan(viewer, co.id, {
         transactionId: txLoan1.id,
         evidenceHash: txLoan1.evidenceHash,
       }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       personal.reversePersonalExpense(viewer, co.id, {
         expenseId: existingPersonal.id,
         amount: existingPersonal.amount,
         reason: "Viewer blocked",
       }),
-    ).rejects.toMatchObject({ code: "validation" });
-    // Receipt upload by viewer MUST block BEFORE calling blobStore.put!
+    ).rejects.toMatchObject(denied);
+    // Receipt upload by viewer MUST block BEFORE extraction AND before blobStore.put (both storage modes!)
     await expect(
       receipts.uploadReceipt(viewer, co.id, pdfFile("viewer-blocked.pdf", "Viewer Blocked")),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
+    await expect(
+      dbReceipts.uploadReceipt(
+        viewer,
+        co.id,
+        pdfFile("viewer-blocked-db.pdf", "Viewer Blocked DB"),
+      ),
+    ).rejects.toMatchObject(denied);
+    expect(extractSpy).not.toHaveBeenCalled();
     expect(blobPut).not.toHaveBeenCalled();
     await expect(
       receipts.setReceiptLink(viewer, co.id, existingReceipt.id, null, txExp1.id),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       receipts.dismissReceiptMatch(viewer, co.id, existingReceipt.id, txExp1.id),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       receipts.updateReceiptMetadata(viewer, co.id, existingReceipt.id, { supplier: "Blocked" }),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     await expect(
       receipts.rescanReceiptMetadata(viewer, co.id, existingReceipt.id),
-    ).rejects.toMatchObject({ code: "validation" });
+    ).rejects.toMatchObject(denied);
     // Bank sync operations by viewer MUST block BEFORE any outbound connector HTTP call!
     await expect(
       bankSync.connectTokenFeed(viewer, co.id, { connectorId: "starling", token: "tok" }),
@@ -1067,7 +1097,8 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       bankSync.disconnectConnection(accountant, co.id, connection.id),
     ).rejects.toMatchObject({ reason: "insufficient_permission" });
 
-    // 4) Scheduled sync demotion: demoting feed creator to viewer pauses auto-sync to needs-reauth
+    // 4) Scheduled sync demotion:
+    //    (a) Demoted BEFORE syncAccount -> pauses auto-sync to needs-reauth
     await db.query(
       "UPDATE company_member SET role = 'viewer' WHERE company_id = $1 AND user_id = $2",
       [co.id, owner],
@@ -1080,6 +1111,286 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       [connection.id],
     );
     expect(connState.rows[0]).toEqual({ status: "needs-reauth", next_sync_at: null });
+
+    //    (b) Demoted DURING a failing syncAccount call -> audit catch MUST rethrow permission loss so
+    //        syncDueConnections still transitions the connection to needs-reauth instead of leaving it active!
+    await db.query(
+      "UPDATE company_member SET role = 'owner' WHERE company_id = $1 AND user_id = $2",
+      [co.id, owner],
+    );
+    await db.query(
+      "UPDATE bank_connection SET status = 'active', next_sync_at = $2 WHERE id = $1",
+      [connection.id, new Date("2026-04-15T13:00:00Z")],
+    );
+    tokenSyncSpy.mockImplementationOnce(async () => {
+      await db.query(
+        "UPDATE company_member SET role = 'viewer' WHERE company_id = $1 AND user_id = $2",
+        [co.id, owner],
+      );
+      throw new Error("Simulated provider network blip during mid-sync demotion");
+    });
+    clock = new Date("2026-04-15T14:00:00Z");
+    const midFailResult = await bankSync.syncDueConnections(10);
+    expect(midFailResult.failed).toBe(1);
+    const midFailState = await db.query<{ status: string; next_sync_at: Date | null }>(
+      "SELECT status, next_sync_at FROM bank_connection WHERE id = $1",
+      [connection.id],
+    );
+    expect(midFailState.rows[0]).toEqual({ status: "needs-reauth", next_sync_at: null });
+  });
+
+  it("prevents counterparty misallocation across equal-balance switches, archived linked parties, stale reversals, and bigint extremes", async () => {
+    const ownerA = await seedUser(db, "Director Alpha", "adv-a");
+    const bookkeeper = await seedUser(db, "Delegated Bookkeeper", "adv-bk");
+
+    const companies = companyStore(db);
+    const parties = partyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const personal = personalExpenseStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const categories = categoryStore(db);
+
+    const co = await companies.createCompany(ownerA, "Counterparty Guard Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    await addMember(db, co.id, bookkeeper, "bookkeeper");
+    const [partyA] = await parties.listParties(ownerA, co.id);
+    if (!partyA) throw new Error("Expected owner A party");
+    const partyB = await parties.createParty(ownerA, co.id, {
+      kind: "director",
+      displayName: "Director Beta",
+      linkedUserId: null,
+    });
+    const officeCat = must(
+      (await categories.loadCategories(ownerA, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-04-01",
+        id: "cg-adv-a",
+        type: "TOPUP",
+        desc: "Alpha advance",
+        amount: "100.00",
+        balance: "100.00",
+      },
+      {
+        date: "2026-04-01",
+        id: "cg-adv-b",
+        type: "TOPUP",
+        desc: "Beta advance",
+        amount: "100.00",
+        balance: "200.00",
+      },
+      {
+        date: "2026-04-05",
+        id: "cg-rep-switch",
+        type: "TRANSFER",
+        desc: "Repay £10",
+        amount: "-10.00",
+        balance: "190.00",
+      },
+      {
+        date: "2026-04-06",
+        id: "cg-rep-stale",
+        type: "TRANSFER",
+        desc: "Repay £20",
+        amount: "-20.00",
+        balance: "170.00",
+      },
+    ]);
+    const prev = await statements.preview(ownerA, co.id, csv);
+    await statements.confirm(ownerA, co.id, csv, prev.fileHash);
+    const txs = await statements.listTransactions(ownerA, co.id);
+    const tx = (src: string) =>
+      must(
+        txs.find((r) => r.transactionId === src),
+        src,
+      );
+
+    await loans.recordDirectorLoan(ownerA, co.id, {
+      transactionId: tx("cg-adv-a").id,
+      evidenceHash: tx("cg-adv-a").evidenceHash,
+      partyId: partyA.id,
+    });
+    await loans.recordDirectorLoan(ownerA, co.id, {
+      transactionId: tx("cg-adv-b").id,
+      evidenceHash: tx("cg-adv-b").evidenceHash,
+      partyId: partyB.id,
+    });
+
+    // 1) Equal-balance counterparty-switch guard (H1) & archived linked party guard (H2):
+    //    Bookkeeper previews £10 repayment against Alpha (£100 balance).
+    //    Alpha is archived -> Beta (£100 balance) becomes sole active director.
+    //    Confirming with Alpha's previewed partyId MUST reject with conflict (never debit Beta!).
+    const repSwitch = tx("cg-rep-switch");
+    const previewAlpha = await loans.previewDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: repSwitch.id,
+      evidenceHash: repSwitch.evidenceHash,
+      partyId: partyA.id,
+    });
+    expect(previewAlpha.partyId).toBe(partyA.id);
+    expect(previewAlpha.partyName).toBe("Director Alpha");
+
+    await parties.updateParty(ownerA, co.id, partyA.id, { archived: true });
+
+    await expect(
+      loans.recordDirectorLoanRepayment(bookkeeper, co.id, {
+        transactionId: repSwitch.id,
+        evidenceHash: repSwitch.evidenceHash,
+        expectedBefore: previewAlpha.before,
+        partyId: previewAlpha.partyId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Owner A (whose linked party is archived!) omitting partyId MUST reject instead of writing to Beta!
+    await expect(
+      openingBalances.saveOpeningBalance(ownerA, co.id, {
+        accountKind: "director-loan",
+        currency: "GBP",
+        amount: "50.00",
+        asOfDate: "2026-03-31",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      personal.recordPersonalExpense(ownerA, co.id, {
+        approvalId: randomUUID(),
+        supplier: "Blocked After Archive",
+        date: "2026-04-06",
+        amount: { currency: "GBP", minorUnits: "500" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Should not redirect to Beta",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Restore Alpha for stale-reversal test
+    await parties.updateParty(ownerA, co.id, partyA.id, { archived: false });
+
+    // 2) Stale reversal guard (M1):
+    //    Bookkeeper records repayment R1 for Beta, reverses R1 with recordId = R1.
+    //    Owner reclassifies the same payment as repayment R2 for Alpha.
+    //    Retrying stale reversal for R1 MUST NOT reverse Alpha's R2!
+    const repStaleTx = tx("cg-rep-stale");
+    await loans.recordDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: repStaleTx.id,
+      evidenceHash: repStaleTx.evidenceHash,
+      expectedBefore: { currency: "GBP", minorUnits: "10000" },
+      partyId: partyB.id,
+    });
+    const txWithR1 = must(
+      (await statements.listTransactions(bookkeeper, co.id)).find((r) => r.id === repStaleTx.id),
+      "tx with R1",
+    );
+    const r1Id = must(txWithR1.directorLoanRepaymentId ?? undefined, "R1 recordId");
+
+    await loans.reverseDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: repStaleTx.id,
+      evidenceHash: repStaleTx.evidenceHash,
+      recordId: r1Id,
+      reason: "Wrong director",
+    });
+
+    // Reclassify as R2 for Alpha
+    await loans.recordDirectorLoanRepayment(ownerA, co.id, {
+      transactionId: repStaleTx.id,
+      evidenceHash: repStaleTx.evidenceHash,
+      expectedBefore: { currency: "GBP", minorUnits: "10000" },
+      partyId: partyA.id,
+    });
+    const txWithR2 = must(
+      (await statements.listTransactions(ownerA, co.id)).find((r) => r.id === repStaleTx.id),
+      "tx with R2",
+    );
+    const r2Id = must(txWithR2.directorLoanRepaymentId ?? undefined, "R2 recordId");
+    expect(r2Id).not.toBe(r1Id);
+
+    // Identical retry of R1 reversal is idempotent and leaves R2 active!
+    await loans.reverseDirectorLoanRepayment(bookkeeper, co.id, {
+      transactionId: repStaleTx.id,
+      evidenceHash: repStaleTx.evidenceHash,
+      recordId: r1Id,
+      reason: "Wrong director",
+    });
+    // Conflicting stale reversal for R1 rejects and leaves R2 active!
+    await expect(
+      loans.reverseDirectorLoanRepayment(bookkeeper, co.id, {
+        transactionId: repStaleTx.id,
+        evidenceHash: repStaleTx.evidenceHash,
+        recordId: r1Id,
+        reason: "Different stale reason",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    const activeRepayment = await db.query<{ id: string; party_id: string }>(
+      "SELECT id, party_id FROM active_director_loan_repayment WHERE company_id = $1 AND transaction_id = $2",
+      [co.id, repStaleTx.id],
+    );
+    expect(activeRepayment.rows).toEqual([{ id: r2Id, party_id: partyA.id }]);
+
+    // 3) Opening balance contract (L2) & signed bigint extremes in director loan report (L1):
+    const minExtreme = await openingBalances.saveOpeningBalance(ownerA, co.id, {
+      accountKind: "director-loan",
+      partyId: partyB.id,
+      asOfDate: "2026-03-31",
+      currency: "EUR",
+      amount: "-92233720368547758.08",
+    });
+    expect(minExtreme).toMatchObject({
+      accountKind: "director-loan",
+      partyId: partyB.id,
+      payerUserId: null,
+      amount: { currency: "EUR", minorUnits: "-9223372036854775808" },
+    });
+    const maxExtreme = await openingBalances.saveOpeningBalance(ownerA, co.id, {
+      accountKind: "director-loan",
+      partyId: partyA.id,
+      asOfDate: "2026-03-31",
+      currency: "USD",
+      amount: "92233720368547758.07",
+    });
+    expect(maxExtreme).toMatchObject({
+      accountKind: "director-loan",
+      partyId: partyA.id,
+      payerUserId: ownerA,
+      amount: { currency: "USD", minorUnits: "9223372036854775807" },
+    });
+    const report = await loans.loadDirectorLoanReport(ownerA, co.id, "2026-04-30");
+    expect(report.totals.find((t) => t.owed.currency === "EUR")?.overpaid?.minorUnits).toBe(
+      "9223372036854775808",
+    );
+    expect(report.totals.find((t) => t.owed.currency === "USD")?.owed.minorUnits).toBe(
+      "9223372036854775807",
+    );
+
+    // Relinking partyB to bookkeeper and re-saving opening balance updates payer_user_id cleanly
+    await parties.updateParty(ownerA, co.id, partyB.id, { linkedUserId: bookkeeper });
+    const relinked = await openingBalances.saveOpeningBalance(ownerA, co.id, {
+      accountKind: "director-loan",
+      partyId: partyB.id,
+      asOfDate: "2026-03-31",
+      currency: "EUR",
+      amount: "-100.00",
+    });
+    expect(relinked.accountKind === "director-loan" && relinked.payerUserId).toBe(bookkeeper);
+
+    // 4) Nullable identity immutability triggers reject BOTH directions (NULL -> non-NULL & non-NULL -> NULL):
+    await expect(
+      db.query(
+        "UPDATE director_loan_advance SET lender_user_id = $1 WHERE company_id = $2 AND transaction_id = $3",
+        [ownerA, co.id, tx("cg-adv-b").id],
+      ),
+    ).rejects.toThrow(/deactivated by reversal/i);
+    await expect(
+      db.query(
+        "UPDATE director_loan_advance SET lender_user_id = NULL WHERE company_id = $1 AND transaction_id = $2",
+        [co.id, tx("cg-adv-a").id],
+      ),
+    ).rejects.toThrow(/deactivated by reversal/i);
   });
 
   it("blocks mid-OAuth demotion both before token exchange and during commit (revoking the remote session)", async () => {

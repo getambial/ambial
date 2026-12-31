@@ -6,13 +6,30 @@ vi.mock("server-only", () => ({}));
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
 
 describe.skipIf(!databaseUrl)("Director loan repayment expense exclusion", () => {
-  const { database, loans, statements, expenses, user, company, advance, payment, expenseInput } =
-    repaymentTestFixture();
+  const {
+    database,
+    loans,
+    statements,
+    expenses,
+    user,
+    company,
+    partyId,
+    advance,
+    payment,
+    expenseInput,
+  } = repaymentTestFixture();
   async function setup(type: string) {
     const companyId = await company();
     await advance(companyId);
     const transaction = await payment(companyId, "-30.00", "2026-11-10", "GBP", type);
-    return { companyId, input: { ...transaction, expectedBefore: money("10000") } };
+    return {
+      companyId,
+      input: {
+        ...transaction,
+        expectedBefore: money("10000"),
+        partyId: await partyId(companyId),
+      },
+    };
   }
 
   it("keeps an incoming deposit in the period warning after the last expense is approved", async () => {

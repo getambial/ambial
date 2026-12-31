@@ -235,6 +235,7 @@ describe.skipIf(!databaseUrl)(
         transactionId: rep.id,
         evidenceHash: rep.evidenceHash,
         expectedBefore: preview.before,
+        partyId: preview.partyId,
       });
 
       // Reversing the advance while the £400 repayment depends on it must be rejected.

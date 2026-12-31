@@ -116,11 +116,16 @@ async function computeRepaymentPreview(
   );
   const balance = balances.rows[0];
   if (!balance) throw new Error("Loan balance unavailable.");
-  return previewLoanRepayment({
+  const computed = previewLoanRepayment({
     balanceOnDate: createMoney(BigInt(balance.before), amount.currency),
     lowestBalanceFromDate: createMoney(BigInt(balance.minimum), amount.currency),
     withdrawal: deserializeMoney(amount),
   });
+  return {
+    ...computed,
+    partyId: party.id,
+    partyName: party.displayName,
+  };
 }
 
 export async function previewDirectorLoanRepayment(
@@ -162,6 +167,10 @@ export async function recordDirectorLoanRepayment(
   } catch {
     throw new DirectorLoanError("validation", t("server.loanBalanceReviewRequired"));
   }
+  const requestedPartyId = typeof input.partyId === "string" ? input.partyId.trim() : "";
+  if (!requestedPartyId) {
+    throw new DirectorLoanError("validation", t("server.partyRequired"));
+  }
   const lockDate = await readCompanyLockDate(client, companyId);
   const transaction = await repaymentTransaction(client, companyId, input, false);
   const existing = await client.query<{
@@ -183,7 +192,7 @@ export async function recordDirectorLoanRepayment(
       saved.evidence_hash === input.evidenceHash &&
       saved.currency === expectedBefore.currency &&
       saved.expected_before_minor_units === expectedBefore.minorUnits.toString() &&
-      (input.partyId === undefined || saved.party_id === input.partyId.trim())
+      saved.party_id === requestedPartyId
     )
       return;
     throw new DirectorLoanError("conflict", t("server.paymentAlreadyRepayment"));
@@ -195,10 +204,18 @@ export async function recordDirectorLoanRepayment(
   );
   let party: ResolvedCompanyParty;
   try {
-    party = await resolveCompanyParty(client, companyId, userId, input.partyId);
+    party = await resolveCompanyParty(client, companyId, userId, requestedPartyId);
   } catch (error) {
     if (error instanceof PartyStoreError) {
-      throw new DirectorLoanError(error.code, error.message);
+      // If a previously reviewed party was archived before confirmation, surface as conflict so UI reloads.
+      const archivedCheck = await client.query<{ archived: boolean }>(
+        "SELECT archived FROM company_party WHERE company_id = $1 AND id = $2",
+        [companyId, requestedPartyId],
+      );
+      throw new DirectorLoanError(
+        archivedCheck.rows[0]?.archived ? "conflict" : error.code,
+        error.message,
+      );
     }
     throw error;
   }

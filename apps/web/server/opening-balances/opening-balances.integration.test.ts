@@ -192,6 +192,7 @@ describe.skipIf(!databaseUrl)(
         transactionId: repayRow.id,
         evidenceHash: repayRow.evidenceHash,
         expectedBefore: repayPreview.before,
+        partyId: repayPreview.partyId,
       });
 
       // Balance Sheet as at 2026-04-30 is now 100% complete and balanced!

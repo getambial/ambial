@@ -154,8 +154,10 @@ export default {
   openingRemoved: "Opening balance removed.",
   openingSaveFailed: "The opening balance could not be saved. Please try again.",
   directorLoanOpening: "Director’s loan opening balance",
+  directorLoanOpeningParty: "Director",
+  chooseDirector: "Choose a director",
   directorLoanOpeningHint:
-    "Positive if the company owed you money on the opening date. Negative if you owed the company.",
+    "Positive if the company owed the director money on the opening date. Negative if the director owed the company.",
   asAtOpeningDate: "As at {date}",
   lockDateTitle: "Lock date",
   lockDateHelp:

@@ -10,7 +10,7 @@ vi.mock("server-only", () => ({}));
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
 
 describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
-  const { database, loans, expenses, statements, user, other, company, payment } =
+  const { database, loans, expenses, statements, user, other, company, partyId, payment } =
     repaymentTestFixture();
   const personal = personalExpenseStore(database);
   const period = { from: "2026-11-01", to: "2026-11-30" };
@@ -47,12 +47,14 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
     "corrects the original expense period and preserves the %s bank repayment",
     async (repaid) => {
       const companyId = await company();
+      const userPartyId = await partyId(companyId);
       const first = await record(companyId);
       const second = await record(companyId, "2026-11-04");
       const repayment = await payment(companyId, `-${repaid}`);
       await loans.recordDirectorLoanRepayment(user, companyId, {
         ...repayment,
         expectedBefore: money("4800"),
+        partyId: userPartyId,
       });
       const bankBefore = await statements.listTransactions(user, companyId);
       const repaymentsBefore = (
@@ -98,12 +100,14 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
 
   it("refuses repayments against reversed credit and permits repayments after a negative balance recovers", async () => {
     const companyId = await company();
+    const userPartyId = await partyId(companyId);
     const reversed = await record(companyId);
     await record(companyId);
     const repaid = await payment(companyId, "-48.00");
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...repaid,
       expectedBefore: money("4800"),
+      partyId: userPartyId,
     });
     await reverse(companyId, reversed.id);
     const earlier = await payment(companyId, "-1.00", "2026-11-05");
@@ -120,19 +124,22 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
       loans.recordDirectorLoanRepayment(user, companyId, {
         ...negative,
         expectedBefore: money("-2400"),
+        partyId: userPartyId,
       }),
     ).rejects.toMatchObject({ code: "validation" });
     await record(companyId, "2026-11-20", user, "GBP", "4800");
     const recovered = await payment(companyId, "-24.00", "2026-11-21");
-    expect(await loans.previewDirectorLoanRepayment(user, companyId, recovered)).toEqual({
+    expect(await loans.previewDirectorLoanRepayment(user, companyId, recovered)).toMatchObject({
       before: money("2400"),
       repayment: money("2400"),
       after: money("0"),
       eligible: true,
+      partyId: userPartyId,
     });
     await loans.recordDirectorLoanRepayment(user, companyId, {
       ...recovered,
       expectedBefore: money("2400"),
+      partyId: userPartyId,
     });
     expect(await loans.listDirectorLoanTotals(user, companyId, period.to)).toEqual([
       { lent: money("0"), paidPersonally: money("7200"), repaid: money("7200"), owed: money("0") },
@@ -141,6 +148,7 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
 
   it("keeps each payer's overpayment separate from other payers' credit in each currency and company", async () => {
     const companyId = await company();
+    const userPartyId = await partyId(companyId);
     for (const currency of ["GBP", "EUR"] as const) {
       const reversed = await record(companyId, "2026-11-03", user, currency);
       await record(companyId, "2026-11-03", user, currency);
@@ -148,6 +156,7 @@ describe.skipIf(!databaseUrl)("Reversed personal expense accounting", () => {
       await loans.recordDirectorLoanRepayment(user, companyId, {
         ...repayment,
         expectedBefore: { currency, minorUnits: "4800" },
+        partyId: userPartyId,
       });
       await reverse(companyId, reversed.id);
       await record(companyId, "2026-11-03", other, currency, currency === "GBP" ? "2400" : "4800");

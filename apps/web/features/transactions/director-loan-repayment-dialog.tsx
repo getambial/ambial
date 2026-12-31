@@ -9,9 +9,11 @@ import {
   recordDirectorLoanRepaymentAction,
 } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
-import { Button, Dialog, Feedback, SummaryList } from "@/components/ui";
+import { Button, Dialog, Feedback, NativeSelect, SummaryList } from "@/components/ui";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import type { DirectorLoanRepaymentPreview } from "@/lib/loan-repayments";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 
 export function DirectorLoanRepaymentDialog({
@@ -30,6 +32,13 @@ export function DirectorLoanRepaymentDialog({
   onStale: () => void;
 }) {
   const id = useId();
+  const shell = useOptionalShell();
+  const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
+  const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
+  const [selectedPartyId, setSelectedPartyId] = useState(defaultParty?.id ?? "");
+  const showPartyPicker =
+    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
+  const awaitingPartySelection = directorParties.length > 0 && !selectedPartyId;
   const [preview, setPreview] = useState<DirectorLoanRepaymentPreview | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [loading, startLoading] = useTransition();
@@ -40,11 +49,13 @@ export function DirectorLoanRepaymentDialog({
     setError("");
     setPreview(null);
     setConfirmed(false);
+    if (awaitingPartySelection) return;
     startLoading(async () => {
       try {
         const result = await previewDirectorLoanRepaymentAction(companyId, {
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
+          ...(selectedPartyId ? { partyId: selectedPartyId } : {}),
         });
         if ("error" in result) {
           setError(result.error);
@@ -54,8 +65,13 @@ export function DirectorLoanRepaymentDialog({
         setError(t("transactions.repaymentLoadFailed"));
       }
     });
-  }, [companyId, row.id, row.evidenceHash]);
+  }, [awaitingPartySelection, companyId, row.id, row.evidenceHash, selectedPartyId]);
   useEffect(() => load(), [load]);
+
+  const resolvedPartyName =
+    preview?.partyName ??
+    directorParties.find((party) => party.id === selectedPartyId)?.displayName ??
+    null;
 
   function record() {
     if (!confirmed || !preview?.eligible || pending || stale) return;
@@ -66,6 +82,7 @@ export function DirectorLoanRepaymentDialog({
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
           expectedBefore: preview.before,
+          partyId: preview.partyId,
         });
         if ("error" in result) {
           setError(result.error);
@@ -85,16 +102,50 @@ export function DirectorLoanRepaymentDialog({
       onClose={() => !pending && onClose()}
     >
       <div className="grid gap-5 p-6">
-        <p>{t("transactions.recordRepaymentEffect", { companyName })}</p>
+        <p>
+          {resolvedPartyName
+            ? t("transactions.recordRepaymentEffectForParty", {
+                companyName,
+                partyName: resolvedPartyName,
+              })
+            : t("transactions.recordRepaymentEffect", { companyName })}
+        </p>
+        {showPartyPicker && (
+          <label htmlFor={`${id}-party`} className="grid gap-2 text-body font-medium">
+            {t("transactions.director")}
+            <NativeSelect
+              id={`${id}-party`}
+              value={selectedPartyId}
+              disabled={pending || stale}
+              onChange={(event) => {
+                setSelectedPartyId(event.currentTarget.value);
+                setConfirmed(false);
+                setError("");
+              }}
+            >
+              <option value="">{t("transactions.chooseDirector")}</option>
+              {directorParties.map((party) => (
+                <option key={party.id} value={party.id}>
+                  {party.displayName}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+        )}
         <SummaryList
           items={[
             { label: t("transactions.company"), value: companyName },
+            ...(resolvedPartyName
+              ? [{ label: t("transactions.director"), value: resolvedPartyName }]
+              : []),
             { label: t("transactions.payment"), value: row.description },
             { label: t("transactions.date"), value: formatDate(row.completedDate) },
             ...(preview
               ? [
                   {
-                    label: t("transactions.owedToYouBefore"),
+                    label: resolvedPartyName
+                      ? t("transactions.owedToPartyBefore", { partyName: resolvedPartyName })
+                      : t("transactions.owedToYouBefore"),
                     value: <MoneyAmount value={deserializeMoney(preview.before)} />,
                   },
                   {
@@ -102,7 +153,9 @@ export function DirectorLoanRepaymentDialog({
                     value: <MoneyAmount value={deserializeMoney(preview.repayment)} />,
                   },
                   {
-                    label: t("transactions.owedToYouAfter"),
+                    label: resolvedPartyName
+                      ? t("transactions.owedToPartyAfter", { partyName: resolvedPartyName })
+                      : t("transactions.owedToYouAfter"),
                     value: <MoneyAmount value={deserializeMoney(preview.after)} />,
                   },
                 ]
@@ -125,7 +178,12 @@ export function DirectorLoanRepaymentDialog({
               onChange={(event) => setConfirmed(event.currentTarget.checked)}
               className="mt-1 accent-foreground"
             />
-            {t("transactions.recordRepaymentConsent", { companyName })}
+            {resolvedPartyName
+              ? t("transactions.recordRepaymentConsentForParty", {
+                  companyName,
+                  partyName: resolvedPartyName,
+                })
+              : t("transactions.recordRepaymentConsent", { companyName })}
           </label>
         )}
         {error && (
@@ -141,7 +199,7 @@ export function DirectorLoanRepaymentDialog({
             <Button variant="primary" onClick={onStale}>
               {t("transactions.reloadTransaction")}
             </Button>
-          ) : !preview && !loading ? (
+          ) : !preview && !loading && !awaitingPartySelection ? (
             <Button variant="primary" onClick={load}>
               {t("transactions.retryLoadingRepayment")}
             </Button>

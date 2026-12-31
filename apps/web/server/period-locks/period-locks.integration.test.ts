@@ -542,6 +542,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
       transactionId: txRepay.id,
       evidenceHash: txRepay.evidenceHash,
       expectedBefore: repayPreview.before,
+      partyId: repayPreview.partyId,
     });
     const dlOpening = await openings.saveOpeningBalance(user, c2, {
       accountKind: "director-loan",
@@ -620,6 +621,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
         transactionId: txRepayOpen.id,
         evidenceHash: txRepayOpen.evidenceHash,
         expectedBefore: repayOpenPreview.before,
+        partyId: repayOpenPreview.partyId,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 

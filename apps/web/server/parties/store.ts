@@ -148,7 +148,7 @@ export async function resolveCompanyParty(
     };
   }
 
-  // 1) Actor's own linked party (if active).
+  // 1) Actor's own linked party. Never fall through if their linked party is archived.
   const linked = await client.query<{
     id: string;
     display_name: string;
@@ -161,7 +161,10 @@ export async function resolveCompanyParty(
     [companyId, actorUserId],
   );
   const linkedParty = linked.rows[0];
-  if (linkedParty && !linkedParty.archived) {
+  if (linkedParty) {
+    if (linkedParty.archived) {
+      throw new PartyStoreError("validation", t("server.partyUnavailable"));
+    }
     return {
       id: linkedParty.id,
       displayName: linkedParty.display_name,
@@ -169,23 +172,30 @@ export async function resolveCompanyParty(
     };
   }
 
-  // 2) Legacy owner fallback: if an owner member has no party record at all (e.g. direct SQL fixture),
-  //    lazily create their party on write paths. Never auto-create a party for delegated roles.
-  if (!linkedParty && !options.readOnly) {
-    const member = await client.query<{ role: string }>(
-      "SELECT role FROM company_member WHERE company_id = $1 AND user_id = $2",
-      [companyId, actorUserId],
+  // 2) Legacy owner fallback: only when a company has no party records at all (e.g. direct SQL fixture),
+  //    lazily create the founding owner's party on write paths. Never auto-create for delegated roles
+  //    or when the company already has parties configured.
+  if (!options.readOnly) {
+    const anyParty = await client.query(
+      "SELECT 1 FROM company_party WHERE company_id = $1 LIMIT 1",
+      [companyId],
     );
-    if (member.rows[0]?.role === "owner") {
-      const co = await client.query<{
-        country_code: string | null;
-        business_type: string | null;
-      }>("SELECT country_code, business_type FROM company WHERE id = $1", [companyId]);
-      const profile =
-        co.rows[0]?.country_code && co.rows[0]?.business_type
-          ? { countryCode: co.rows[0].country_code, businessType: co.rows[0].business_type }
-          : null;
-      return seedInitialCompanyParty(client, companyId, actorUserId, profile);
+    if (!anyParty.rowCount) {
+      const member = await client.query<{ role: string }>(
+        "SELECT role FROM company_member WHERE company_id = $1 AND user_id = $2",
+        [companyId, actorUserId],
+      );
+      if (member.rows[0]?.role === "owner") {
+        const co = await client.query<{
+          country_code: string | null;
+          business_type: string | null;
+        }>("SELECT country_code, business_type FROM company WHERE id = $1", [companyId]);
+        const profile =
+          co.rows[0]?.country_code && co.rows[0]?.business_type
+            ? { countryCode: co.rows[0].country_code, businessType: co.rows[0].business_type }
+            : null;
+        return seedInitialCompanyParty(client, companyId, actorUserId, profile);
+      }
     }
   }
 
@@ -263,16 +273,17 @@ export function partyStore(database: Pool) {
             : null;
 
       return write(userId, companyId, "settings.manage", async (client) => {
-        await client.query("SELECT id FROM company WHERE id = $1 FOR SHARE", [companyId]);
+        // Global lock hierarchy: company_member FOR SHARE -> company FOR SHARE -> company_party.
         if (linkedUserId) {
           const member = await client.query(
-            "SELECT 1 FROM company_member WHERE company_id = $1 AND user_id = $2",
+            "SELECT 1 FROM company_member WHERE company_id = $1 AND user_id = $2 FOR SHARE",
             [companyId, linkedUserId],
           );
           if (!member.rowCount) {
             throw new PartyStoreError("validation", t("server.partyLinkedUserInvalid"));
           }
         }
+        await client.query("SELECT id FROM company WHERE id = $1 FOR SHARE", [companyId]);
         const id = randomUUID();
         const res = await client.query<PartyRow>(
           `INSERT INTO company_party (id, company_id, kind, display_name, linked_user_id)
@@ -311,7 +322,24 @@ export function partyStore(database: Pool) {
         throw new PartyStoreError("validation", t("server.partyUnavailable"));
       }
 
+      const requestedLinked =
+        input.linkedUserId === undefined
+          ? undefined
+          : input.linkedUserId === null
+            ? null
+            : input.linkedUserId.trim() || null;
+
       return write(userId, companyId, "settings.manage", async (client) => {
+        // Global lock hierarchy: company_member FOR SHARE -> company FOR SHARE -> company_party FOR UPDATE.
+        if (requestedLinked) {
+          const member = await client.query(
+            "SELECT 1 FROM company_member WHERE company_id = $1 AND user_id = $2 FOR SHARE",
+            [companyId, requestedLinked],
+          );
+          if (!member.rowCount) {
+            throw new PartyStoreError("validation", t("server.partyLinkedUserInvalid"));
+          }
+        }
         await client.query("SELECT id FROM company WHERE id = $1 FOR SHARE", [companyId]);
         const currentRes = await client.query<PartyRow>(
           `SELECT id, company_id, kind, display_name, linked_user_id, archived, created_at
@@ -324,21 +352,7 @@ export function partyStore(database: Pool) {
         if (!current) {
           throw new PartyStoreError("not-found", t("server.partyUnavailable"));
         }
-        const nextLinked =
-          input.linkedUserId === undefined
-            ? current.linked_user_id
-            : input.linkedUserId === null
-              ? null
-              : input.linkedUserId.trim() || null;
-        if (nextLinked && nextLinked !== current.linked_user_id) {
-          const member = await client.query(
-            "SELECT 1 FROM company_member WHERE company_id = $1 AND user_id = $2",
-            [companyId, nextLinked],
-          );
-          if (!member.rowCount) {
-            throw new PartyStoreError("validation", t("server.partyLinkedUserInvalid"));
-          }
-        }
+        const nextLinked = requestedLinked === undefined ? current.linked_user_id : requestedLinked;
         const updated = await client.query<PartyRow>(
           `UPDATE company_party
            SET kind = $3, display_name = $4, linked_user_id = $5, archived = $6

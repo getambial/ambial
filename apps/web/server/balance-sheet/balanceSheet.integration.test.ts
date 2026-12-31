@@ -160,10 +160,15 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
       { date: "2026-11-03", amount: "-48.00", balance: "-48.00", type: "TRANSFER" },
     ]);
     if (!repayment) throw new Error("Synthetic repayment unavailable.");
+    const repayPreview = await loans.previewDirectorLoanRepayment(user, companyId, {
+      transactionId: repayment.id,
+      evidenceHash: repayment.evidenceHash,
+    });
     await loans.recordDirectorLoanRepayment(user, companyId, {
       transactionId: repayment.id,
       evidenceHash: repayment.evidenceHash,
       expectedBefore: money("4800"),
+      partyId: repayPreview.partyId,
     });
     await personal.reversePersonalExpense(user, companyId, {
       expenseId: first.id,

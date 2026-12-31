@@ -148,13 +148,17 @@ export function receiptStore(
       });
     },
     async uploadReceipt(userId: string, companyId: string, file: File): Promise<Receipt> {
+      // Verify membership and bookkeeping write permission BEFORE reading bytes or running extraction.
+      await readOnly(userId, companyId, async (_client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw forbidden();
+        }
+      });
       const { bytes, contentType, fileName } = await receiptFile(file);
       const hash = createHash("sha256").update(bytes).digest("hex");
-      const extracted = await extractReceiptMetadata(bytes, contentType, fileName, extractor);
-      const extractedJson = extracted ? JSON.stringify(extracted) : null;
 
       if (blobStore) {
-        // Verify membership, bookkeeping write permission, and existing duplicate before writing to external object storage.
+        // Re-check write permission and existing duplicate before running extraction or object-storage put.
         const existing = await readOnly(userId, companyId, async (client, role) => {
           if (!hasCompanyPermission(role, "bookkeeping.write")) {
             throw forbidden();
@@ -167,6 +171,9 @@ export function receiptStore(
         });
         if (existing) return receipt(existing);
 
+        const extracted = await extractReceiptMetadata(bytes, contentType, fileName, extractor);
+        const extractedJson = extracted ? JSON.stringify(extracted) : null;
+        // Content-addressed key `(companyId, sha256)`: safe to re-upload idempotently if DB commit rejects.
         const storageKey = receiptStorageKey(companyId, hash, blobStore.prefix);
         await blobStore.put(storageKey, bytes, contentType, hash);
 
@@ -198,6 +205,8 @@ export function receiptStore(
         });
       }
 
+      const extracted = await extractReceiptMetadata(bytes, contentType, fileName, extractor);
+      const extractedJson = extracted ? JSON.stringify(extracted) : null;
       return write(userId, companyId, "bookkeeping.write", async (client) => {
         const inserted = await client.query<ReceiptRow>(
           `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)

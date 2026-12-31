@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RecordPersonalExpenseInput } from "../../lib/personal-expenses";
 import { migrate } from "../../scripts/migrate.mjs";
 import { companyStore } from "../company-store";
+import { partyStore } from "../parties/store";
 import { receiptStore } from "../receipts/store";
 import { personalExpenseStore } from "./store";
 
@@ -75,6 +76,11 @@ describe.skipIf(!databaseUrl)("Personally paid expense persistence", () => {
       "INSERT INTO company_member(company_id,user_id,role) VALUES($1,$2,'owner')",
       [companyId, other],
     );
+    await partyStore(database).createParty(user, companyId, {
+      kind: "director",
+      displayName: "Other founder",
+      linkedUserId: other,
+    });
     const first = await store.recordPersonalExpense(user, companyId, input());
     const second = await store.recordPersonalExpense(
       other,

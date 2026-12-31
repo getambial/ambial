@@ -778,10 +778,15 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       transactionId: advTx.id,
       evidenceHash: advTx.evidenceHash,
     });
+    const repayPreview = await loans.previewDirectorLoanRepayment(owner, company.id, {
+      transactionId: repayTx.id,
+      evidenceHash: repayTx.evidenceHash,
+    });
     await loans.recordDirectorLoanRepayment(owner, company.id, {
       transactionId: repayTx.id,
       evidenceHash: repayTx.evidenceHash,
       expectedBefore: { currency: "GBP", minorUnits: "50000" },
+      partyId: repayPreview.partyId,
     });
 
     // Clear profile to simulate legacy unconfirmed company with a fully repaid (zero-balance) loan.

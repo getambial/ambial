@@ -26,6 +26,7 @@ import { useShell } from "@/features/shell/shell-context";
 import { isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PaymentCandidate } from "@/lib/payments";
@@ -78,7 +79,19 @@ export function ImportedPaymentDetail({
 }) {
   const router = useRouter();
   const id = useId();
-  const { company, capabilities } = useShell();
+  const { company, capabilities, parties, currentUserId } = useShell();
+  const directorParties = eligibleDirectorLoanParties(parties);
+  const defaultDirector = defaultCounterpartyForActor(parties, currentUserId);
+  const personalFundsLabel =
+    directorParties.length === 0 ||
+    (directorParties.length === 1 &&
+      Boolean(defaultDirector && currentUserId && defaultDirector.linkedUserId === currentUserId))
+      ? t("transactions.myPersonalFunds")
+      : t("transactions.directorPersonalFunds");
+  const isActorLinkedSoleDirector =
+    directorParties.length === 0 ||
+    (directorParties.length === 1 &&
+      Boolean(defaultDirector && currentUserId && defaultDirector.linkedUserId === currentUserId));
   const defaultSource = row.type === "CARD_REFUND" || row.type === "REFUND" ? "expense-refund" : "";
   const [source, setSource] = useState(defaultSource);
   const canRecordLoan = isActionAllowed(capabilities.directorLoans.create);
@@ -288,7 +301,7 @@ export function ImportedPaymentDetail({
                 <>
                   <option value="customer">{t("transactions.aCustomer")}</option>
                   {showPersonalFundsOption && (
-                    <option value="personal">{t("transactions.myPersonalFunds")}</option>
+                    <option value="personal">{personalFundsLabel}</option>
                   )}
                 </>
               )}
@@ -434,13 +447,18 @@ export function ImportedPaymentDetail({
             )}
           </DetailSection>
         ) : !locked && source === "personal" ? (
-          <DetailSection title={t("transactions.myPersonalFunds")}>
+          <DetailSection title={personalFundsLabel}>
             {canRecordLoan ? (
               <p>
-                {rich("transactions.recordPersonalFundsDetail", {
-                  companyName,
-                  amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
-                })}
+                {isActorLinkedSoleDirector
+                  ? rich("transactions.recordPersonalFundsDetail", {
+                      companyName,
+                      amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
+                    })
+                  : rich("transactions.recordDirectorFundsDetail", {
+                      companyName,
+                      amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
+                    })}
               </p>
             ) : capabilities.directorLoans.create.status === "disabled" &&
               capabilities.directorLoans.create.reason === "insufficient-permission" ? (
@@ -641,7 +659,10 @@ export function ImportedPaymentDetail({
               : matched
                 ? { kind: "invoice-payment" }
                 : directorLoan
-                  ? { kind: "director-loan" }
+                  ? {
+                      kind: "director-loan",
+                      ...(row.directorLoanId ? { recordId: row.directorLoanId } : {}),
+                    }
                   : { kind: "treatment", treatmentId: activeTreatment?.id ?? "" }
           }
           onClose={() => setReversing(false)}

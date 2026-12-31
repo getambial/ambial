@@ -10,6 +10,7 @@ import {
 } from "@/lib/company-capabilities";
 import type { AppCurrency } from "@/lib/currencies";
 import type { FinancialYearEnd } from "@/lib/financial-year";
+import type { CompanyParty } from "@/lib/parties";
 import type { VatSettings } from "@/lib/vat";
 
 export type ShellCompany = {
@@ -27,11 +28,15 @@ type ShellValue = {
   company: ShellCompany;
   companies: { id: string; name: string }[];
   email: string;
+  currentUserId?: string;
+  parties?: CompanyParty[];
   pendingReviewCount?: number;
   capabilities?: CompanyCapabilities;
 };
 
-type ResolvedShellValue = Omit<ShellValue, "capabilities"> & {
+type ResolvedShellValue = Omit<ShellValue, "capabilities" | "parties" | "currentUserId"> & {
+  currentUserId: string;
+  parties: CompanyParty[];
   capabilities: CompanyCapabilities;
 };
 
@@ -42,6 +47,8 @@ export function ShellProvider({ value, children }: { value: ShellValue; children
   const resolved = useMemo<ResolvedShellValue>(
     () => ({
       ...value,
+      currentUserId: value.currentUserId ?? "",
+      parties: value.parties ?? [],
       capabilities:
         value.capabilities ??
         getCompanyCapabilities({

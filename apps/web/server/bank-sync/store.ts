@@ -1307,8 +1307,15 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             ],
           );
         });
-      } catch {
-        // Best-effort audit record.
+      } catch (auditError) {
+        if (
+          auditError instanceof BankSyncError &&
+          (auditError.reason === "insufficient_permission" ||
+            (triggerKind === "scheduled" && auditError.code === "not-found"))
+        ) {
+          throw auditError;
+        }
+        // Best-effort audit record for transient database errors.
       }
 
       return {

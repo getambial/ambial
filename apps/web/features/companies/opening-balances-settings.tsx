@@ -29,6 +29,7 @@ import type {
   OpeningBalancesData,
   SuggestedWalletOpening,
 } from "@/lib/opening-balances";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { isDateLocked } from "@/lib/period-locks";
 
 function previousDay(isoDate: string): string {
@@ -194,11 +195,18 @@ export function OpeningBalancesSettings({
   data: OpeningBalancesData;
   supportsDirectorLoan: boolean;
 }) {
-  const { company } = useShell();
+  const { company, parties, currentUserId } = useShell();
   const companyId = company.id;
   const lockDate = company.lockDate ?? null;
   const router = useRouter();
   const id = useId();
+  const directorParties = eligibleDirectorLoanParties(parties);
+  const defaultParty = defaultCounterpartyForActor(parties, currentUserId);
+  const showPartyPicker =
+    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
+  const [dlPartyId, setDlPartyId] = useState(defaultParty?.id ?? "");
+  const selectedParty = directorParties.find((party) => party.id === dlPartyId) ?? null;
+  const missingParty = directorParties.length > 0 && !selectedParty;
   const [notice, setNotice] = useState("");
   const [dlCurrency, setDlCurrency] = useState<Currency>(company.reportingCurrency ?? "GBP");
   const [dlDate, setDlDate] = useState(
@@ -220,7 +228,7 @@ export function OpeningBalancesSettings({
   );
 
   async function saveDirectorLoan() {
-    if (dlPending) return;
+    if (dlPending || missingParty) return;
     setDlPending(true);
     setDlError("");
     const result = await saveOpeningBalanceAction(companyId, {
@@ -228,6 +236,7 @@ export function OpeningBalancesSettings({
       currency: dlCurrency,
       amount: dlAmount,
       asOfDate: dlDate,
+      ...(selectedParty ? { partyId: selectedParty.id } : {}),
     });
     setDlPending(false);
     if ("error" in result) setDlError(result.error);
@@ -307,6 +316,7 @@ export function OpeningBalancesSettings({
                     >
                       <div>
                         <p className="text-body font-medium">
+                          {item.partyName ? `${item.partyName} · ` : ""}
                           <MoneyAmount value={deserializeMoney(item.amount)} />
                         </p>
                         <p className="text-caption text-muted-foreground">
@@ -337,8 +347,28 @@ export function OpeningBalancesSettings({
               </ul>
             )}
             {supportsDirectorLoan && (
-              <div className="grid gap-3 sm:grid-cols-[100px_160px_minmax(0,1fr)_auto] sm:items-end">
-                <div className="grid gap-1">
+              <div className="grid gap-3 sm:flex sm:flex-wrap sm:items-end">
+                {showPartyPicker && (
+                  <div className="grid gap-1 sm:min-w-[180px]">
+                    <label htmlFor={`${id}-dl-party`} className="text-caption font-medium">
+                      {t("company.directorLoanOpeningParty")}
+                    </label>
+                    <NativeSelect
+                      id={`${id}-dl-party`}
+                      value={dlPartyId}
+                      disabled={dlPending}
+                      onChange={(event) => setDlPartyId(event.currentTarget.value)}
+                    >
+                      <option value="">{t("company.chooseDirector")}</option>
+                      {directorParties.map((party) => (
+                        <option key={party.id} value={party.id}>
+                          {party.displayName}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                )}
+                <div className="grid gap-1 sm:w-[100px]">
                   <label htmlFor={`${id}-dl-currency`} className="text-caption font-medium">
                     {t("company.currency")}
                   </label>
@@ -355,7 +385,7 @@ export function OpeningBalancesSettings({
                     ))}
                   </NativeSelect>
                 </div>
-                <div className="grid gap-1">
+                <div className="grid gap-1 sm:w-[160px]">
                   <label htmlFor={`${id}-dl-date`} className="text-caption font-medium">
                     {t("company.openingDate")}
                   </label>
@@ -367,7 +397,7 @@ export function OpeningBalancesSettings({
                     onChange={(event) => setDlDate(event.currentTarget.value)}
                   />
                 </div>
-                <div className="grid gap-1">
+                <div className="grid min-w-[140px] flex-1 gap-1">
                   <label htmlFor={`${id}-dl-amount`} className="text-caption font-medium">
                     {t("company.openingAmount")}
                   </label>
@@ -385,7 +415,7 @@ export function OpeningBalancesSettings({
                   size="sm"
                   variant="primary"
                   loading={dlPending}
-                  disabled={!dlAmount.trim() || !dlDate}
+                  disabled={!dlAmount.trim() || !dlDate || missingParty}
                   onClick={() => void saveDirectorLoan()}
                 >
                   {t("company.saveOpeningBalance")}

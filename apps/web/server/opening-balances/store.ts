@@ -64,11 +64,14 @@ function mapRow(row: StoredOpeningRow): OpeningBalance {
       asOfDate: row.as_of_date,
     };
   }
+  if (!row.party_id) {
+    throw new Error("Director loan opening balance is missing party_id.");
+  }
   return {
     id: row.id,
     accountKind: "director-loan",
-    payerUserId: row.payer_user_id ?? "",
-    ...(row.party_id ? { partyId: row.party_id } : {}),
+    payerUserId: row.payer_user_id,
+    partyId: row.party_id,
     ...(row.party_name ? { partyName: row.party_name } : {}),
     currency: row.currency,
     amount,
@@ -97,7 +100,7 @@ async function assertRepaymentsStayCovered(
        WHERE p.company_id = $1 AND p.party_id = $2 AND p.currency = $3
          AND NOT EXISTS (SELECT 1 FROM personal_expense_reversal r WHERE r.company_id = p.company_id AND r.expense_id = p.id)
        UNION ALL
-       SELECT t.completed_date, (-r.minor_units)::numeric FROM active_director_loan_repayment r
+       SELECT t.completed_date, -(r.minor_units::numeric) FROM active_director_loan_repayment r
        JOIN statement_transaction t ON t.company_id = r.company_id AND t.id = r.transaction_id
        WHERE r.company_id = $1 AND r.party_id = $2 AND r.currency = $3
        UNION ALL
@@ -300,6 +303,7 @@ export function openingBalanceStore(database: Pool) {
            VALUES ($1,$2,'director-loan',$3,$4,$5,$6,$7::date,$8)
            ON CONFLICT (company_id, party_id, currency) WHERE account_kind = 'director-loan'
            DO UPDATE SET
+             payer_user_id = EXCLUDED.payer_user_id,
              minor_units = EXCLUDED.minor_units,
              as_of_date = EXCLUDED.as_of_date,
              recorded_by = EXCLUDED.recorded_by,
