@@ -92,7 +92,19 @@ ALTER TABLE stripe_payout_batch
 
 ALTER TABLE invoice_credit_note
   DROP CONSTRAINT IF EXISTS invoice_credit_note_currency_check,
-  ADD CONSTRAINT invoice_credit_note_currency_check CHECK (currency ~ '^[A-Z]{3}$');
+  DROP CONSTRAINT IF EXISTS invoice_credit_note_gross_minor_units_check,
+  DROP CONSTRAINT IF EXISTS invoice_credit_note_net_minor_units_check,
+  DROP CONSTRAINT IF EXISTS invoice_credit_note_tax_minor_units_check,
+  ALTER COLUMN gross_minor_units TYPE numeric USING gross_minor_units::numeric,
+  ALTER COLUMN net_minor_units TYPE numeric USING net_minor_units::numeric,
+  ALTER COLUMN tax_minor_units TYPE numeric USING tax_minor_units::numeric,
+  ADD CONSTRAINT invoice_credit_note_currency_check CHECK (currency ~ '^[A-Z]{3}$'),
+  ADD CONSTRAINT invoice_credit_note_gross_minor_units_check
+    CHECK (gross_minor_units > 0 AND gross_minor_units < 'Infinity'::numeric AND scale(gross_minor_units) = 0),
+  ADD CONSTRAINT invoice_credit_note_net_minor_units_check
+    CHECK (net_minor_units >= 0 AND net_minor_units < 'Infinity'::numeric AND scale(net_minor_units) = 0),
+  ADD CONSTRAINT invoice_credit_note_tax_minor_units_check
+    CHECK (tax_minor_units >= 0 AND tax_minor_units < 'Infinity'::numeric AND scale(tax_minor_units) = 0);
 
 ALTER TABLE company
   DROP CONSTRAINT IF EXISTS company_reporting_currency_check,

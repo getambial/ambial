@@ -1,4 +1,4 @@
-import { type Currency, currencies, isCurrency } from "@ambial/core/money";
+import { type Currency, currencies, currencyDecimals, isCurrency } from "@ambial/core/money";
 
 /**
  * Currencies backed by our reference FX reporting valuation pipeline.
@@ -30,3 +30,26 @@ export const nativeCurrencies: readonly Currency[] = Object.freeze([
 ]);
 
 export const isNativeCurrency = isCurrency;
+
+/**
+ * Rescales an unsigned decimal input string to `targetCurrency`'s exact minor-unit scale
+ * ONLY when the value is losslessly representable (i.e. any dropped trailing digits are zeroes).
+ * Non-zero fractional precision that does not fit `targetCurrency` (e.g. "100.50" -> JPY or
+ * "12.345" -> GBP) is left untouched so validation surfaces it for explicit human correction.
+ */
+export function rescaleExactDecimalInput(raw: string, targetCurrency: Currency): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return raw;
+  const whole = match[1] ?? "0";
+  const frac = match[2] ?? "";
+  const decimals = currencyDecimals(targetCurrency);
+  if (frac.length > decimals) {
+    const excess = frac.slice(decimals);
+    if (/[^0]/.test(excess)) return raw;
+    const kept = frac.slice(0, decimals);
+    return decimals === 0 ? whole : `${whole}.${kept}`;
+  }
+  return decimals === 0 ? whole : `${whole}.${frac.padEnd(decimals, "0")}`;
+}

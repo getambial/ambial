@@ -708,11 +708,12 @@ export function invoiceStore(database: Pool) {
         number: string;
         issue_date: string;
         reason: string;
+        currency: Currency;
         terms: Invoice;
         original_invoice_number: string;
         company_name: string;
       }>(
-        `SELECT cn.number, cn.issue_date::text, cn.reason, cn.terms,
+        `SELECT cn.number, cn.issue_date::text, cn.reason, cn.currency, cn.terms,
                 i.number AS original_invoice_number, c.name AS company_name
          FROM invoice_credit_note cn
          JOIN invoice i ON i.company_id = cn.company_id AND i.id = cn.invoice_id
@@ -722,13 +723,16 @@ export function invoiceStore(database: Pool) {
       );
       const row = result.rows[0];
       if (!row) return null;
+      const hydratedTerms: Invoice = row.terms.currency
+        ? row.terms
+        : { ...row.terms, currency: row.currency };
       return {
         number: row.number,
         originalInvoiceNumber: row.original_invoice_number,
-        originalIssueDate: row.terms.issueDate,
+        originalIssueDate: hydratedTerms.issueDate,
         issueDate: row.issue_date,
         reason: row.reason,
-        invoice: row.terms,
+        invoice: hydratedTerms,
         companyName: row.company_name,
       };
     },

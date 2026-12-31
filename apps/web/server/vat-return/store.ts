@@ -40,6 +40,7 @@ type CreditNoteVatRow = {
   invoice_id: string;
   number: string;
   issue_date: string;
+  currency: Currency;
   terms: Invoice;
 };
 
@@ -107,7 +108,7 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
         );
 
         const creditNotes = await client.query<CreditNoteVatRow>(
-          `SELECT cn.id, cn.invoice_id, cn.number, cn.issue_date::text, cn.terms
+          `SELECT cn.id, cn.invoice_id, cn.number, cn.issue_date::text, cn.currency, cn.terms
            FROM invoice_credit_note cn
            WHERE cn.company_id = $1 AND cn.issue_date BETWEEN $2::date AND $3::date
            ORDER BY cn.issue_date, cn.id`,
@@ -144,7 +145,10 @@ export function vatReturnStore(database: Pool, readRates = loadEcbRates) {
           vatRegistered: company.vat_registered,
           vatEffectiveFrom: company.vat_effective_from,
           invoices: invoices.rows,
-          creditNotes: creditNotes.rows,
+          creditNotes: creditNotes.rows.map((row) => ({
+            ...row,
+            terms: row.terms.currency ? row.terms : { ...row.terms, currency: row.currency },
+          })),
           expenses: expenses.rows,
           pendingCount,
         };

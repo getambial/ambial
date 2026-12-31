@@ -178,3 +178,29 @@ it("clears selected VAT rate, shows pre-registration notice, and omits VAT when 
   await vi.waitFor(() => expect(recorded).toHaveBeenCalledOnce());
   expect(boundary.record.mock.calls[0]?.[1]).not.toHaveProperty("vatRateId");
 });
+
+it("rescales exact decimals on currency switch in PersonalExpenseDialog and blocks incompatible fractions", () => {
+  render(
+    <PersonalExpenseDialog
+      companyId="company"
+      companyName="Example Ltd"
+      categories={[{ id: "hosting", name: "Hosting" }]}
+      onClose={vi.fn()}
+      onRecorded={vi.fn()}
+    />,
+  );
+  const amountInput = screen.getByLabelText("Amount paid") as HTMLInputElement;
+  const currencySelect = screen.getByLabelText("Currency") as HTMLSelectElement;
+
+  fireEvent.change(amountInput, { target: { value: "24.00" } });
+  fireEvent.change(currencySelect, { target: { value: "JPY" } });
+  expect(amountInput.value).toBe("24");
+  expect(amountInput.placeholder).toBe("0");
+
+  fireEvent.change(currencySelect, { target: { value: "GBP" } });
+  expect(amountInput.value).toBe("24.00");
+  fireEvent.change(amountInput, { target: { value: "24.50" } });
+  fireEvent.change(currencySelect, { target: { value: "JPY" } });
+  // Non-zero fractional precision is preserved (not silently rounded) so validation catches it.
+  expect(amountInput.value).toBe("24.50");
+});

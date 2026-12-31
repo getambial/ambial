@@ -31,7 +31,7 @@ import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
 import { canRecordVatOn } from "@/lib/company-capabilities";
-import { nativeCurrencies } from "@/lib/currencies";
+import { nativeCurrencies, rescaleExactDecimalInput } from "@/lib/currencies";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
@@ -433,9 +433,24 @@ export function InvoiceDetail({
                   <NativeSelect
                     id="invoice-currency"
                     value={draftCurrency}
-                    onChange={(event) =>
-                      update({ currency: event.currentTarget.value as Currency })
-                    }
+                    onChange={(event) => {
+                      const nextCurrency = event.currentTarget.value as Currency;
+                      update({
+                        currency: nextCurrency,
+                        amount: rescaleExactDecimalInput(terms.amount, nextCurrency),
+                        ...(terms.sections
+                          ? {
+                              sections: terms.sections.map((section) => ({
+                                ...section,
+                                lines: section.lines.map((line) => ({
+                                  ...line,
+                                  rate: rescaleExactDecimalInput(line.rate, nextCurrency),
+                                })),
+                              })),
+                            }
+                          : {}),
+                      });
+                    }}
                   >
                     {nativeCurrencies.map((code) => (
                       <option key={code} value={code}>

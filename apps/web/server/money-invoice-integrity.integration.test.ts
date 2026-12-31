@@ -1,9 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import type { BillingCustomer, BillingParty, InvoiceTerms } from "@ambial/core/invoices";
 import type { Currency } from "@ambial/core/money";
+import { ukVatRates } from "@ambial/countries/gb";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { toInvoiceLineTax } from "../lib/vat";
 import { migrate } from "../scripts/migrate.mjs";
 import { balanceSheetStore } from "./balance-sheet/store";
 import { categoryStore } from "./categories/store";
@@ -14,6 +16,7 @@ import { openingBalanceStore } from "./opening-balances/store";
 import { paymentStore } from "./payments/store";
 import { personalExpenseStore } from "./personal-expenses/store";
 import { reportingStore } from "./reporting/store";
+import { vatReturnStore } from "./vat-return/store";
 
 vi.mock("server-only", () => ({}));
 
@@ -279,9 +282,78 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
     expect(
       overviewAfterCredit.performance.find((p) => p.currency === "JPY")?.income.minorUnits,
     ).toBe("0");
-    expect(
-      overviewAfterCredit.performance.find((p) => p.currency === "KWD")?.income.minorUnits,
-    ).toBe("0");
+    // 4. Values exceeding signed 64-bit bigint max (9223372036854775807) work cleanly on BOTH
+    //    invoice AND invoice_credit_note (exact arbitrary-precision numeric minor units).
+    const hugeKwdDraft = await invoices.createDraft(
+      owner,
+      company.id,
+      invoiceTerms("KWD", "9223372036854775.808", kuwaitBuyer, "2026-04-22"),
+    );
+    const hugeKwdIssued = await invoices.issue(
+      owner,
+      company.id,
+      hugeKwdDraft.id,
+      hugeKwdDraft.version,
+      hugeKwdDraft.invoice,
+    );
+    const hugeCredit = await invoices.issueCreditNote(
+      owner,
+      company.id,
+      hugeKwdIssued.id,
+      hugeKwdIssued.version,
+      { issueDate: "2026-04-25", reason: "Full reversal above INT64_MAX" },
+    );
+    expect(hugeCredit.creditNote?.number).toBeTruthy();
+
+    const salesAfterHuge = await invoices.issuedSales(owner, company.id, period);
+    expect(salesAfterHuge).toEqual([
+      { currency: "JPY", minorUnits: "0" },
+      { currency: "KWD", minorUnits: "0" },
+    ]);
+
+    // 5. Cross-currency draft save updates structured currency + minor-unit columns atomically.
+    const switchDraft = await invoices.createDraft(
+      owner,
+      company.id,
+      invoiceTerms("GBP", "100.00", tokyoBuyer, "2026-04-26"),
+    );
+    const switchedToJpy = await invoices.saveDraft(
+      owner,
+      company.id,
+      switchDraft.id,
+      switchDraft.version,
+      invoiceTerms("JPY", "15000", tokyoBuyer, "2026-04-26"),
+    );
+    const switchedRow = await database.query<{
+      currency: string;
+      gross_minor_units: string;
+      net_minor_units: string;
+    }>(
+      "SELECT currency, gross_minor_units::text, net_minor_units::text FROM invoice WHERE id = $1",
+      [switchedToJpy.id],
+    );
+    expect(switchedRow.rows[0]).toEqual({
+      currency: "JPY",
+      gross_minor_units: "15000",
+      net_minor_units: "15000",
+    });
+
+    // 6. Non-finite (NaN / Infinity) and fractional minor units are rejected at DB CHECK level.
+    await expect(
+      database.query("UPDATE invoice SET gross_minor_units = 'NaN'::numeric WHERE id = $1", [
+        switchedToJpy.id,
+      ]),
+    ).rejects.toThrow(/check/i);
+    await expect(
+      database.query("UPDATE invoice SET gross_minor_units = 'Infinity'::numeric WHERE id = $1", [
+        switchedToJpy.id,
+      ]),
+    ).rejects.toThrow(/check/i);
+    await expect(
+      database.query("UPDATE invoice SET gross_minor_units = 100.5 WHERE id = $1", [
+        switchedToJpy.id,
+      ]),
+    ).rejects.toThrow(/check/i);
   });
 
   it("preserves buyer VAT and company numbers and separates same-name customers by stable buyer ID on the balance sheet", async () => {
@@ -436,11 +508,49 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
         countryCode: "GB",
         businessType: "limited-company",
       });
+      await categoryStore(upgradeDb).saveCompanySettings(u, legacyCo.id, {
+        vatSettings: { registered: true, effectiveFrom: "2026-01-01" },
+      });
 
       const legacyInvoiceId = randomUUID();
       const usdInvoiceId = randomUUID();
+      const legacyTaxedInvoiceId = randomUUID();
+      const legacyCreditNoteId = randomUUID();
+      const legacyCreditToken = randomBytes(32).toString("hex");
+      const legacyTaxedTerms = {
+        customer: "Old VAT Client",
+        buyer: makeBuyer("buyer-old-vat", "Old VAT Client", {
+          city: "London",
+          postalCode: "SW1A 1AA",
+          country: "United Kingdom",
+        }),
+        seller: ukSeller,
+        description: "Legacy taxed work",
+        amount: "120.00",
+        netAmount: "100.00",
+        taxAmount: "20.00",
+        issueDate: "2026-03-01",
+        dueDate: "2026-03-15",
+        issuedAt: "2026-03-01T10:00:00.000Z",
+        sections: [
+          {
+            id: "s1",
+            title: "Services",
+            lines: [
+              {
+                id: "l1",
+                description: "Legacy taxed work",
+                quantity: "1",
+                unit: "item",
+                rate: "100.00",
+                tax: toInvoiceLineTax(ukVatRates.standard20),
+              },
+            ],
+          },
+        ],
+      };
       await upgradeDb.query(
-        "INSERT INTO invoice (id, company_id, terms) VALUES ($1, $2, $3), ($4, $2, $5)",
+        `INSERT INTO invoice (id, company_id, terms) VALUES ($1, $2, $3), ($4, $2, $5)`,
         [
           legacyInvoiceId,
           legacyCo.id,
@@ -462,6 +572,32 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
             issueDate: "2026-03-05",
             dueDate: "2026-03-20",
           }),
+        ],
+      );
+      await upgradeDb.query(
+        `INSERT INTO invoice (id, company_id, version, terms, number, share_token, issued_from_version, issued_by)
+         VALUES ($1, $2, 2, $3, 'INV-001', $4, 1, $5)`,
+        [
+          legacyTaxedInvoiceId,
+          legacyCo.id,
+          JSON.stringify(legacyTaxedTerms),
+          randomBytes(32).toString("hex"),
+          u,
+        ],
+      );
+      // Pre-0037 immutable credit note whose JSONB terms omitted `currency` (structured column has 'GBP').
+      await upgradeDb.query(
+        `INSERT INTO invoice_credit_note (
+           id, company_id, invoice_id, number, share_token, issue_date, reason,
+           currency, gross_minor_units, net_minor_units, tax_minor_units, terms, issued_by
+         ) VALUES ($1,$2,$3,'CN-001',$4,'2026-03-10','Legacy VAT credit','GBP',12000,10000,2000,$5,$6)`,
+        [
+          legacyCreditNoteId,
+          legacyCo.id,
+          legacyTaxedInvoiceId,
+          legacyCreditToken,
+          JSON.stringify(legacyTaxedTerms),
+          u,
         ],
       );
 
@@ -496,6 +632,20 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
         net_minor_units: "5025",
         tax_minor_units: "0",
       });
+
+      // Legacy immutable credit note (missing terms.currency) still loads cleanly on public route & VAT return!
+      const publicCn = await invoiceStore(upgradeDb).getPublicCreditNote(legacyCreditToken);
+      expect(publicCn?.number).toBe("CN-001");
+      expect(publicCn?.invoice.currency).toBe("GBP");
+
+      const vatRet = await vatReturnStore(upgradeDb, async () => []).loadUkVatReturn(
+        u,
+        legacyCo.id,
+        { from: "2026-03-01", to: "2026-03-31" },
+      );
+      // £20 output VAT on INV-001 offset cleanly by -£20 on CN-001 -> £0.00 net VAT due.
+      expect(vatRet.boxes.box1VatDueSales.minorUnits).toBe("0");
+      expect(vatRet.boxes.box5NetVatDue.minorUnits).toBe("0");
     } finally {
       await upgradeDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);

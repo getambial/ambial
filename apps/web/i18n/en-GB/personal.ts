@@ -34,7 +34,7 @@ export default {
   dateInvalid: "Choose a valid payment date on or before today.",
   dateLocked:
     "This date is on or before your lock date ({date}). Choose a later date or unlock the period in Settings.",
-  amountInvalid: "Enter a positive amount with up to two decimal places.",
+  amountInvalid: "Enter a positive amount matching the selected currency’s decimal places.",
   company: "Company",
   paidBy: "Paid by",
   personalFunds: "You, from personal funds",
