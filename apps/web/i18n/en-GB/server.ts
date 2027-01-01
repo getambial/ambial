@@ -158,6 +158,8 @@ export default {
   genericCsvFieldInvalid: "Row {rowNumber}: invalid {field} value.",
   genericCsvSplitConflict:
     "Row {rowNumber}: both money out and money in have values. Check the amount columns.",
+  genericCsvDirectionColumnUnsupported:
+    "Column {column} indicates debit or credit direction separately from the amount column. Export signed amounts or separate debit and credit columns before importing.",
   genericCsvBalanceMismatch:
     "Running balance column does not reconcile with the transaction amounts for {account} ({currency}). Check the balance column or leave it unmapped.",
   paymentMatchNotActive: "This transaction is not currently matched to an invoice.",

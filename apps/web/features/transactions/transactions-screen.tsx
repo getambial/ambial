@@ -40,6 +40,7 @@ import {
   findMatchingWallets,
   type ImportedStatementRow,
 } from "@/lib/statement-import";
+import type { CompanyWallet } from "@/lib/wallets";
 import { BankRuleBatchDialog, type BankRuleBatchRow } from "./bank-rule-batch-dialog";
 import { BankRuleDialog, type BankRuleDialogSeed } from "./bank-rule-dialog";
 import { BankRulesPanel } from "./bank-rules-panel";
@@ -68,8 +69,34 @@ export type ResolvedTransactionWalletFilter = {
 export function buildTransactionWalletOptions(
   periodTransactions: readonly ImportedStatementRow[],
   allTransactions: readonly ImportedStatementRow[] = periodTransactions,
+  companyWallets: readonly CompanyWallet[] = [],
+  includeAllCompanyWallets = false,
 ): TransactionWalletOption[] {
   const sourcesByKey = new Map<string, Map<string, { provider: string; account: string }>>();
+  const walletMetaByKey = new Map<
+    string,
+    { walletId?: string; displayName: string; currency: string }
+  >();
+
+  // Seed authoritative durable wallets and all linked wallet_source mappings first so zero-transaction
+  // sources (such as a newly connected live feed) resolve identically to Bank accounts.
+  for (const cw of companyWallets) {
+    const key = cw.id;
+    walletMetaByKey.set(key, {
+      walletId: cw.id,
+      displayName: cw.name,
+      currency: cw.currency,
+    });
+    const map = sourcesByKey.get(key) ?? new Map<string, { provider: string; account: string }>();
+    for (const src of cw.sources) {
+      const srcKey = `${src.provider}\0${src.accountName}`;
+      if (!map.has(srcKey)) {
+        map.set(srcKey, { provider: src.provider, account: src.accountName });
+      }
+    }
+    sourcesByKey.set(key, map);
+  }
+
   for (const row of allTransactions) {
     const key = encodeWalletKey({
       walletId: row.walletId,
@@ -77,6 +104,13 @@ export function buildTransactionWalletOptions(
       account: row.account,
       currency: row.amount.currency,
     });
+    if (!walletMetaByKey.has(key)) {
+      walletMetaByKey.set(key, {
+        walletId: row.walletId,
+        displayName: row.walletName ?? row.account,
+        currency: row.amount.currency,
+      });
+    }
     const map = sourcesByKey.get(key) ?? new Map<string, { provider: string; account: string }>();
     const srcKey = `${row.provider}\0${row.account}`;
     if (!map.has(srcKey)) {
@@ -87,6 +121,25 @@ export function buildTransactionWalletOptions(
 
   const rawOptions: Array<Omit<TransactionWalletOption, "label">> = [];
   const seenKeys = new Set<string>();
+  const addOption = (
+    key: string,
+    fallback: { walletId?: string; displayName: string; currency: string },
+  ) => {
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const meta = walletMetaByKey.get(key) ?? fallback;
+    const sources = [...(sourcesByKey.get(key)?.values() ?? [])].sort((a, b) =>
+      `${a.provider}:${a.account}`.localeCompare(`${b.provider}:${b.account}`),
+    );
+    rawOptions.push({
+      key,
+      walletId: meta.walletId,
+      displayName: meta.displayName,
+      currency: meta.currency,
+      sources,
+    });
+  };
+
   for (const row of periodTransactions) {
     const key = encodeWalletKey({
       walletId: row.walletId,
@@ -94,18 +147,17 @@ export function buildTransactionWalletOptions(
       account: row.account,
       currency: row.amount.currency,
     });
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    const sources = [...(sourcesByKey.get(key)?.values() ?? [])].sort((a, b) =>
-      `${a.provider}:${a.account}`.localeCompare(`${b.provider}:${b.account}`),
-    );
-    rawOptions.push({
-      key,
+    addOption(key, {
       walletId: row.walletId,
       displayName: row.walletName ?? row.account,
       currency: row.amount.currency,
-      sources,
     });
+  }
+
+  if (includeAllCompanyWallets) {
+    for (const cw of companyWallets) {
+      addOption(cw.id, { walletId: cw.id, displayName: cw.name, currency: cw.currency });
+    }
   }
 
   const nameCurrencyCounts = new Map<string, number>();
@@ -204,6 +256,7 @@ export function resolveTransactionWalletFilter(
 export function TransactionsScreen({
   companyId,
   transactions,
+  companyWallets = [],
   categories,
   receipts = [],
   personalExpenses = [],
@@ -213,6 +266,7 @@ export function TransactionsScreen({
 }: {
   companyId: string;
   transactions: ImportedStatementRow[];
+  companyWallets?: readonly CompanyWallet[];
   categories: ExpenseCategoryChoice[];
   receipts?: Receipt[];
   personalExpenses?: PersonalExpense[];
@@ -283,12 +337,12 @@ export function TransactionsScreen({
     [periodTransactions, bankRules, categories, company.lockDate, company.vatSettings],
   );
   const allWalletOptions = useMemo(
-    () => buildTransactionWalletOptions(transactions, transactions),
-    [transactions],
+    () => buildTransactionWalletOptions(transactions, transactions, companyWallets, true),
+    [transactions, companyWallets],
   );
   const walletOptions = useMemo(
-    () => buildTransactionWalletOptions(periodTransactions, transactions),
-    [periodTransactions, transactions],
+    () => buildTransactionWalletOptions(periodTransactions, transactions, companyWallets, false),
+    [periodTransactions, transactions, companyWallets],
   );
   const resolvedWallet = useMemo(
     () => resolveTransactionWalletFilter(wallet, walletOptions, allWalletOptions),

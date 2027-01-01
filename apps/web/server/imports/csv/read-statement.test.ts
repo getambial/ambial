@@ -728,8 +728,10 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/Valuta/);
 
-    // Mixed date separators ("2026/03-01") and non-exact month names ("1 Marchusd 2026") must fail closed
-    for (const badValuta of ["2026/03-01", "1 Marchusd 2026"]) {
+    // Mixed date separators ("2026/03-01"), non-exact month names ("1 Marchusd 2026"), and
+    // currency-suffixed dates ("2026-03-01 EUR") must fail closed BOTH in automatic Valuta
+    // classification AND when Valuta is explicitly mapped as dateColumn.
+    for (const badValuta of ["2026/03-01", "1 Marchusd 2026", "2026-03-01 EUR"]) {
       const badDateCsv = [
         "Date;Description;Valuta;Amount",
         `2026-03-01;Item;${badValuta};10.00`,
@@ -745,6 +747,19 @@ describe("readGenericBankCsv", () => {
           numberFormat: "dot",
           dateColumn: "Date",
           dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount",
+        }),
+      ).toThrow(/Valuta/);
+      expect(() =>
+        readGenericBankCsv(badDateCsv, {
+          accountName: "Explicit Valuta Date",
+          currency: "GBP",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Valuta",
+          dateFormat: "auto",
           descriptionColumn: "Description",
           amountMode: "signed",
           amountColumn: "Amount",
@@ -910,5 +925,148 @@ describe("readGenericBankCsv", () => {
         balanceColumn: "Balance (€)",
       }),
     ).toThrow(/supported currency/);
+
+    // Full-width and other Unicode currency symbols (￥, ＄, ₹, ₩, ₽) must never silently import as GBP
+    for (const [header, expectedSuggested, expectedAmbiguous] of [
+      ["Amount (￥)", undefined, true],
+      ["Amount (＄)", undefined, true],
+      ["Amount (₹)", "INR", undefined],
+      ["Amount (₩)", "KRW", undefined],
+      ["Amount (₽)", undefined, true],
+    ] as const) {
+      const symCsv = [`Date;Description;${header}`, "2026-03-01;Vendor;123"].join("\n");
+      const symInfo = inspectBankCsv(symCsv);
+      expect(symInfo.suggested.currency).toBe(expectedSuggested);
+      expect(symInfo.currencyAmbiguous).toBe(expectedAmbiguous);
+      expect(() =>
+        readGenericBankCsv(symCsv, {
+          accountName: "Unicode Header As GBP",
+          currency: "GBP",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: header,
+        }),
+      ).toThrow(/supported currency/);
+    }
+
+    // Explicit currency column conflicting with a full-width or Unicode symbol header fails in both inspection and parsing
+    const conflictHeaderAndCol = [
+      "Date;Description;Amount (€);Currency",
+      "2026-03-01;Supplier;123;GBP",
+    ].join("\n");
+    const conflictInfo = inspectBankCsv(conflictHeaderAndCol);
+    expect(conflictInfo.suggested.currency).toBeUndefined();
+    expect(conflictInfo.suggested.currencyColumn).toBeUndefined();
+    expect(conflictInfo.currencyAmbiguous).toBe(true);
+    expect(() =>
+      readGenericBankCsv(conflictHeaderAndCol, {
+        accountName: "Conflict Col",
+        currency: "GBP",
+        currencyColumn: "Currency",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (€)",
+      }),
+    ).toThrow(/supported currency/);
+
+    const fullWidthConflictCol = [
+      "Date;Description;Amount (￥);Currency",
+      "2026-03-01;Supplier;123;GBP",
+    ].join("\n");
+    expect(inspectBankCsv(fullWidthConflictCol).currencyAmbiguous).toBe(true);
+    expect(() =>
+      readGenericBankCsv(fullWidthConflictCol, {
+        accountName: "Full-width Yen Conflict",
+        currency: "GBP",
+        currencyColumn: "Currency",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (￥)",
+      }),
+    ).toThrow(/supported currency/);
+
+    // Unmapped conversion columns must never override or resolve the selected amount column's currency
+    const convertedColCsv = [
+      "Date;Description;Amount ($);Converted amount (CAD)",
+      "2026-03-01;Supplier;100;140",
+    ].join("\n");
+    const convertedInfo = inspectBankCsv(convertedColCsv);
+    expect(convertedInfo.suggested.amountColumn).toBe("Amount ($)");
+    expect(convertedInfo.suggested.currency).toBeUndefined();
+    expect(convertedInfo.currencyAmbiguous).toBe(true);
+
+    const convertedEuroCsv = [
+      "Date;Description;Amount;Converted amount (€)",
+      "2026-03-01;Supplier;100;115",
+    ].join("\n");
+    const convertedEuroInfo = inspectBankCsv(convertedEuroCsv);
+    expect(convertedEuroInfo.suggested.amountColumn).toBe("Amount");
+    expect(convertedEuroInfo.suggested.currency).toBe("GBP");
+  });
+
+  it("auto-maps split Debit/Credit Amount columns and rejects separate debit/credit direction indicator columns", () => {
+    const splitHeaderCsv = [
+      "Date;Description;Debit Amount (€);Credit Amount (€)",
+      "2026-03-01;Supplier;123;0",
+      "2026-03-02;Client;0;456",
+    ].join("\n");
+    const splitInfo = inspectBankCsv(splitHeaderCsv);
+    expect(splitInfo.suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Debit Amount (€)",
+      creditColumn: "Credit Amount (€)",
+      currency: "EUR",
+    });
+    expect(splitInfo.suggested.amountColumn).toBeUndefined();
+    const splitRows = readGenericBankCsv(splitHeaderCsv, {
+      accountName: "Euro Split",
+      currency: "EUR",
+      delimiter: ";",
+      numberFormat: "dot",
+      dateColumn: "Date",
+      dateFormat: "iso",
+      descriptionColumn: "Description",
+      amountMode: "split",
+      debitColumn: "Debit Amount (€)",
+      creditColumn: "Credit Amount (€)",
+    });
+    expect(splitRows.map((r) => [r.description, r.amount.minorUnits])).toEqual([
+      ["Client", 45600n],
+      ["Supplier", -12300n],
+    ]);
+
+    // Dutch ING-style separate direction indicator ("Af Bij") must not auto-map as signed or reverse debits
+    const ingCsv = [
+      "Datum;Naam / Omschrijving;Af Bij;Bedrag (EUR)",
+      "01.03.2026;Supplier;Af;12,34",
+      "02.03.2026;Client;Bij;50,00",
+    ].join("\n");
+    const ingInfo = inspectBankCsv(ingCsv);
+    expect(ingInfo.suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(ingCsv, {
+        accountName: "ING NL",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Datum",
+        dateFormat: "eu-dot",
+        descriptionColumn: "Naam / Omschrijving",
+        amountMode: "signed",
+        amountColumn: "Bedrag (EUR)",
+      }),
+    ).toThrow(/Af Bij/);
   });
 });

@@ -261,6 +261,77 @@ describe("wallet disambiguation in Transactions and Opening balances", () => {
       }),
     ];
     expect(findMatchingWallets(legacyParam, bankWallets).map((w) => w.walletId)).toEqual(["wal_0"]);
+
+    // Authoritative companyWallets resolves zero-transaction linked sources consistently with Bank accounts
+    const companyWallets = [
+      {
+        id: "wal_0",
+        name: "Main",
+        currency: "GBP" as const,
+        archived: false,
+        sources: [
+          { provider: "csv", accountName: "Old", currency: "GBP" as const },
+          { provider: "starling", accountName: "Live", currency: "GBP" as const },
+        ],
+      },
+      {
+        id: "wal_1",
+        name: "Live",
+        currency: "GBP" as const,
+        archived: false,
+        sources: [{ provider: "csv", accountName: "Other", currency: "GBP" as const }],
+      },
+    ];
+    const txWithZeroTxSource = [
+      txRow({
+        id: "t-old",
+        walletId: "wal_0",
+        walletName: "Main",
+        provider: "csv",
+        account: "Old",
+      }),
+      txRow({
+        id: "t-other",
+        walletId: "wal_1",
+        walletName: "Live",
+        provider: "csv",
+        account: "Other",
+      }),
+    ];
+    const authoritativeAll = buildTransactionWalletOptions(
+      txWithZeroTxSource,
+      txWithZeroTxSource,
+      companyWallets,
+      true,
+    );
+    const authoritativePeriod = buildTransactionWalletOptions(
+      txWithZeroTxSource,
+      txWithZeroTxSource,
+      companyWallets,
+      false,
+    );
+    expect(
+      resolveTransactionWalletFilter(
+        JSON.stringify(["starling", "Live", "GBP"]),
+        authoritativePeriod,
+        authoritativeAll,
+      ),
+    ).toEqual({
+      selectedValue: "wal_0",
+      matchingKeys: ["wal_0"],
+      fallbackOption: null,
+    });
+    expect(
+      resolveTransactionWalletFilter(
+        JSON.stringify(["Live", "GBP"]),
+        authoritativePeriod,
+        authoritativeAll,
+      ),
+    ).toEqual({
+      selectedValue: "wal_0",
+      matchingKeys: ["wal_0"],
+      fallbackOption: null,
+    });
   });
 
   it("requires explicit currency selection on ambiguous CSV symbols instead of inheriting company reporting currency", () => {
