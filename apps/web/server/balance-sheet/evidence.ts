@@ -97,8 +97,11 @@ export function checkStatementHistory(
     const hasSyncedRows = wallet.some((row) => isSyncedBankProvider(row.provider, syncedProviders));
     const synced = syncedByWallet.get(id);
     // Any known unresolved sync boundary or never-observed connected feed linked to this wallet
-    // invalidates completeness even when historical CSV rows carry running balances.
-    if (synced?.unresolved_from_date || (synced && synced.minor_units === null)) {
+    // invalidates completeness even when historical CSV rows or an older source carry balances.
+    if (
+      synced?.unresolved_from_date ||
+      (synced && (synced.minor_units === null || synced.has_unobserved_active_account))
+    ) {
       issues.add("statement-gap");
     }
     // Validate late opening dates before selecting any reconciliation branch so a postdated
@@ -222,7 +225,7 @@ export function checkStatementHistory(
   for (const [id, synced] of syncedByWallet) {
     if (wallets.has(id)) continue;
     const opening = walletOpenings.get(id);
-    if (synced.unresolved_from_date) {
+    if (synced.unresolved_from_date || synced.has_unobserved_active_account) {
       issues.add("statement-gap");
     }
     if (synced.minor_units === null) {

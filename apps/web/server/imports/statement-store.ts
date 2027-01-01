@@ -505,14 +505,29 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
           (item) => item.account === source.accountName && item.currency === source.currency,
         );
         const sourceDates = sourceInserts.map((item) => item.completed_date).sort();
-        const minNewDate = sourceDates[0] ?? "";
-        const maxNewDate = sourceDates.at(-1) ?? "";
+        const incomingMin = sourceDates[0] ?? "";
+        const incomingMax = sourceDates.at(-1) ?? "";
+        // Compute this source's full projected range (existing + incoming) so incremental imports
+        // cannot interleave with a sibling source linked to the same durable wallet.
+        const ownRangeRes = await client.query<{
+          min_date: string | null;
+          max_date: string | null;
+        }>(
+          `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
+           FROM statement_transaction
+           WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
+          [companyId, provider, source.accountName, source.currency],
+        );
+        const ownMin = ownRangeRes.rows[0]?.min_date;
+        const ownMax = ownRangeRes.rows[0]?.max_date;
+        const minNewDate = ownMin && ownMin < incomingMin ? ownMin : incomingMin;
+        const maxNewDate = ownMax && ownMax > incomingMax ? ownMax : incomingMax;
         const siblingIncoming = incomingByWallet.get(walletId) ?? [];
         for (const prior of siblingIncoming) {
           if (prior.minDate <= maxNewDate && minNewDate <= prior.maxDate) {
             throw new StatementImportError(
               "conflict",
-              `This statement contains overlapping dates (${minNewDate} to ${maxNewDate}) across accounts linked to the same wallet.`,
+              `This statement creates overlapping date ranges (${minNewDate} to ${maxNewDate}) across accounts linked to the same wallet.`,
             );
           }
         }
@@ -522,7 +537,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
           maxDate: maxNewDate,
         });
         incomingByWallet.set(walletId, siblingIncoming);
-        const overlapRes = await client.query<{ min_date: string | null; max_date: string | null }>(
+        const overlapRes = await client.query<{ min_date: string; max_date: string }>(
           `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
            FROM statement_transaction t
            JOIN wallet_source ws
@@ -532,15 +547,25 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
             AND ws.currency = t.currency
            WHERE t.company_id = $1
              AND ws.wallet_id = $2
-             AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)`,
-          [companyId, walletId, provider, source.accountName, source.currency],
+             AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)
+           GROUP BY t.provider, t.account, t.currency
+           HAVING min(t.completed_date) <= $7::date AND $6::date <= max(t.completed_date)
+           LIMIT 1`,
+          [
+            companyId,
+            walletId,
+            provider,
+            source.accountName,
+            source.currency,
+            minNewDate,
+            maxNewDate,
+          ],
         );
-        const otherMin = overlapRes.rows[0]?.min_date;
-        const otherMax = overlapRes.rows[0]?.max_date;
-        if (otherMin && otherMax && otherMin <= maxNewDate && minNewDate <= otherMax) {
+        const siblingOverlap = overlapRes.rows[0];
+        if (siblingOverlap) {
           throw new StatementImportError(
             "conflict",
-            `This statement (${minNewDate} to ${maxNewDate}) overlaps another source linked to this wallet (${otherMin} to ${otherMax}).`,
+            `This statement (${minNewDate} to ${maxNewDate}) overlaps another source linked to this wallet (${siblingOverlap.min_date} to ${siblingOverlap.max_date}).`,
           );
         }
       }

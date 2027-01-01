@@ -338,9 +338,19 @@ export async function ingestBankTransactions(
       currency: params.currency,
     });
     const insertDates = toInsert.map((item) => item.completed_date).sort();
-    const minNewDate = insertDates[0] ?? "";
-    const maxNewDate = insertDates.at(-1) ?? "";
-    const overlapRes = await client.query<{ min_date: string | null; max_date: string | null }>(
+    const incomingMin = insertDates[0] ?? "";
+    const incomingMax = insertDates.at(-1) ?? "";
+    const ownRangeRes = await client.query<{ min_date: string | null; max_date: string | null }>(
+      `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
+       FROM statement_transaction
+       WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
+      [params.companyId, params.provider, params.accountName, params.currency],
+    );
+    const ownMin = ownRangeRes.rows[0]?.min_date;
+    const ownMax = ownRangeRes.rows[0]?.max_date;
+    const minNewDate = ownMin && ownMin < incomingMin ? ownMin : incomingMin;
+    const maxNewDate = ownMax && ownMax > incomingMax ? ownMax : incomingMax;
+    const overlapRes = await client.query<{ min_date: string; max_date: string }>(
       `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
        FROM statement_transaction t
        JOIN wallet_source ws
@@ -350,15 +360,25 @@ export async function ingestBankTransactions(
         AND ws.currency = t.currency
        WHERE t.company_id = $1
          AND ws.wallet_id = $2
-         AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)`,
-      [params.companyId, walletId, params.provider, params.accountName, params.currency],
+         AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)
+       GROUP BY t.provider, t.account, t.currency
+       HAVING min(t.completed_date) <= $7::date AND $6::date <= max(t.completed_date)
+       LIMIT 1`,
+      [
+        params.companyId,
+        walletId,
+        params.provider,
+        params.accountName,
+        params.currency,
+        minNewDate,
+        maxNewDate,
+      ],
     );
-    const otherMin = overlapRes.rows[0]?.min_date;
-    const otherMax = overlapRes.rows[0]?.max_date;
-    if (otherMin && otherMax && otherMin <= maxNewDate && minNewDate <= otherMax) {
+    const siblingOverlap = overlapRes.rows[0];
+    if (siblingOverlap) {
       throw new BankSyncError(
         "conflict",
-        `Synced transactions (${minNewDate} to ${maxNewDate}) overlap another source linked to this wallet (${otherMin} to ${otherMax}).`,
+        `Synced transactions (${minNewDate} to ${maxNewDate}) overlap another source linked to this wallet (${siblingOverlap.min_date} to ${siblingOverlap.max_date}).`,
       );
     }
 

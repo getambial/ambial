@@ -72,7 +72,10 @@ export async function cashValuation(
     let issue: CashValuation["wallets"][number]["issue"] = null;
     const isZeroBalance =
       Boolean(amount) && /^-?\d+$/.test(amount.minorUnits) && BigInt(amount.minorUnits) === 0n;
-    const linkedNeverObserved = Boolean(candidateSynced && candidateSynced.minor_units === null);
+    const linkedNeverObserved = Boolean(
+      candidateSynced &&
+        (candidateSynced.minor_units === null || candidateSynced.has_unobserved_active_account),
+    );
     const unresolvedAfterBalance = Boolean(
       candidateSynced?.unresolved_from_date &&
         (!date || candidateSynced.unresolved_from_date > date),
@@ -116,7 +119,15 @@ export async function cashValuation(
   // Include dormant connected bank accounts (both observed and never-observed) with zero transactions up to asOf.
   for (const [id, synced] of syncedByWallet) {
     if (grouped.has(id)) continue;
-    const hasObservation = synced.minor_units !== null && Boolean(synced.observed_date);
+    const unresolvedAfterBalance = Boolean(
+      synced.unresolved_from_date &&
+        (!synced.observed_date || synced.unresolved_from_date > synced.observed_date),
+    );
+    const hasObservation =
+      synced.minor_units !== null &&
+      Boolean(synced.observed_date) &&
+      !synced.has_unobserved_active_account &&
+      !unresolvedAfterBalance;
     const isZero = synced.minor_units !== null && BigInt(synced.minor_units) === 0n;
     const supported =
       isCurrency(synced.currency) && (isZero || isEcbBackedCurrency(synced.currency));

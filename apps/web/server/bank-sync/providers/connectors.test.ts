@@ -757,6 +757,29 @@ describe("Stripe API connector", () => {
         latestBalanceAt: null,
       }),
     ]);
+
+    // Pending-only response missing `available` array must NOT synthesise a timestamped 0n GBP balance
+    const pendingOnlyMalformedFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          pending: [{ currency: "gbp", amount: 1234 }],
+        });
+      }
+      return jsonResponse({ id: "acct_pending_only" });
+    });
+    const pendingOnlyDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      pendingOnlyMalformedFetcher,
+      "GBP",
+    );
+    expect(pendingOnlyDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: null,
+        latestBalanceAt: null,
+      }),
+    ]);
   });
 
   it("matches Starling cleared balances even when raw account currency is lowercase", async () => {

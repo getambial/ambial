@@ -1291,5 +1291,139 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     expect(readme).toContain("Unreviewed transactions");
     expect(cashCsv).toContain("-50.00");
     expect(cashCsv).not.toContain("missing-balance");
+
+    // H1: old disconnected observed feed MUST NOT conceal a linked never-observed active replacement feed
+    const coReplace = await companyStore(database).createCompany(owner, "Replacement Feed Ltd");
+    const oldConnId = randomUUID();
+    const oldAccId = randomUUID();
+    const newConnId = randomUUID();
+    const newAccId = randomUUID();
+    await database.query(
+      `INSERT INTO bank_connection (
+         id, company_id, connector_id, display_name, auth_kind, status,
+         credentials_encrypted, credentials_iv, credentials_tag, created_by
+       ) VALUES
+         ($1,$3,'starling','Old Starling','token','disconnected',NULL,NULL,NULL,$4),
+         ($2,$3,'enable-banking','New OB','oauth','active','enc','iv','tag',$4)`,
+      [oldConnId, newConnId, coReplace.id, owner],
+    );
+    await database.query(
+      `INSERT INTO bank_connection_account (
+         id, connection_id, company_id, external_account_id, account_name, currency, created_at
+       ) VALUES
+         ($1,$3,$5,'ext-old','Old Feed','GBP','2026-01-01T00:00:00Z'::timestamptz),
+         ($2,$4,$5,'ext-new','New Feed','GBP','2026-02-01T00:00:00Z'::timestamptz)`,
+      [oldAccId, newAccId, oldConnId, newConnId, coReplace.id],
+    );
+    await database.query(
+      `INSERT INTO bank_account_balance_observation (
+         id, company_id, account_id, provider, account_name, currency, balance_minor_units, observed_date, observed_at
+       ) VALUES ($1,$2,$3,'starling','Old Feed','GBP',0,'2026-01-31'::date,'2026-01-31T23:00:00Z'::timestamptz)`,
+      [randomUUID(), coReplace.id, oldAccId],
+    );
+    const sharedWalId = `wal_${randomUUID().slice(0, 16)}`;
+    await database.query(
+      "INSERT INTO wallet (id, company_id, name, currency) VALUES ($1,$2,'Operating GBP','GBP')",
+      [sharedWalId, coReplace.id],
+    );
+    await database.query(
+      `INSERT INTO wallet_source (company_id, wallet_id, provider, account_name, currency)
+       VALUES
+         ($1,$2,'starling','Old Feed','GBP'),
+         ($1,$2,'enable-banking','New Feed','GBP')`,
+      [coReplace.id, sharedWalId],
+    );
+    const replaceBs = await balanceSheetStore(database).loadBalanceSheet(
+      owner,
+      coReplace.id,
+      "2026-02-28",
+    );
+    expect(replaceBs.issues).toContain("statement-gap");
+    expect(replaceBs.cashValuation?.total).toBeNull();
+    expect(replaceBs.cashValuation?.missingCount).toBe(1);
+
+    // M1: dormant wallet with unresolved_from_date strictly after observed_date fails cash valuation
+    const dormantVal = await cashValuation([], "2026-03-03", async () => [], "GBP", [
+      {
+        wallet_id: "wal_dormant",
+        provider: "starling",
+        account: "Dormant",
+        currency: "GBP",
+        minor_units: "5000",
+        observed_date: "2026-03-01",
+        observed_at: new Date("2026-03-01T12:00:00Z"),
+        unresolved_from_date: "2026-03-02",
+      },
+    ]);
+    expect(dormantVal.total).toBeNull();
+    expect(dormantVal.missingCount).toBe(1);
+    expect(dormantVal.wallets[0]?.issue).toBe("missing-balance");
+
+    // H2: incremental import interleaving across linked sources (A: Jan 5 -> B: Jan 10 -> A: Jan 15) fails closed
+    const coInterleave = await companyStore(database).createCompany(owner, "Interleave Guard Ltd");
+    const a1 = [
+      revHeader,
+      "2026-01-05,a-jan5,CARD_PAYMENT,COMPLETED,Coffee,,Account A,GBP,-5.00,-5.00,GBP,-5.00,0.00,GBP,95.00,",
+    ].join("\n");
+    const b1 = [
+      revHeader,
+      "2026-01-10,b-jan10,CARD_PAYMENT,COMPLETED,Tea,,Account B,GBP,-5.00,-5.00,GBP,-5.00,0.00,GBP,90.00,",
+    ].join("\n");
+    await stmts.confirm(
+      owner,
+      coInterleave.id,
+      a1,
+      (await stmts.preview(owner, coInterleave.id, a1)).fileHash,
+    );
+    await stmts.confirm(
+      owner,
+      coInterleave.id,
+      b1,
+      (await stmts.preview(owner, coInterleave.id, b1)).fileHash,
+    );
+    const interWallets = await wStore.listWallets(owner, coInterleave.id);
+    const interA = interWallets.find((w) => w.name === "Account A");
+    const interB = interWallets.find((w) => w.name === "Account B");
+    await wStore.linkWalletSource(owner, coInterleave.id, {
+      targetWalletId: interA?.id ?? "",
+      provider: "revolut",
+      accountName: "Account B",
+      currency: "GBP",
+      expectedSourceWalletId: interB?.id,
+    });
+    const a2 = [
+      revHeader,
+      "2026-01-15,a-jan15,CARD_PAYMENT,COMPLETED,Lunch,,Account A,GBP,-5.00,-5.00,GBP,-5.00,0.00,GBP,85.00,",
+    ].join("\n");
+    const a2Prev = await stmts.preview(owner, coInterleave.id, a2);
+    await expect(stmts.confirm(owner, coInterleave.id, a2, a2Prev.fileHash)).rejects.toMatchObject({
+      code: "conflict",
+    });
+
+    // M3: two distinct GBP wallets both renamed "Main" preserve distinct walletIds in report overview
+    const coDupName = await companyStore(database).createCompany(owner, "Duplicate Name Ltd");
+    const dupCsv = [
+      revHeader,
+      "2026-01-05,d1,CARD_PAYMENT,COMPLETED,Coffee,,First GBP,GBP,-5.00,-5.00,GBP,-5.00,0.00,GBP,95.00,",
+      "2026-01-05,d2,CARD_PAYMENT,COMPLETED,Tea,,Second GBP,GBP,-10.00,-10.00,GBP,-10.00,0.00,GBP,90.00,",
+    ].join("\n");
+    await stmts.confirm(
+      owner,
+      coDupName.id,
+      dupCsv,
+      (await stmts.preview(owner, coDupName.id, dupCsv)).fileHash,
+    );
+    const dupWallets = await wStore.listWallets(owner, coDupName.id);
+    expect(dupWallets).toHaveLength(2);
+    for (const w of dupWallets) {
+      await wStore.renameWallet(owner, coDupName.id, w.id, "Main");
+    }
+    const dupOverview = await reportingStore(database).loadReportOverview(owner, coDupName.id, {
+      from: "2026-01-01",
+      to: "2026-01-31",
+    });
+    expect(dupOverview.wallets).toHaveLength(2);
+    expect(new Set(dupOverview.wallets.map((w) => w.walletId)).size).toBe(2);
+    expect(dupOverview.wallets.every((w) => w.account === "Main")).toBe(true);
   });
 });

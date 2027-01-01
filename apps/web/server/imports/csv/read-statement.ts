@@ -57,15 +57,18 @@ const CANDIDATE_DELIMITERS: readonly CsvDetectedDelimiter[] = [",", ";", "\t"];
 const VALID_DELIMITERS = new Set<string>(["auto", ",", ";", "\t"]);
 const VALID_NUMBER_FORMATS = new Set<string>(["auto", "dot", "comma"]);
 
-const CURRENCY_COLUMN_PATTERNS = [
+const UNAMBIGUOUS_CURRENCY_COLUMN_PATTERNS = [
   /^currency$/i,
   /^ccy$/i,
-  /^valuta$/i,
   /^währung$/i,
   /^waehrung$/i,
   /^devise$/i,
   /^muntsoort$/i,
 ];
+
+// "Valuta" means currency in Dutch/Nordic exports but value date in German bank exports.
+// Only treat it as a currency column when its non-empty cells look like 3-letter currency codes.
+const AMBIGUOUS_VALUTA_HEADER = /^valuta$/i;
 
 function assertValidDelimiter(delimiter: CsvDelimiter | undefined): CsvDelimiter {
   if (delimiter === undefined) return "auto";
@@ -256,11 +259,32 @@ function headerCurrencyCodes(header: string): string[] {
   return found;
 }
 
-function currencyColumnIndices(headers: string[]): number[] {
+function looksLikeCurrencyColumnValues(rows: string[][], colIdx: number): boolean {
+  let sawValue = false;
+  for (const row of rows) {
+    const value = (row[colIdx] ?? "").trim();
+    if (!value) continue;
+    sawValue = true;
+    if (!/^[A-Za-z]{3}$/.test(value)) return false;
+  }
+  return sawValue;
+}
+
+function currencyColumnIndices(
+  headers: string[],
+  rows: string[][],
+  dateColumnIndex = -1,
+): number[] {
   const indices: number[] = [];
   for (let i = 0; i < headers.length; i += 1) {
     const trimmed = (headers[i] ?? "").trim();
-    if (CURRENCY_COLUMN_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+    if (UNAMBIGUOUS_CURRENCY_COLUMN_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+      indices.push(i);
+    } else if (
+      i !== dateColumnIndex &&
+      AMBIGUOUS_VALUTA_HEADER.test(trimmed) &&
+      looksLikeCurrencyColumnValues(rows, i)
+    ) {
       indices.push(i);
     }
   }
@@ -271,7 +295,7 @@ function detectCurrencySuggestion(
   headers: string[],
   sampleRows: string[][],
 ): { currency?: Currency; currencyColumn?: string } {
-  const currencyCols = currencyColumnIndices(headers);
+  const currencyCols = currencyColumnIndices(headers, sampleRows);
   if (currencyCols.length > 0) {
     const found = new Set<string>();
     for (const row of sampleRows) {
@@ -711,7 +735,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   const refIdx = mapping.referenceColumn ? colIndex(mapping.referenceColumn) : -1;
   const balanceIdx = mapping.balanceColumn ? colIndex(mapping.balanceColumn) : -1;
   const mappedCurrencyIdx = hasCurrencyColumn ? colIndex(mapping.currencyColumn) : -1;
-  const currencyCols = currencyColumnIndices(headers);
+  const currencyCols = currencyColumnIndices(headers, dataRows, dateIdx);
 
   let amountIdx = -1;
   let debitIdx = -1;

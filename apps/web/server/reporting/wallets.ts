@@ -127,6 +127,6 @@ export function walletSeries(rows: WalletDay[], period: ReportPeriod): ReportOve
       });
       if (date === end) break;
     }
-    return { account: first.account, currency: first.currency, points };
+    return { walletId: first.wallet_key, account: first.account, currency: first.currency, points };
   });
 }

@@ -323,10 +323,21 @@ export function walletStore(database: Pool) {
           }
         }
 
-        // Reject linking sources whose imported transaction date ranges overlap so CSV and live
-        // feed movements covering the same period cannot double-book expenses or deposits.
-        const [targetRange, sourceRange] = await Promise.all([
-          client.query<{ min_date: string | null; max_date: string | null }>(
+        // Reject linking sources whose imported transaction date ranges overlap any source in
+        // the target wallet so CSV and live feed movements covering the same period cannot double-book.
+        const sourceRange = await client.query<{
+          min_date: string | null;
+          max_date: string | null;
+        }>(
+          `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
+           FROM statement_transaction
+           WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
+          [companyId, provider, accountName, currency],
+        );
+        const sMin = sourceRange.rows[0]?.min_date;
+        const sMax = sourceRange.rows[0]?.max_date;
+        if (sMin && sMax) {
+          const targetOverlap = await client.query<{ min_date: string; max_date: string }>(
             `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
              FROM statement_transaction t
              JOIN wallet_source ws
@@ -334,25 +345,18 @@ export function walletStore(database: Pool) {
               AND ws.provider = t.provider
               AND ws.account_name = t.account
               AND ws.currency = t.currency
-             WHERE t.company_id = $1 AND ws.wallet_id = $2`,
-            [companyId, targetWalletId],
-          ),
-          client.query<{ min_date: string | null; max_date: string | null }>(
-            `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
-             FROM statement_transaction
-             WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
-            [companyId, provider, accountName, currency],
-          ),
-        ]);
-        const tMin = targetRange.rows[0]?.min_date;
-        const tMax = targetRange.rows[0]?.max_date;
-        const sMin = sourceRange.rows[0]?.min_date;
-        const sMax = sourceRange.rows[0]?.max_date;
-        if (tMin && tMax && sMin && sMax && sMin <= tMax && tMin <= sMax) {
-          throw new WalletStoreError(
-            "conflict",
-            "Cannot link these accounts because their transaction dates overlap. Ensure the historical statement ends before the connected feed begins.",
+             WHERE t.company_id = $1 AND ws.wallet_id = $2
+             GROUP BY t.provider, t.account, t.currency
+             HAVING min(t.completed_date) <= $4::date AND $3::date <= max(t.completed_date)
+             LIMIT 1`,
+            [companyId, targetWalletId, sMin, sMax],
           );
+          if (targetOverlap.rowCount) {
+            throw new WalletStoreError(
+              "conflict",
+              "Cannot link these accounts because their transaction dates overlap. Ensure the historical statement ends before the connected feed begins.",
+            );
+          }
         }
 
         // Reject linking if BOTH the target wallet and the source being moved already carry

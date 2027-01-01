@@ -58,8 +58,35 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
         : currencies[0];
   const currency = currencies.find((item) => item === selection) ?? defaultCurrency;
   const wallets = report.wallets.filter((wallet) => wallet.currency === currency);
+  const accountNameCounts = new Map<string, number>();
+  for (const item of wallets) {
+    accountNameCounts.set(item.account, (accountNameCounts.get(item.account) ?? 0) + 1);
+  }
+  const seenAccountNames = new Map<string, number>();
+  const walletOptions = wallets.map((item) => {
+    const count = accountNameCounts.get(item.account) ?? 1;
+    const index = (seenAccountNames.get(item.account) ?? 0) + 1;
+    seenAccountNames.set(item.account, index);
+    return {
+      item,
+      value: item.walletId ?? (count > 1 ? `${item.account}\0${index}` : item.account),
+      label:
+        count > 1
+          ? `${item.account} (${index}) · ${item.currency}`
+          : `${item.account} · ${item.currency}`,
+    };
+  });
   const [account, setAccount] = useState(params.get("wallet"));
-  const wallet = wallets.find((item) => item.account === account) ?? wallets[0];
+  const selectedWalletOption =
+    walletOptions.find((option) => option.value === account || option.item.account === account) ??
+    walletOptions[0];
+  const wallet = selectedWalletOption?.item;
+  const matchedWalletValue =
+    account &&
+    selectedWalletOption &&
+    (selectedWalletOption.value === account || selectedWalletOption.item.account === account)
+      ? selectedWalletOption.value
+      : null;
   const performance = report.performance.find((row) => row.currency === currency);
 
   function navigate(values: Record<string, string | null>) {
@@ -80,17 +107,15 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
   function detailHref(route: string, extra: Record<string, string> = {}) {
     const query = new URLSearchParams({ from: report.period.from, to: report.period.to, ...extra });
     if (currency) query.set("currency", currency);
-    if (account && wallet?.account === account) query.set("wallet", account);
+    if (matchedWalletValue) {
+      query.set("wallet", matchedWalletValue);
+    }
     return path(`/reports/${route}?${query}${extra.category ? "#expenses" : ""}`);
   }
   const profitAndLoss = detailHref("profit-and-loss");
   return (
     <CompanyPage>
-      <ReportHeader
-        period={report.period}
-        currency={currency}
-        wallet={account && wallet?.account === account ? account : null}
-      />
+      <ReportHeader period={report.period} currency={currency} wallet={matchedWalletValue} />
       <div className="mb-6 flex flex-wrap items-center gap-3">
         {currency ? (
           <NativeSelect
@@ -180,18 +205,18 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
         <Card>
           <CardHeader>
             <CardTitle>{t("reports.overviewWalletBalance")}</CardTitle>
-            {wallet ? (
+            {selectedWalletOption ? (
               <NativeSelect
                 aria-label={t("reports.wallet")}
-                value={wallet.account}
+                value={selectedWalletOption.value}
                 onChange={(event) => {
                   setAccount(event.target.value);
                   navigate({ wallet: event.target.value });
                 }}
               >
-                {wallets.map((item) => (
-                  <option key={item.account} value={item.account}>
-                    {item.account} · {item.currency}
+                {walletOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
                   </option>
                 ))}
               </NativeSelect>

@@ -78,6 +78,7 @@ export type SyncedWalletBalanceRow = {
   observed_date: string | null;
   observed_at: Date | null;
   unresolved_from_date?: string | null;
+  has_unobserved_active_account?: boolean;
 };
 
 export async function balanceSheetRecords(
@@ -198,6 +199,31 @@ export async function balanceSheetRecords(
        ORDER BY coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency),
                 a.created_at DESC, a.id DESC
      ),
+     -- Per-source observation coverage: an older disconnected/observed source linked to the same
+     -- durable wallet must never conceal an active replacement feed that has not been observed yet.
+     unobserved_active_accounts AS (
+       SELECT DISTINCT
+         coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
+         a.currency
+       FROM bank_connection_account a
+       JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+       LEFT JOIN wallet_source ws
+         ON ws.company_id = a.company_id
+        AND ws.provider = c.connector_id
+        AND ws.account_name = a.account_name
+        AND ws.currency = a.currency
+       WHERE a.company_id = $1
+         AND c.connector_id = ANY($3::text[])
+         AND c.status <> 'disconnected'
+         AND a.removed_at IS NULL
+         AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
+         AND NOT EXISTS (
+           SELECT 1 FROM bank_account_balance_observation o
+           WHERE o.company_id = a.company_id
+             AND o.account_id = a.id
+             AND o.observed_date <= $2::date
+         )
+     ),
      -- Unresolved history boundaries persist across disconnection/removal so disconnecting a feed
      -- can never conceal known skipped or incomplete transactions on the Balance Sheet.
      unresolved_accounts AS (
@@ -242,10 +268,14 @@ export async function balanceSheetRecords(
             w.minor_units,
             w.observed_date,
             w.observed_at,
-            u.unresolved_from_date
+            u.unresolved_from_date,
+            (uaa.wallet_key IS NOT NULL) AS has_unobserved_active_account
      FROM wallets w
      FULL OUTER JOIN unresolved_accounts u
        ON u.wallet_key = w.wallet_key AND u.currency = w.currency
+     LEFT JOIN unobserved_active_accounts uaa
+       ON uaa.wallet_key = coalesce(w.wallet_key, u.wallet_key)
+      AND uaa.currency = coalesce(w.currency, u.currency)
      ORDER BY coalesce(w.account, u.account), coalesce(w.currency, u.currency), coalesce(w.provider, u.provider)`,
     [companyId, asOf, syncedProviders],
   );

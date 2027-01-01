@@ -339,6 +339,27 @@ describe("readGenericBankCsv", () => {
       amount: { currency: "EUR", minorUnits: 125050n },
       balance: { currency: "EUR", minorUnits: 225050n },
     });
+
+    // German bank export where "Valuta" is value date and "Währung" is currency
+    const germanValutaDateCsv = [
+      "Buchungstag;Valuta;Verwendungszweck;Betrag;Währung",
+      "01.04.2026;02.04.2026;Miete;-50,00;EUR",
+    ].join("\n");
+    const valutaInfo = inspectBankCsv(germanValutaDateCsv);
+    expect(valutaInfo.suggested.currency).toBe("EUR");
+    const valutaRows = readGenericBankCsv(germanValutaDateCsv, {
+      accountName: "Sparkasse",
+      currency: "EUR",
+      currencyColumn: "Währung",
+      delimiter: ";",
+      numberFormat: "comma",
+      dateColumn: "Buchungstag",
+      dateFormat: "eu-dot",
+      descriptionColumn: "Verwendungszweck",
+      amountMode: "signed",
+      amountColumn: "Betrag",
+    });
+    expect(valutaRows[0]?.amount).toEqual({ currency: "EUR", minorUnits: -5000n });
   });
 
   it("supports French NBSP/space thousands, Swiss apostrophe thousands, tab delimiters, and 3-decimal KWD", () => {

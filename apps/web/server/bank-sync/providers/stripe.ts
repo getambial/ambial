@@ -210,41 +210,45 @@ function accountsFromBalance(
   const byCurrency = new Map<Currency, bigint | null>();
   const invalidCurrencies = new Set<Currency>();
   let hadAnyBalanceEntry = false;
+  const hasValidAvailable = Boolean(balance && Array.isArray(balance.available));
+  const hasValidPending = Boolean(balance && Array.isArray(balance.pending));
   if (balance) {
-    for (const entry of Array.isArray(balance.available) ? balance.available : []) {
-      hadAnyBalanceEntry = true;
-      const currency = normalizeCurrency(entry.currency);
-      if (!currency) continue;
-      if (invalidCurrencies.has(currency)) continue;
-      const minorUnits = convertStripeApiMinorUnits(entry.amount, currency);
-      if (minorUnits === null) {
-        invalidCurrencies.add(currency);
-        byCurrency.set(currency, null);
-        continue;
+    if (hasValidAvailable && Array.isArray(balance.available)) {
+      for (const entry of balance.available) {
+        hadAnyBalanceEntry = true;
+        const currency = normalizeCurrency(entry.currency);
+        if (!currency) continue;
+        if (invalidCurrencies.has(currency)) continue;
+        const minorUnits = convertStripeApiMinorUnits(entry.amount, currency);
+        if (minorUnits === null) {
+          invalidCurrencies.add(currency);
+          byCurrency.set(currency, null);
+          continue;
+        }
+        byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + minorUnits);
       }
-      byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + minorUnits);
     }
-    for (const entry of Array.isArray(balance.pending) ? balance.pending : []) {
-      hadAnyBalanceEntry = true;
-      const currency = normalizeCurrency(entry.currency);
-      if (!currency) continue;
-      const pendingMinorUnits = convertStripeApiMinorUnits(entry.amount, currency);
-      if (pendingMinorUnits === null) {
-        invalidCurrencies.add(currency);
-        byCurrency.set(currency, null);
-        continue;
-      }
-      if (!invalidCurrencies.has(currency) && !byCurrency.has(currency)) {
-        byCurrency.set(currency, 0n);
+    if (hasValidPending && Array.isArray(balance.pending)) {
+      for (const entry of balance.pending) {
+        hadAnyBalanceEntry = true;
+        const currency = normalizeCurrency(entry.currency);
+        if (!currency) continue;
+        const pendingMinorUnits = convertStripeApiMinorUnits(entry.amount, currency);
+        if (pendingMinorUnits === null || !hasValidAvailable) {
+          invalidCurrencies.add(currency);
+          byCurrency.set(currency, null);
+          continue;
+        }
+        if (!invalidCurrencies.has(currency) && !byCurrency.has(currency)) {
+          byCurrency.set(currency, 0n);
+        }
       }
     }
   }
   for (const currency of payoutCurrencies) {
     if (!byCurrency.has(currency)) byCurrency.set(currency, null);
   }
-  const hasValidBalanceArrays = Boolean(
-    balance && Array.isArray(balance.available) && Array.isArray(balance.pending),
-  );
+  const hasValidBalanceArrays = hasValidAvailable && hasValidPending;
   if (byCurrency.size === 0) {
     // Only synthesise a zero balance when Stripe genuinely reported valid empty balance arrays;
     // never fabricate a timestamped zero GBP balance on malformed payloads or unsupported currencies.
