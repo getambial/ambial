@@ -9,6 +9,7 @@ import { DocumentsScreen } from "../documents/documents-screen";
 import { InvoiceDetail } from "../invoices/invoice-detail";
 import { InvoicesScreen } from "../invoices/invoices-screen";
 import { PersonalExpenseDetail } from "../personal-expenses/personal-expense-detail";
+import { PersonalExpenseDialog } from "../personal-expenses/personal-expense-dialog";
 import { ShellProvider } from "../shell/shell-context";
 import { BankRulesPanel } from "../transactions/bank-rules-panel";
 import { DirectorLoanRepaymentDialog } from "../transactions/director-loan-repayment-dialog";
@@ -1007,4 +1008,42 @@ it("gates BankAccountsScreen, CompanySettings and LockDateSettings by role permi
   repView.rerender(renderRepaymentDialog([{ ...aliceUnlinked, archived: true }, bobUnlinked]));
   expect(screen.getByText(/selected director is no longer active/i)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Confirm repayment" })).toBeNull();
+
+  // PersonalExpenseDialog confirmation screen preserves payer identity & disables submit if payer is archived!
+  cleanup();
+  const renderPersonalDialog = (parties: CompanyParty[]) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties,
+      }}
+    >
+      <PersonalExpenseDialog
+        companyId="studio"
+        companyName="Example Studio"
+        categories={[{ id: "office", name: "Office" }]}
+        onClose={vi.fn()}
+        onRecorded={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const peView = render(renderPersonalDialog([aliceUnlinked, bobUnlinked]));
+  fireEvent.change(screen.getByLabelText("Supplier"), { target: { value: "Paper Co" } });
+  fireEvent.change(screen.getByLabelText("Paid by"), { target: { value: "party-alice" } });
+  fireEvent.change(screen.getByLabelText("Amount paid"), { target: { value: "25.00" } });
+  fireEvent.change(screen.getByLabelText("Expense category"), { target: { value: "office" } });
+  fireEvent.change(screen.getByLabelText("Business purpose"), { target: { value: "Supplies" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review expense" }));
+  expect(screen.getAllByText(/Alice/i).length).toBeGreaterThan(0);
+  // Archive Alice while confirmation screen is open -> MUST still identify Alice (never "You, from personal funds") & disable Record!
+  peView.rerender(renderPersonalDialog([{ ...aliceUnlinked, archived: true }, bobUnlinked]));
+  expect(screen.getByText(/selected director is no longer active/i)).toBeTruthy();
+  expect(screen.getAllByText(/Alice/i).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/You, from personal funds/i)).toBeNull();
+  expect(
+    (screen.getByRole("button", { name: "Record expense" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
 });

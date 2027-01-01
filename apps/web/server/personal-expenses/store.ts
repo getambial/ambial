@@ -100,20 +100,20 @@ export function personalExpenseStore(
       input: RecordPersonalExpenseInput,
     ): Promise<PersonalExpense> {
       return write(userId, companyId, "bookkeeping.write", async (client, role) => {
-        const { details, hash } = personalExpenseDetails(input);
+        const { approvalId, details, hash } = personalExpenseDetails(input);
         const lockDate = await readCompanyLockDate(client, companyId);
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-          JSON.stringify(["personal-expense", companyId, userId, input.approvalId]),
+          JSON.stringify(["personal-expense", companyId, userId, approvalId]),
         ]);
         const previous = await client.query<ExpenseRow>(
           `SELECT ${columns} FROM personal_expense p ${joins} WHERE p.company_id = $1 AND p.recorded_by = $2 AND p.approval_id = $3`,
-          [companyId, userId, input.approvalId],
+          [companyId, userId, approvalId],
         );
         const saved = previous.rows[0];
         if (saved) {
           if (
             saved.approval_hash !== hash ||
-            (input.partyId !== undefined && saved.party_id !== input.partyId.trim())
+            (details.partyId !== undefined && saved.party_id !== details.partyId)
           )
             throw new PersonalExpenseError("conflict", t("personalStore.approvalChanged"));
           return expense(saved);

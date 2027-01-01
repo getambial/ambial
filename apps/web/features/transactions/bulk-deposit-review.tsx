@@ -13,7 +13,13 @@ import { formatDate } from "@/lib/format";
 import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 
-type Review = { rows: ImportedStatementRow[]; totals: Money[]; approvalId: string };
+type Review = {
+  rows: ImportedStatementRow[];
+  totals: Money[];
+  approvalId: string;
+  partyId: string | null;
+  partyName: string | null;
+};
 
 export function BulkDepositReview({
   rows,
@@ -51,15 +57,27 @@ export function BulkDepositReview({
   const totals = depositTotals(rows);
   const eligible = isActionAllowed(capabilities.directorLoans.create) && totals && rows.length > 0;
 
+  const reviewParty = review?.partyId
+    ? (directorParties.find((party) => party.id === review.partyId) ?? null)
+    : selectedParty;
+  const reviewPartyInvalid = Boolean(review?.partyId) && !reviewParty;
+  const reviewPartyName = reviewParty?.displayName ?? review?.partyName ?? null;
+
   function openReview() {
     if (!eligible || !totals || source !== "personal" || missingParty) return;
     setConfirmed(false);
     setError("");
     setStale(false);
-    setReview({ rows: [...rows], totals, approvalId: crypto.randomUUID() });
+    setReview({
+      rows: [...rows],
+      totals,
+      approvalId: crypto.randomUUID(),
+      partyId: selectedParty?.id ?? null,
+      partyName: selectedParty?.displayName ?? null,
+    });
   }
   async function record() {
-    if (!review || !confirmed || pending || stale || !eligible || missingParty) return;
+    if (!review || !confirmed || pending || stale || !eligible || reviewPartyInvalid) return;
     setPending(true);
     setError("");
     try {
@@ -69,7 +87,7 @@ export function BulkDepositReview({
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
           approvalId: review.approvalId,
-          ...(selectedParty ? { partyId: selectedParty.id } : {}),
+          ...(review.partyId ? { partyId: review.partyId } : {}),
         })),
       );
       if ("error" in result) {
@@ -189,18 +207,21 @@ export function BulkDepositReview({
           }}
         >
           <div className="grid gap-4 p-6">
+            {reviewPartyInvalid && (
+              <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+            )}
             <p>
-              {selectedParty
+              {reviewPartyName
                 ? t("bulkDeposits.effectForParty", {
                     companyName,
-                    partyName: selectedParty.displayName,
+                    partyName: reviewPartyName,
                   })
                 : t("bulkDeposits.effect", { companyName })}
             </p>
             <SummaryList
               items={[
-                ...(selectedParty
-                  ? [{ label: t("bulkDeposits.director"), value: selectedParty.displayName }]
+                ...(reviewPartyName
+                  ? [{ label: t("bulkDeposits.director"), value: reviewPartyName }]
                   : []),
                 ...review.totals.map((total) => ({
                   label: t("transactions.currencyTotal", { currency: total.currency }),
@@ -218,14 +239,14 @@ export function BulkDepositReview({
               <input
                 type="checkbox"
                 checked={confirmed}
-                disabled={pending || stale}
+                disabled={pending || stale || reviewPartyInvalid}
                 className="mt-1 accent-foreground"
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
-              {selectedParty
+              {reviewPartyName
                 ? t("bulkDeposits.consentForParty", {
                     companyName,
-                    partyName: selectedParty.displayName,
+                    partyName: reviewPartyName,
                   })
                 : t("bulkDeposits.consent", { companyName })}
             </label>
@@ -253,7 +274,7 @@ export function BulkDepositReview({
                 <Button
                   variant="primary"
                   loading={pending}
-                  disabled={!confirmed || pending || !eligible}
+                  disabled={!confirmed || pending || !eligible || reviewPartyInvalid}
                   onClick={record}
                 >
                   {t("bulkDeposits.record", { count: review.rows.length })}

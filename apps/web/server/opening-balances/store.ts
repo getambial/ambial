@@ -445,7 +445,16 @@ export function openingBalanceStore(database: Pool) {
         }
 
         // Recognise an already-completed director-loan operation BEFORE requiring current
-        // business-profile or active-party eligibility so retries survive counterparty archival.
+        // business-profile or active-party eligibility so retries survive counterparty archival,
+        // while keeping explicit vs omitted partyId distinct so changed counterparties reject.
+        const requestedPartyId =
+          input.partyId === undefined
+            ? null
+            : typeof input.partyId === "string" && input.partyId.trim()
+              ? input.partyId.trim()
+              : (() => {
+                  throw new OpeningBalanceError("validation", t("server.partyUnavailable"));
+                })();
         const priorLoanOp = await client.query<{
           balance_id: string;
           resulting_revision: number;
@@ -466,17 +475,16 @@ export function openingBalanceStore(database: Pool) {
             [companyId, existingLoanReceipt.balance_id],
           );
           const row = liveLoan.rows[0];
-          const requestedPartyId =
-            typeof input.partyId === "string" ? input.partyId.trim() : undefined;
           if (
             row &&
             row.account_kind === "director-loan" &&
             row.party_id &&
             row.revision === existingLoanReceipt.resulting_revision &&
-            (requestedPartyId === undefined || requestedPartyId === row.party_id)
+            (requestedPartyId === null || requestedPartyId === row.party_id)
           ) {
             const replayFingerprint = JSON.stringify({
               accountKind: "director-loan",
+              requestedPartyId,
               partyId: row.party_id,
               currency: input.currency,
               minorUnits: parsed.minorUnits.toString(),
@@ -509,6 +517,7 @@ export function openingBalanceStore(database: Pool) {
         await lockLoanAccount(client, companyId, party.id, input.currency);
         const loanFingerprint = JSON.stringify({
           accountKind: "director-loan",
+          requestedPartyId,
           partyId: party.id,
           currency: input.currency,
           minorUnits: parsed.minorUnits.toString(),

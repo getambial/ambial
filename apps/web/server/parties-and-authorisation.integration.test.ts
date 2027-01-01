@@ -3409,6 +3409,104 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     ).toEqual(savedAliceOpening);
 
+    // Changed counterparty (omitting partyId when original used explicit alice.id) MUST reject with conflict!
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        currency: "GBP",
+        amount: "320.00",
+        asOfDate: "2026-06-01",
+        operationId: archivedOpId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Personal expense changed-counterparty retry (explicit partyId -> omitted partyId) MUST reject with conflict,
+    // and malformed Unicode approvalId MUST reject with validation!
+    const peOpId = randomUUID();
+    await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: peOpId,
+      supplier: "Coffee House",
+      date: "2026-06-05",
+      amount: { currency: "GBP", minorUnits: "800" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Client meeting",
+      receiptId: null,
+      partyId: ownerParty.id,
+    });
+    await expect(
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: peOpId,
+        supplier: "Coffee House",
+        date: "2026-06-05",
+        amount: { currency: "GBP", minorUnits: "800" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Client meeting",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: "bad-\uD800-pe",
+        supplier: "Coffee House",
+        date: "2026-06-05",
+        amount: { currency: "GBP", minorUnits: "800" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Client meeting",
+        receiptId: null,
+        partyId: ownerParty.id,
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Unlink path lock order: setReceiptLink(receipt, tx, null) MUST lock statement_transaction BEFORE receipt!
+    const unlinkReceipt = await receipts.uploadReceipt(
+      owner,
+      co.id,
+      new File([Buffer.from("%PDF-1.4\n%unlink-lock-test\n%%EOF\n")], "unlink-test.pdf", {
+        type: "application/pdf",
+      }),
+    );
+    await receipts.setReceiptLink(owner, co.id, unlinkReceipt.id, null, expTx.id);
+    const unlinkHolder = await db.connect();
+    let unlinkBlocked = 0;
+    try {
+      await unlinkHolder.query("BEGIN");
+      const { rows: uPid } = await unlinkHolder.query<{ pid: number }>(
+        "SELECT pg_backend_pid()::int AS pid",
+      );
+      const uHolderPid = must(uPid[0]?.pid, "unlinkHolder pid");
+      await unlinkHolder.query("SELECT id FROM statement_transaction WHERE id = $1 FOR UPDATE", [
+        expTx.id,
+      ]);
+      const unlinkReq = settle(
+        receipts.setReceiptLink(accountant, co.id, unlinkReceipt.id, expTx.id, null),
+      );
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const waiting = await admin.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+          [uHolderPid],
+        );
+        unlinkBlocked = waiting.rows[0]?.count ?? 0;
+        if (unlinkBlocked >= 1) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      // Because Accountant is blocked on statement_transaction BEFORE locking receipt, Bookkeeper can
+      // inspect/lock unlinkReceipt immediately without deadlocking!
+      const receiptLockCheck = await db.query(
+        "SELECT id FROM receipt WHERE id = $1 FOR UPDATE NOWAIT",
+        [unlinkReceipt.id],
+      );
+      expect(receiptLockCheck.rowCount).toBe(1);
+      await unlinkHolder.query("COMMIT");
+      expect((await unlinkReq).status).toBe("fulfilled");
+    } finally {
+      await unlinkHolder.query("ROLLBACK").catch(() => {});
+      unlinkHolder.release();
+    }
+    expect(unlinkBlocked).toBe(1);
+
     // Fresh operationId targeting the archived director MUST still reject!
     await expect(
       openingBalances.saveOpeningBalance(owner, co.id, {
