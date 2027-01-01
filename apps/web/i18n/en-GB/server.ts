@@ -204,4 +204,10 @@ export default {
     "This director’s loan approval has already been reversed. Reload and review the transaction again.",
   paymentMatchReversalIdRequired: "Reload the transaction before reversing this invoice match.",
   expenseReversalGenerationRequired: "Reload the transaction before reversing this expense.",
+  expenseApprovalAlreadyReversed:
+    "This expense approval has already been reversed. Reload and review the transaction again.",
+  paymentMatchApprovalRequired: "Review and confirm the invoice match before saving.",
+  paymentMatchApprovalAlreadyReversed:
+    "This invoice payment match has already been reversed. Reload and review the transaction again.",
+  openingOperationRequired: "Refresh your settings and save this opening balance again.",
 } as const;

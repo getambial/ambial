@@ -55,6 +55,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
         category: "subscriptions",
         categoryName: "Subscriptions",
         categoryRevision: 0,
+        approvalGeneration: 1,
       })),
     });
     const after = await profitAndLoss(companyId);
@@ -126,6 +127,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     ]);
     if (!receipt) throw new Error("Synthetic receipt unavailable.");
     await payments.matchPayment(user, companyId, {
+      approvalId: randomUUID(),
       invoiceId: first.id,
       invoiceVersion: first.version,
       transactionId: receipt.id,

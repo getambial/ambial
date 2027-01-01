@@ -139,6 +139,7 @@ describe.skipIf(!databaseUrl)("Persistent company invoices", () => {
     if (!receipt) throw new Error("Missing imported receipt.");
     expect(receipt.paymentEligible).toBe(true);
     await paymentStore(database).matchPayment(user, company, {
+      approvalId: randomUUID(),
       transactionId: receipt.id,
       evidenceHash: receipt.evidenceHash,
       invoiceId: issued.id,

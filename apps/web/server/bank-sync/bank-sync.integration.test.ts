@@ -187,6 +187,7 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       currency: "GBP",
       amount: "1000.00",
       asOfDate: "2026-03-01",
+      operationId: randomUUID(),
     });
     await openings.saveOpeningBalance(user, company.id, {
       accountKind: "wallet",
@@ -195,6 +196,7 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
       currency: "GBP",
       amount: "500.00",
       asOfDate: "2026-03-01",
+      operationId: randomUUID(),
     });
     const bsMarch = await balanceSheets.loadBalanceSheet(user, company.id, "2026-03-31");
     expect(bsMarch.issues).toEqual([]);
@@ -296,6 +298,7 @@ describe.skipIf(!databaseUrl)("Multi-connector bank sync engine end-to-end", () 
     const marLockedRow = txsAfterRecover.find((r) => r.transactionId === "st-mar-31-locked");
     if (marLockedRow) {
       await expenses.recordExpense(user, company.id, {
+        approvalId: randomUUID(),
         transactionId: marLockedRow.id,
         evidenceHash: marLockedRow.evidenceHash,
         category: cat.id,

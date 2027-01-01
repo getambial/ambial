@@ -259,6 +259,7 @@ describe.skipIf(!databaseUrl)("Enable Banking Open Banking OAuth integration", (
       currency: "GBP",
       amount: "1000.00",
       asOfDate: "2026-03-01",
+      operationId: randomUUID(),
     });
     const bs = await balanceSheets.loadBalanceSheet(user, company.id, "2026-03-31");
     expect(bs.issues).toEqual([]);

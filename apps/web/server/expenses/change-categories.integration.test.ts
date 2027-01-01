@@ -56,6 +56,7 @@ describe.skipIf(!databaseUrl)("Approved bank expense category changes", () => {
     const first = transactions[0];
     if (!first) throw new Error("Missing synthetic expense.");
     const single = {
+      approvalId: randomUUID(),
       transactionId: first.id,
       evidenceHash: first.evidenceHash,
       category: "subscriptions",
@@ -91,6 +92,7 @@ describe.skipIf(!databaseUrl)("Approved bank expense category changes", () => {
           category: row.expenseCategory,
           categoryName: row.expenseCategoryName,
           categoryRevision: row.expenseCategoryRevision ?? 0,
+          approvalGeneration: row.expenseApprovalGeneration ?? 1,
         };
       }),
     };

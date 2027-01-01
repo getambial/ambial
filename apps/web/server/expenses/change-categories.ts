@@ -34,7 +34,10 @@ export async function changeExpenseCategories(
         !row.categoryName.trim() ||
         !Number.isSafeInteger(row.categoryRevision) ||
         row.categoryRevision < 0 ||
-        row.categoryRevision >= 2147483647,
+        row.categoryRevision >= 2147483647 ||
+        !Number.isSafeInteger(row.approvalGeneration) ||
+        row.approvalGeneration < 1 ||
+        row.approvalGeneration >= 2147483647,
     ) ||
     new Set(input.transactions.map((row) => row.transactionId)).size !== input.transactions.length
   )
@@ -44,12 +47,20 @@ export async function changeExpenseCategories(
   );
   const confirmation = JSON.stringify({
     transactions: transactions.map(
-      ({ transactionId, evidenceHash, category, categoryName, categoryRevision }) => ({
+      ({
         transactionId,
         evidenceHash,
         category,
         categoryName,
         categoryRevision,
+        approvalGeneration,
+      }) => ({
+        transactionId,
+        evidenceHash,
+        category,
+        categoryName,
+        categoryRevision,
+        approvalGeneration,
       }),
     ),
     category: input.category,
@@ -94,8 +105,10 @@ export async function changeExpenseCategories(
     category: string;
     category_name: string;
     category_revision: number;
+    approval_generation: number;
   }>(
-    `SELECT e.transaction_id, e.evidence_hash, e.category, e.category_revision, c.name AS category_name
+    `SELECT e.transaction_id, e.evidence_hash, e.category, e.category_revision,
+            e.approval_generation, c.name AS category_name
      FROM current_statement_expense e
      JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
      WHERE e.company_id = $1 AND e.transaction_id = ANY($2::text[])
@@ -118,7 +131,8 @@ export async function changeExpenseCategories(
       sourceById.get(transaction.transactionId)?.evidence_hash !== transaction.evidenceHash ||
       expense.category !== transaction.category ||
       expense.category_name !== transaction.categoryName ||
-      expense.category_revision !== transaction.categoryRevision
+      expense.category_revision !== transaction.categoryRevision ||
+      expense.approval_generation !== transaction.approvalGeneration
     )
       throw new ExpenseStoreError("conflict", t("server.expenseCategoryChangeStale"));
   }

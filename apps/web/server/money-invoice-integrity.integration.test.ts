@@ -417,6 +417,7 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
     const tx = (await statements.listTransactions(owner, company.id))[0];
     if (!tx) throw new Error("Expected payment transaction");
     await payments.matchPayment(owner, company.id, {
+      approvalId: randomUUID(),
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
       invoiceId: issuedA.id,
@@ -456,6 +457,7 @@ describe.skipIf(!databaseUrl)("Money & invoice integrity across 0/2/3-decimal cu
       currency: "JPY",
       amount: "25000",
       asOfDate: "2026-01-01",
+      operationId: randomUUID(),
     });
     expect(jpyOpening.amount).toEqual({ currency: "JPY", minorUnits: "25000" });
 

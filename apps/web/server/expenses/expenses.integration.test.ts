@@ -65,6 +65,7 @@ function reviewed(
   categoryName = category === "office" ? "Office" : "Software",
 ) {
   return {
+    approvalId: `review-${transaction.id}`,
     transactionId: transaction.id,
     evidenceHash: transaction.evidenceHash,
     category,

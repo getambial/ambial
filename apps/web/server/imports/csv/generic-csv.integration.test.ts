@@ -108,6 +108,7 @@ maybeDescribe("Generic bank CSV import, classification and balance sheet", () =>
     const subscriptions = categories.items.find((c) => c.id === "subscriptions");
     if (!subscriptions) throw new Error("Expected subscriptions category");
     await expenses.recordExpense(ownerId, company.id, {
+      approvalId: randomUUID(),
       transactionId: linear.id,
       evidenceHash: linear.evidenceHash,
       category: subscriptions.id,
@@ -152,6 +153,7 @@ maybeDescribe("Generic bank CSV import, classification and balance sheet", () =>
       draft.invoice,
     );
     await payments.matchPayment(ownerId, company.id, {
+      approvalId: randomUUID(),
       transactionId: acme.id,
       evidenceHash: acme.evidenceHash,
       invoiceId: issued.id,
@@ -171,6 +173,7 @@ maybeDescribe("Generic bank CSV import, classification and balance sheet", () =>
       currency: "GBP",
       amount: "1000.00",
       asOfDate: "2026-04-13",
+      operationId: randomUUID(),
     });
 
     const sheet = await sheets.loadBalanceSheet(ownerId, company.id, "2026-04-15");

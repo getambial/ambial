@@ -138,6 +138,7 @@ it("loads candidates lazily on customer source, pre-selects reference match, and
   fireEvent.click(confirm);
   await waitFor(() => expect(boundary.match).toHaveBeenCalledOnce());
   expect(boundary.match).toHaveBeenCalledWith("studio", {
+    approvalId: expect.any(String),
     transactionId: incoming.id,
     evidenceHash: incoming.evidenceHash,
     invoiceId: alternative.invoiceId,

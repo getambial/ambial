@@ -99,6 +99,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
     const issued = await invoice(companyId);
     const transaction = await payment(companyId, { reference: `Payment for ${issued.number}.` });
     const input: MatchPaymentInput = {
+      approvalId: randomUUID(),
       invoiceId: issued.id,
       invoiceVersion: issued.version,
       transactionId: transaction.id,
@@ -427,6 +428,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
       { invoiceId: issued.id, amount: { minorUnits: "900719925474099301" } },
     ]);
     await payments.matchPayment(user, companyId, {
+      approvalId: randomUUID(),
       invoiceId: issued.id,
       invoiceVersion: issued.version,
       transactionId: transaction.id,
@@ -442,6 +444,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
       payments.matchPayment(user, companyId, input),
       payments.matchPayment(user, companyId, {
         ...input,
+        approvalId: randomUUID(),
         invoiceId: second.id,
         invoiceVersion: second.version,
       }),

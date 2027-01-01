@@ -166,6 +166,8 @@ export default {
     "The opening balance result could not be confirmed. Retry saving to check its status.",
   noEligibleDirectorsOpeningHelp:
     "This company has no active director or owner counterparty configured, so a director’s loan opening balance cannot be saved yet.",
+  selectedDirectorNoLongerActive:
+    "The selected director is no longer active. Choose an active director before saving.",
   lockDateTitle: "Lock date",
   lockDateHelp:
     "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",

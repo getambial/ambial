@@ -237,6 +237,7 @@ describe.skipIf(!databaseUrl)(
       if (!nlTx || !nlCat) throw new Error("Expected NL transaction and category");
 
       await expenses.recordExpense(owner, nlBv.id, {
+        approvalId: randomUUID(),
         transactionId: nlTx.id,
         evidenceHash: nlTx.evidenceHash,
         category: nlCat.id,
@@ -534,6 +535,7 @@ describe.skipIf(!databaseUrl)(
       const revCat = (await settings.loadCategories(owner, coRev.id)).items[0];
       if (!revTx || !revCat) throw new Error("Expected reversal fixture");
       await expenses.recordExpense(owner, coRev.id, {
+        approvalId: randomUUID(),
         transactionId: revTx.id,
         evidenceHash: revTx.evidenceHash,
         category: revCat.id,
@@ -812,6 +814,7 @@ describe.skipIf(!databaseUrl)(
       // 1) Approve -> reverse -> reactivate WITHOUT VAT (no category change history branch)
       const txStd = byId("tx-std");
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
         category: cat.id,
@@ -839,6 +842,7 @@ describe.skipIf(!databaseUrl)(
       });
       // Reapprove txStd WITHOUT VAT -> all 9 VAT snapshot columns become NULL cleanly!
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
         category: cat.id,
@@ -857,6 +861,7 @@ describe.skipIf(!databaseUrl)(
       // 2) Approve -> change category -> reverse -> reactivate WITH VAT (category change history branch)
       const txReactChg = byId("tx-react-chg");
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
         category: cat.id,
@@ -873,6 +878,7 @@ describe.skipIf(!databaseUrl)(
             category: cat.id,
             categoryName: cat.name,
             categoryRevision: 0,
+            approvalGeneration: 1,
           },
         ],
       });
@@ -882,7 +888,9 @@ describe.skipIf(!databaseUrl)(
         approvalGeneration: 1,
         reason: "Reapprove with VAT after category change",
       });
+      const reactivateApprovalId = randomUUID();
       await expenses.recordExpense(owner, company.id, {
+        approvalId: reactivateApprovalId,
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
         category: cat2.id,
@@ -891,6 +899,7 @@ describe.skipIf(!databaseUrl)(
       });
       // Identical retry of the reapproval after category-change reactivation MUST succeed idempotently!
       const retriedReactChg = await expenses.recordExpense(owner, company.id, {
+        approvalId: reactivateApprovalId,
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
         category: cat2.id,
@@ -902,6 +911,7 @@ describe.skipIf(!databaseUrl)(
       // Conflicting category retry must still reject with conflict
       await expect(
         expenses.recordExpense(owner, company.id, {
+          approvalId: reactivateApprovalId,
           transactionId: txReactChg.id,
           evidenceHash: txReactChg.evidenceHash,
           category: cat.id,
@@ -924,6 +934,7 @@ describe.skipIf(!databaseUrl)(
       // 3) Reverse-charge purchase + personal expense (standard 20%) + same-ID renamed + same-ID non-recoverable
       const txRc = byId("tx-rc");
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txRc.id,
         evidenceHash: txRc.evidenceHash,
         category: cat.id,
@@ -1194,6 +1205,7 @@ describe.skipIf(!databaseUrl)(
       ).rejects.toThrow(/immutable reversal/i);
       // Nor can an older reversal authorise deactivating a subsequent approval without a fresh reversal
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
         category: cat.id,
@@ -1387,6 +1399,7 @@ describe.skipIf(!databaseUrl)(
 
         // Legacy reversed expense with sub-millisecond drift aligns on 0039 and reapproves cleanly!
         const reapprovedLegacy = await expenseStore(cleanDb).recordExpense(u, ltdId, {
+          approvalId: randomUUID(),
           transactionId: preTx.id,
           evidenceHash: preTx.evidenceHash,
           category: "office",

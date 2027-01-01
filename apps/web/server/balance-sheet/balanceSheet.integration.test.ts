@@ -133,6 +133,7 @@ describe.skipIf(!databaseUrl)("Company balance sheet", () => {
     ]);
     if (!receipt) throw new Error("Synthetic receipt unavailable.");
     await payments.matchPayment(user, companyId, {
+      approvalId: randomUUID(),
       invoiceId: issued.id,
       invoiceVersion: issued.version,
       transactionId: receipt.id,

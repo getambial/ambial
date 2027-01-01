@@ -140,6 +140,7 @@ const reportPaths = [
 const revalidated = () => boundary.revalidatePath.mock.calls.map(([path]) => path);
 
 const input = {
+  approvalId: "expense-approval-one",
   transactionId: "payment-one",
   evidenceHash: "evidence-one",
   category: "category-software",
@@ -195,6 +196,7 @@ it("ties a bulk approval to the signed-in user and only refreshes reports after 
 });
 
 const matchInput = {
+  approvalId: "match-approval-one",
   transactionId: "incoming-one",
   evidenceHash: "incoming-evidence",
   invoiceId: "invoice-one",
@@ -406,6 +408,7 @@ it("ties category changes to the signed-in person and refreshes the report after
         category: input.category,
         categoryName: input.categoryName,
         categoryRevision: 0,
+        approvalGeneration: 1,
       },
     ],
   };

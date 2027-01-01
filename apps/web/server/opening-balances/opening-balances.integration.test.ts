@@ -131,6 +131,7 @@ describe.skipIf(!databaseUrl)(
       if (!expRow || !repayRow) throw new Error("Missing imported statement rows.");
 
       await expenses.recordExpense(userId, companyId, {
+        approvalId: randomUUID(),
         transactionId: expRow.id,
         evidenceHash: expRow.evidenceHash,
         category: "subscriptions",
@@ -160,6 +161,7 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           amount: "4500.00",
           asOfDate: "2026-03-31",
+          operationId: randomUUID(),
         }),
       ).rejects.toMatchObject({ code: "not-found" });
 
@@ -171,12 +173,14 @@ describe.skipIf(!databaseUrl)(
         currency: "GBP",
         amount: "4500.00",
         asOfDate: "2026-03-31",
+        operationId: randomUUID(),
       });
       const savedLoan = await openings.saveOpeningBalance(userId, companyId, {
         accountKind: "director-loan",
         currency: "GBP",
         amount: "1200.00",
         asOfDate: "2026-03-31",
+        operationId: randomUUID(),
       });
 
       // Now the founder CAN repay £500 against the £1,200 opening director loan!
@@ -233,6 +237,7 @@ describe.skipIf(!databaseUrl)(
         asOfDate: "2026-03-31",
         expectedId: savedWallet.id,
         expectedRevision: savedWallet.revision,
+        operationId: randomUUID(),
       });
       const mismatched = await balanceSheets.loadBalanceSheet(userId, companyId, "2026-04-30");
       expect(mismatched.issues).toContain("opening-balance");
@@ -256,6 +261,7 @@ describe.skipIf(!databaseUrl)(
           asOfDate: "2026-03-31",
           expectedId: savedLoan.id,
           expectedRevision: savedLoan.revision,
+          operationId: randomUUID(),
         }),
       ).rejects.toThrow();
       // Updating it to £600 (still >= £500 repayment) succeeds cleanly!
@@ -266,6 +272,7 @@ describe.skipIf(!databaseUrl)(
         asOfDate: "2026-03-31",
         expectedId: savedLoan.id,
         expectedRevision: savedLoan.revision,
+        operationId: randomUUID(),
       });
       expect(updatedLoan.amount.minorUnits).toBe("60000");
     });
@@ -283,14 +290,16 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           amount: "500.00",
           asOfDate: "2026-03-31",
+          operationId: randomUUID(),
         }),
       ).rejects.toThrow();
 
-      // Concurrent first-time upserts serialize cleanly via ON CONFLICT instead of throwing PG 23505
+      // Concurrent identical first-time saves with the same operationId serialize cleanly without false conflict
       const ukCo = await companies.createCompany(userId, "Overdraft Ltd", {
         countryCode: "GB",
         businessType: "uk-ltd",
       });
+      const concurrentWalletOp = randomUUID();
       const [first, second] = await Promise.all([
         openings.saveOpeningBalance(userId, ukCo.id, {
           accountKind: "wallet",
@@ -299,6 +308,7 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           amount: "-250.00",
           asOfDate: "2026-03-31",
+          operationId: concurrentWalletOp,
         }),
         openings.saveOpeningBalance(userId, ukCo.id, {
           accountKind: "wallet",
@@ -307,10 +317,12 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           amount: "-250.00",
           asOfDate: "2026-03-31",
+          operationId: concurrentWalletOp,
         }),
       ]);
       expect(first.amount.minorUnits).toBe("-25000");
       expect(second.amount.minorUnits).toBe("-25000");
+      expect(second.id).toBe(first.id);
 
       // Negative director loan opening balance = director owes company (director-receivable)
       const dl = await openings.saveOpeningBalance(userId, ukCo.id, {
@@ -318,6 +330,7 @@ describe.skipIf(!databaseUrl)(
         currency: "GBP",
         amount: "-400.00",
         asOfDate: "2026-03-31",
+        operationId: randomUUID(),
       });
       const sheet = await balanceSheets.loadBalanceSheet(userId, ukCo.id, "2026-04-30");
       expect(sheet.issues).toEqual([]);

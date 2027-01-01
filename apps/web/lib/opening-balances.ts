@@ -50,7 +50,7 @@ export type SaveOpeningBalanceInput =
       /** Current revision when replacing an existing opening balance, or `null` when creating one. */
       expectedRevision?: number | null;
       /** Durable per-attempt operation ID so identical retries succeed idempotently. */
-      operationId?: string;
+      operationId: string;
     }
   | {
       accountKind: "director-loan";
@@ -63,5 +63,5 @@ export type SaveOpeningBalanceInput =
       /** Current revision when replacing an existing opening balance, or `null` when creating one. */
       expectedRevision?: number | null;
       /** Durable per-attempt operation ID so identical retries succeed idempotently. */
-      operationId?: string;
+      operationId: string;
     };

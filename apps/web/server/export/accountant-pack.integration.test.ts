@@ -86,6 +86,7 @@ maybeDescribe("Accountant export ZIP pack", () => {
     if (!subscriptions) throw new Error("Expected subscriptions category");
 
     await expenses.recordExpense(ownerId, company.id, {
+      approvalId: randomUUID(),
       transactionId: linear.id,
       evidenceHash: linear.evidenceHash,
       category: subscriptions.id,
@@ -221,6 +222,7 @@ maybeDescribe("Accountant export ZIP pack", () => {
     const office = cats.items.find((c) => c.id === "office");
     if (!office) throw new Error("Expected office category");
     await expenses.recordExpense(ownerId, co.id, {
+      approvalId: randomUUID(),
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
       category: office.id,

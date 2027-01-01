@@ -121,6 +121,7 @@ export function repaymentTestFixture() {
     const category = categories.items[0];
     if (!category) throw new Error("Synthetic expense category unavailable.");
     return {
+      approvalId: randomUUID(),
       transactionId: transaction.transactionId,
       evidenceHash: transaction.evidenceHash,
       category: category.id,

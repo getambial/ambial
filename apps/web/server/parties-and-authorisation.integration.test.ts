@@ -522,6 +522,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       asOfDate: "2026-03-31",
       currency: "GBP",
       amount: "20.00",
+      operationId: randomUUID(),
     });
     await expect(
       openingBalances.saveOpeningBalance(owner, co.id, {
@@ -530,6 +531,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         asOfDate: "2026-03-31",
         currency: "GBP",
         amount: "-300.00",
+        operationId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
@@ -545,6 +547,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       asOfDate: "2026-03-31",
       currency: "GBP",
       amount: "-120.00",
+      operationId: randomUUID(),
     });
 
     const sheet = await balanceSheets.loadBalanceSheet(owner, co.id, "2026-04-07");
@@ -624,6 +627,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         asOfDate: "2026-03-31",
         currency: "GBP",
         amount: "1.00",
+        operationId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "validation" });
 
@@ -820,6 +824,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     );
 
     await expenses.recordExpense(owner, co.id, {
+      approvalId: randomUUID(),
       transactionId: txExp1.id,
       evidenceHash: txExp1.evidenceHash,
       category: subCat.id,
@@ -904,6 +909,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         asOfDate: "2026-03-31",
         currency: "GBP",
         amount: "10.00",
+        operationId: randomUUID(),
       }),
     ).rejects.toMatchObject(denied);
     await expect(
@@ -937,6 +943,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     ).rejects.toMatchObject(denied);
     await expect(
       expenses.recordExpense(viewer, co.id, {
+        approvalId: randomUUID(),
         transactionId: txExp2.id,
         evidenceHash: txExp2.evidenceHash,
         category: subCat.id,
@@ -955,6 +962,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
             category: subCat.id,
             categoryName: subCat.name,
             categoryRevision: 0,
+            approvalGeneration: 1,
           },
         ],
       }),
@@ -969,6 +977,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     ).rejects.toMatchObject(denied);
     await expect(
       payments.matchPayment(viewer, co.id, {
+        approvalId: randomUUID(),
         transactionId: txIn1.id,
         evidenceHash: txIn1.evidenceHash,
         invoiceId: issued.id,
@@ -1065,6 +1074,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
 
     // 2) BOOKKEEPER: allowed on bookkeeping + invoices + manual sync; blocked on settings.manage & periodLock.manage
     await expenses.recordExpense(bookkeeper, co.id, {
+      approvalId: randomUUID(),
       transactionId: txExp2.id,
       evidenceHash: txExp2.evidenceHash,
       category: subCat.id,
@@ -1297,6 +1307,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         currency: "GBP",
         amount: "50.00",
         asOfDate: "2026-03-31",
+        operationId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "validation" });
     await expect(
@@ -1513,6 +1524,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       asOfDate: "2026-03-31",
       currency: "EUR",
       amount: "-92233720368547758.08",
+      operationId: randomUUID(),
     });
     expect(minExtreme).toMatchObject({
       accountKind: "director-loan",
@@ -1527,6 +1539,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       asOfDate: "2026-03-31",
       currency: "USD",
       amount: "92233720368547758.07",
+      operationId: randomUUID(),
     });
     expect(maxExtreme).toMatchObject({
       accountKind: "director-loan",
@@ -2466,35 +2479,108 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         src,
       );
 
-    // Concurrent reuse of one approvalId across two disjoint advances: only ONE can succeed!
+    // Forced overlapping concurrency for one approvalId reused across two disjoint advances (L3):
+    // Lock d1's statement_transaction row in a dedicated client so p1 claims the approval PK first
+    // and then blocks on statement_transaction, forcing p2 to block directly on p1's uncommitted PK.
     const sharedApprovalId = randomUUID();
     const d1 = tx2("hd-disjoint-1");
     const d2 = tx2("hd-disjoint-2");
-    const disjointOutcomes = await Promise.allSettled([
-      loans.recordDirectorLoan(owner, co.id, {
-        transactionId: d1.id,
-        evidenceHash: d1.evidenceHash,
-        approvalId: sharedApprovalId,
-      }),
-      loans.recordDirectorLoan(owner, co.id, {
-        transactionId: d2.id,
-        evidenceHash: d2.evidenceHash,
-        approvalId: sharedApprovalId,
-      }),
-    ]);
-    expect(disjointOutcomes.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    expect(disjointOutcomes.find((r) => r.status === "rejected")).toMatchObject({
+    const settle = <T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> =>
+      promise.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      );
+    const lockClient = await db.connect();
+    let disjointOutcomes: PromiseSettledResult<void>[];
+    let p1Pid = 0;
+    let p2Pid = 0;
+    try {
+      await lockClient.query("BEGIN");
+      const { rows: pidRows } = await lockClient.query<{ pid: number }>(
+        "SELECT pg_backend_pid()::int AS pid",
+      );
+      const lockClientPid = must(pidRows[0]?.pid, "lockClient pid");
+      await lockClient.query("SELECT id FROM statement_transaction WHERE id = $1 FOR UPDATE", [
+        d1.id,
+      ]);
+
+      const p1 = settle(
+        loans.recordDirectorLoan(owner, co.id, {
+          transactionId: d1.id,
+          evidenceHash: d1.evidenceHash,
+          approvalId: sharedApprovalId,
+        }),
+      );
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const waiting = await admin.query<{ pid: number }>(
+          `SELECT pid::int AS pid FROM pg_stat_activity
+           WHERE $1 = ANY(pg_blocking_pids(pid))`,
+          [lockClientPid],
+        );
+        if (waiting.rows[0]?.pid) {
+          p1Pid = waiting.rows[0].pid;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      const p2 = settle(
+        loans.recordDirectorLoan(owner, co.id, {
+          transactionId: d2.id,
+          evidenceHash: d2.evidenceHash,
+          approvalId: sharedApprovalId,
+        }),
+      );
+      if (p1Pid > 0) {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          const blocked = await admin.query<{ pid: number }>(
+            `SELECT pid::int AS pid FROM pg_stat_activity
+             WHERE $1 = ANY(pg_blocking_pids(pid))`,
+            [p1Pid],
+          );
+          if (blocked.rows[0]?.pid) {
+            p2Pid = blocked.rows[0].pid;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
+
+      await lockClient.query("COMMIT");
+      disjointOutcomes = await Promise.all([p1, p2]);
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => {});
+      lockClient.release();
+    }
+    expect(p1Pid).toBeGreaterThan(0);
+    expect(p2Pid).toBeGreaterThan(0);
+    expect(disjointOutcomes[0]?.status).toBe("fulfilled");
+    expect(disjointOutcomes[1]).toMatchObject({
+      status: "rejected",
       reason: { code: "conflict" },
     });
-    const winnerTx = disjointOutcomes[0]?.status === "fulfilled" ? d1 : d2;
     // Identical retry of the winner MUST still succeed!
     await loans.recordDirectorLoan(owner, co.id, {
-      transactionId: winnerTx.id,
-      evidenceHash: winnerTx.evidenceHash,
+      transactionId: d1.id,
+      evidenceHash: d1.evidenceHash,
       approvalId: sharedApprovalId,
     });
 
-    // Invoice-match reversal targeting matchId leaves replacement match B paid (H2):
+    // Missing/blank operationId on authoritative opening balance save MUST be rejected (M2):
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Missing Op GBP",
+        currency: "GBP",
+        amount: "100.00",
+        asOfDate: "2026-04-30",
+        operationId: "   ",
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
+
+    // Invoice-match reversal targeting matchId leaves replacement match B paid (H2) AND
+    // replaying the original reversed match approvalId MUST reject without re-matching invoice A (H1)!
     const invoices = invoiceStore(db);
     const payments = paymentStore(db);
     const seller = {
@@ -2540,7 +2626,9 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     const invB = await invoices.issue(owner, co.id, draftB.id, draftB.version, draftB.invoice);
 
     const invPayTx = tx2("hd-inv-pay");
+    const matchAApprovalId = randomUUID();
     await payments.matchPayment(owner, co.id, {
+      approvalId: matchAApprovalId,
       transactionId: invPayTx.id,
       evidenceHash: invPayTx.evidenceHash,
       invoiceId: invA.id,
@@ -2557,7 +2645,20 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       matchId: matchAId,
       reason: "Matched wrong invoice",
     });
+    // Replaying the original match A approvalId after reversal MUST reject and leave invoice A unpaid (H1)!
+    await expect(
+      payments.matchPayment(owner, co.id, {
+        approvalId: matchAApprovalId,
+        transactionId: invPayTx.id,
+        evidenceHash: invPayTx.evidenceHash,
+        invoiceId: invA.id,
+        invoiceVersion: invA.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect((await invoices.loadInvoice(owner, co.id, invA.id))?.invoice.payment).toBeUndefined();
+
     await payments.matchPayment(owner, co.id, {
+      approvalId: randomUUID(),
       transactionId: invPayTx.id,
       evidenceHash: invPayTx.evidenceHash,
       invoiceId: invB.id,
@@ -2582,7 +2683,9 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       invPayTx.id,
     );
 
-    // Bank-expense reversal targeting approvalGeneration leaves reapproved generation 2 active (H2):
+    // Bank-expense reversal targeting approvalGeneration leaves reapproved generation 2 active,
+    // replaying original expense approvalId after reversal MUST reject (H1), and stale category
+    // change targeting generation 1 MUST NOT modify generation 2 (H2)!
     const expenses = expenseStore(db);
     const treatments = bankTreatmentStore(db);
     const cats = (await categoryStore(db).loadCategories(owner, co.id)).items;
@@ -2595,7 +2698,9 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       "payroll cat",
     );
     const expPayTx = tx2("hd-exp-pay");
+    const expGen1ApprovalId = randomUUID();
     await expenses.recordExpense(owner, co.id, {
+      approvalId: expGen1ApprovalId,
       transactionId: expPayTx.id,
       evidenceHash: expPayTx.evidenceHash,
       category: officeCat.id,
@@ -2613,11 +2718,28 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       approvalGeneration: gen1,
       reason: "Wrong category",
     });
+    // Replaying gen 1 approvalId after reversal MUST reject and leave expense inactive (H1)!
+    await expect(
+      expenses.recordExpense(owner, co.id, {
+        approvalId: expGen1ApprovalId,
+        transactionId: expPayTx.id,
+        evidenceHash: expPayTx.evidenceHash,
+        category: officeCat.id,
+        categoryName: officeCat.name,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === expPayTx.id)
+        ?.expenseCategory,
+    ).toBeNull();
+
+    // Reapprove as office at generation 2, category revision 0 -> stale category change for gen 1 MUST reject (H2)!
     await expenses.recordExpense(owner, co.id, {
+      approvalId: randomUUID(),
       transactionId: expPayTx.id,
       evidenceHash: expPayTx.evidenceHash,
-      category: payrollCat.id,
-      categoryName: payrollCat.name,
+      category: officeCat.id,
+      categoryName: officeCat.name,
     });
     const gen2 = must(
       (await statements.listTransactions(owner, co.id)).find((r) => r.id === expPayTx.id)
@@ -2625,7 +2747,40 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       "expense gen 2",
     );
     expect(gen2).toBe(2);
-    // Retrying gen 1's reversal MUST leave gen 2 (payroll) active!
+    await expect(
+      expenses.changeExpenseCategories(owner, co.id, {
+        approvalId: randomUUID(),
+        category: payrollCat.id,
+        categoryName: payrollCat.name,
+        transactions: [
+          {
+            transactionId: expPayTx.id,
+            evidenceHash: expPayTx.evidenceHash,
+            category: officeCat.id,
+            categoryName: officeCat.name,
+            categoryRevision: 0,
+            approvalGeneration: gen1,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Category change with matching gen 2 succeeds cleanly; retrying gen 1 reversal still leaves gen 2 active!
+    await expenses.changeExpenseCategories(owner, co.id, {
+      approvalId: randomUUID(),
+      category: payrollCat.id,
+      categoryName: payrollCat.name,
+      transactions: [
+        {
+          transactionId: expPayTx.id,
+          evidenceHash: expPayTx.evidenceHash,
+          category: officeCat.id,
+          categoryName: officeCat.name,
+          categoryRevision: 0,
+          approvalGeneration: gen2,
+        },
+      ],
+    });
     await treatments.reverseExpense(owner, co.id, {
       transactionId: expPayTx.id,
       evidenceHash: expPayTx.evidenceHash,

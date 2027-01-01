@@ -44,6 +44,7 @@ export function ImportedExpenseDialog({
 }) {
   const id = useId();
   const suggestedMatch = suggestRuleMatchValue(row.description) || row.description.trim();
+  const [approvalId] = useState(() => crypto.randomUUID());
   const [confirmed, setConfirmed] = useState(false);
   const [saveAsRule, setSaveAsRule] = useState(false);
   const [ruleMatchValue, setRuleMatchValue] = useState(suggestedMatch);
@@ -63,6 +64,7 @@ export function ImportedExpenseDialog({
     setError(null);
     try {
       const result = await approveExpenseAction(companyId, {
+        approvalId,
         transactionId: row.id,
         evidenceHash: row.evidenceHash,
         category: category.id,

@@ -167,6 +167,7 @@ describe.skipIf(!databaseUrl)("UK Sole Trader mode end-to-end", () => {
       draft.invoice,
     );
     await payments.matchPayment(userId, soleCompanyId, {
+      approvalId: randomUUID(),
       transactionId: bySource("st-inv").id,
       evidenceHash: bySource("st-inv").evidenceHash,
       invoiceId: issued.id,

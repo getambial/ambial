@@ -156,6 +156,7 @@ describe.skipIf(!databaseUrl)("VAT Credit Notes end-to-end", () => {
     );
     if (!txPay2) throw new Error("Missing tx-pay-2");
     await payments.matchPayment(user, companyId, {
+      approvalId: randomUUID(),
       transactionId: txPay2.id,
       evidenceHash: txPay2.evidenceHash,
       invoiceId: inv2.id,

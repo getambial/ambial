@@ -76,7 +76,44 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       input: RecordExpenseInput,
     ): Promise<ApprovedExpense> {
       return write(userId, companyId, "bookkeeping.write", async (client, role) => {
+        if (
+          !input ||
+          typeof input.approvalId !== "string" ||
+          !input.approvalId.trim() ||
+          input.approvalId.trim().length > 120
+        ) {
+          throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+        }
+        const approvalId = input.approvalId.trim();
         const expenseDescription = validateExpenseDetails(input);
+        const requestedVatRateId = input.vatRateId?.trim() || null;
+        const confirmation = JSON.stringify({
+          transactionId: input.transactionId,
+          evidenceHash: input.evidenceHash,
+          category: input.category,
+          categoryName: input.categoryName,
+          expenseDescription,
+          vatRateId: requestedVatRateId,
+        });
+        const receipt = await client.query(
+          `INSERT INTO statement_expense_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT DO NOTHING
+           RETURNING approval_id`,
+          [companyId, userId, approvalId, confirmation],
+        );
+        const alreadyClaimed = !receipt.rowCount;
+        if (alreadyClaimed) {
+          const prior = await client.query<{ matches: boolean }>(
+            `SELECT confirmation = $4::jsonb AS matches
+             FROM statement_expense_approval
+             WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+            [companyId, userId, approvalId, confirmation],
+          );
+          if (!prior.rows[0]?.matches) {
+            throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
+          }
+        }
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<{
           evidence: SerializedStatementRow;
@@ -95,16 +132,14 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
           [input.transactionId, companyId],
         );
         const saved = existing.rows[0];
-        if (saved) {
-          const requestedVatRateId = input.vatRateId?.trim() || null;
-          if (
-            saved.original_category !== input.category ||
-            saved.evidence_hash !== input.evidenceHash ||
-            saved.expense_description !== expenseDescription ||
-            (saved.vat_rate_id ?? null) !== requestedVatRateId
-          )
-            throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
+        if (alreadyClaimed) {
+          if (!saved) {
+            throw new ExpenseStoreError("conflict", t("server.expenseApprovalAlreadyReversed"));
+          }
           return approved(saved);
+        }
+        if (saved) {
+          throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
         }
         assertDatesAfterLock(
           lockDate,

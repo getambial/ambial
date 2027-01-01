@@ -120,6 +120,40 @@ export function paymentStore(database: Pool) {
 
     async matchPayment(userId: string, companyId: string, input: MatchPaymentInput): Promise<void> {
       return write(userId, companyId, "bookkeeping.write", async (client) => {
+        if (
+          !input ||
+          typeof input.approvalId !== "string" ||
+          !input.approvalId.trim() ||
+          input.approvalId.trim().length > 120
+        ) {
+          throw new PaymentMatchError("validation", t("server.paymentMatchApprovalRequired"));
+        }
+        const approvalId = input.approvalId.trim();
+        const confirmation = JSON.stringify({
+          transactionId: input.transactionId,
+          evidenceHash: input.evidenceHash,
+          invoiceId: input.invoiceId,
+          invoiceVersion: input.invoiceVersion,
+        });
+        const receipt = await client.query(
+          `INSERT INTO invoice_payment_match_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT DO NOTHING
+           RETURNING approval_id`,
+          [companyId, userId, approvalId, confirmation],
+        );
+        const alreadyClaimed = !receipt.rowCount;
+        if (alreadyClaimed) {
+          const prior = await client.query<{ matches: boolean }>(
+            `SELECT confirmation = $4::jsonb AS matches
+             FROM invoice_payment_match_approval
+             WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+            [companyId, userId, approvalId, confirmation],
+          );
+          if (!prior.rows[0]?.matches) {
+            throw new PaymentMatchError("conflict", t("server.transactionAlreadyInvoicePayment"));
+          }
+        }
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<PaymentTransaction>(
           "SELECT evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -129,6 +163,25 @@ export function paymentStore(database: Pool) {
         if (!row) throw new PaymentMatchError("not-found", t("server.transactionUnavailable"));
         if (row.evidence_hash !== input.evidenceHash)
           throw new PaymentMatchError("conflict", t("server.transactionEvidenceChanged"));
+        const matches = await client.query<MatchRow>(
+          "SELECT invoice_id, invoice_version, evidence_hash FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
+          [companyId, input.transactionId],
+        );
+        const saved = matches.rows[0];
+        if (alreadyClaimed) {
+          if (
+            !saved ||
+            saved.invoice_id !== input.invoiceId ||
+            saved.invoice_version !== input.invoiceVersion ||
+            saved.evidence_hash !== input.evidenceHash
+          ) {
+            throw new PaymentMatchError(
+              "conflict",
+              t("server.paymentMatchApprovalAlreadyReversed"),
+            );
+          }
+          return;
+        }
         const conflict = await findActiveClassification(
           client,
           companyId,
@@ -164,18 +217,7 @@ export function paymentStore(database: Pool) {
         }
         if (invoice.version !== input.invoiceVersion)
           throw new PaymentMatchError("conflict", t("server.invoicePaymentVersionChanged"));
-        const matches = await client.query<MatchRow>(
-          "SELECT invoice_id, invoice_version, evidence_hash FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
-          [companyId, input.transactionId],
-        );
-        const saved = matches.rows[0];
         if (saved) {
-          if (
-            saved.invoice_id === input.invoiceId &&
-            saved.invoice_version === input.invoiceVersion &&
-            saved.evidence_hash === input.evidenceHash
-          )
-            return;
           throw new PaymentMatchError("conflict", t("server.transactionAlreadyInvoicePayment"));
         }
         const paid = await client.query(

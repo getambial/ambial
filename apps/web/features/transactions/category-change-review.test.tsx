@@ -49,6 +49,7 @@ function expense(id: string, currency: "GBP" | "EUR" = "GBP"): ImportedStatement
     expenseDescription: "October campaign",
     expenseAmount: { currency, minorUnits: "12001" },
     reviewable: true,
+    expenseApprovalGeneration: 1,
     expenseCategoryRevision: 2,
   };
 }
@@ -128,6 +129,7 @@ it("excludes current category from options and gates single category change on c
         category: "marketing",
         categoryName: "Marketing",
         categoryRevision: 2,
+        approvalGeneration: 1,
       },
     ],
   });
@@ -249,6 +251,7 @@ it("freezes the reviewed rows and target category if props refresh mid-confirmat
         category: "marketing",
         categoryName: "Marketing",
         categoryRevision: 2,
+        approvalGeneration: 1,
       },
     ],
   });

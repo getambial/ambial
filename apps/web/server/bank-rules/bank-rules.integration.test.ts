@@ -453,6 +453,7 @@ describe.skipIf(!databaseUrl)("Bank rules persistence, batch apply, and auto-app
       reason: "Actually hardware purchase",
     });
     await expenses.recordExpense(owner, companyId, {
+      approvalId: randomUUID(),
       transactionId: txAws.id,
       evidenceHash: txAws.evidenceHash,
       category: officeCatId,

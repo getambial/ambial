@@ -257,6 +257,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     // 1. Unregistered company cannot record VAT on manual expense, personal expense, or invoice draft.
     await expect(
       expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txAfter.id,
         evidenceHash: txAfter.evidenceHash,
         category: cat.id,
@@ -290,6 +291,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
 
     await expect(
       expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txBefore.id,
         evidenceHash: txBefore.evidenceHash,
         category: cat.id,
@@ -423,6 +425,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
 
     // 1. Approve £120 expense with 20% VAT (£100 net + £20 VAT).
     await expenses.recordExpense(owner, company.id, {
+      approvalId: randomUUID(),
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
       category: cat.id,
@@ -443,6 +446,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       vatSettings: { registered: false, effectiveFrom: null },
     });
     await expenses.recordExpense(owner, company.id, {
+      approvalId: randomUUID(),
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
       category: cat.id,
@@ -734,6 +738,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
         vatSettings: { registered: false, effectiveFrom: null },
       });
       await upgradeExpenses.recordExpense(upgradeUser, legacyCompanyId, {
+        approvalId: randomUUID(),
         transactionId: tx.id,
         evidenceHash: tx.evidenceHash,
         category: cat.id,
@@ -827,6 +832,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       currency: "GBP",
       amount: "500.00",
       asOfDate: "2026-01-01",
+      operationId: randomUUID(),
     });
     await database.query(
       "UPDATE company SET country_code = NULL, business_type = NULL WHERE id = $1",

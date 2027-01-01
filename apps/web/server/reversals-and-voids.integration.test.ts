@@ -126,6 +126,7 @@ describe.skipIf(!databaseUrl)(
 
       // Match accidentally to inv1.
       await payments.matchPayment(userId, companyId, {
+        approvalId: randomUUID(),
         transactionId: deposit.id,
         evidenceHash: deposit.evidenceHash,
         invoiceId: inv1.id,
@@ -170,6 +171,7 @@ describe.skipIf(!databaseUrl)(
 
       // Re-match the same deposit to inv2 cleanly.
       await payments.matchPayment(userId, companyId, {
+        approvalId: randomUUID(),
         transactionId: deposit.id,
         evidenceHash: deposit.evidenceHash,
         invoiceId: inv2.id,

@@ -318,10 +318,12 @@ export function OpeningBalancesSettings({
   const directorParties = eligibleDirectorLoanParties(parties);
   const defaultParty = defaultCounterpartyForActor(parties, currentUserId);
   const noEligibleParties = partiesLoaded && directorParties.length === 0;
-  const showPartyPicker =
-    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const [dlPartyId, setDlPartyId] = useState(defaultParty?.id ?? "");
   const selectedParty = directorParties.find((party) => party.id === dlPartyId) ?? null;
+  const selectedPartyInvalid = Boolean(dlPartyId) && !selectedParty;
+  const showPartyPicker =
+    directorParties.length > 1 ||
+    (directorParties.length > 0 && (!defaultParty || selectedPartyInvalid));
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const [notice, setNotice] = useState("");
   const defaultDlDate = data.wallets[0]
@@ -475,8 +477,8 @@ export function OpeningBalancesSettings({
           setDlBaseSnapshot(cleared);
           setDlDate(cleared.asOfDate);
           setDlAmount("");
+          dlOperationRef.current = null;
         }
-        dlOperationRef.current = null;
         setNotice(t("company.openingRemoved"));
         router.refresh();
       }
@@ -576,6 +578,9 @@ export function OpeningBalancesSettings({
             )}
             {canEditDirectorLoan && noEligibleParties && (
               <Feedback tone="warning" title={t("company.noEligibleDirectorsOpeningHelp")} />
+            )}
+            {canEditDirectorLoan && !noEligibleParties && selectedPartyInvalid && (
+              <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
             )}
             {canEditDirectorLoan && dlDraftStale && (
               <Feedback tone="warning" title={t("company.openingBalanceStaleWarning")}>

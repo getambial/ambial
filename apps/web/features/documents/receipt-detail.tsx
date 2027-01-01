@@ -29,6 +29,7 @@ import { PersonalReceiptDialog } from "@/features/personal-expenses/personal-rec
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { rich } from "@/i18n/rich";
+import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense } from "@/lib/personal-expenses";
 import type {
@@ -74,7 +75,8 @@ export function ReceiptDetail({
   onMetadataChanged?: (notice: string) => void;
 }) {
   const { companyId, path } = useCompany();
-  const { company } = useShell();
+  const { company, capabilities } = useShell();
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const router = useRouter();
   const id = useId();
   const [choosingExpense, setChoosingExpense] = useState(false);
@@ -295,7 +297,7 @@ export function ReceiptDetail({
             >
               {t("documents.openTransaction")}
             </ButtonLink>
-          ) : (
+          ) : canWriteBooks ? (
             <div className="flex flex-wrap gap-2">
               <Button
                 variant={hasSuggestions ? "secondary" : "primary"}
@@ -310,10 +312,10 @@ export function ReceiptDetail({
                 </Button>
               )}
             </div>
-          )
+          ) : undefined
         }
       >
-        {hasSuggestions && (
+        {canWriteBooks && hasSuggestions && (
           <DetailSection title={t("documents.bankTransaction")}>
             <div className="grid gap-2.5">
               <p className="text-caption text-muted-foreground">
@@ -375,7 +377,7 @@ export function ReceiptDetail({
             </div>
           </DetailSection>
         )}
-        {hasPersonalSuggestions && (
+        {canWriteBooks && hasPersonalSuggestions && (
           <DetailSection title={t("documents.personalExpense")}>
             <div className="grid gap-2.5">
               <p className="text-caption text-muted-foreground">
@@ -423,7 +425,7 @@ export function ReceiptDetail({
         <DetailSection
           title={t("documents.extractedDetails")}
           action={
-            !editingMetadata ? (
+            canWriteBooks && !editingMetadata ? (
               <div className="flex items-center gap-1">
                 {receipt.contentType === "application/pdf" && (
                   <Button
@@ -567,11 +569,11 @@ export function ReceiptDetail({
             </p>
           )}
         </DetailSection>
-        {!hasSuggestions && (
+        {(!canWriteBooks || !hasSuggestions) && (
           <DetailSection
             title={t(personalExpense ? "documents.personalExpense" : "documents.bankTransaction")}
             action={
-              personalExpense || receipt.transactionId ? (
+              canWriteBooks && (personalExpense || receipt.transactionId) ? (
                 <Button
                   size="xs"
                   variant="ghost"
@@ -633,56 +635,59 @@ export function ReceiptDetail({
             )}
           </DetailSection>
         )}
-        {!receipt.transactionId && !receipt.personalExpenseId && personalExpenses.length > 0 && (
-          <DetailSection title={t("documents.recordedPersonalExpense")}>
-            <Button size="sm" onClick={() => setChoosingExpense(!choosingExpense)}>
-              {t("documents.linkRecordedExpense")}
-            </Button>
-            {choosingExpense && (
-              <div className="grid gap-3">
-                <SearchField
-                  label={t("documents.searchPersonalExpenses")}
-                  placeholder={t("documents.personalExpenseSearchPlaceholder")}
-                  value={query}
-                  onChange={(event) => {
-                    setQuery(event.currentTarget.value);
-                    setExpenseId("");
-                  }}
-                />
-                <label htmlFor={id} className="text-caption font-medium">
-                  {t("documents.recordedPersonalExpense")}
-                </label>
-                <NativeSelect
-                  id={id}
-                  value={expenseId}
-                  onChange={(event) => setExpenseId(event.currentTarget.value)}
-                >
-                  <option value="">{t("documents.choosePersonalExpense")}</option>
-                  {choices.map((expense) => (
-                    <option key={expense.id} value={expense.id}>
-                      {formatDate(expense.date)} · {expense.supplier} ·{" "}
-                      {formatMoney(deserializeMoney(expense.amount))}
-                    </option>
-                  ))}
-                </NativeSelect>
-                {!choices.length && (
-                  <p className="text-caption text-muted-foreground">
-                    {t("documents.noPersonalExpensesFound")}
-                  </p>
-                )}
-                <Button
-                  size="sm"
-                  disabled={!selectedExpense}
-                  onClick={() => {
-                    if (selectedExpense) setReview({ expense: selectedExpense, mode: "link" });
-                  }}
-                >
-                  {t("documents.reviewPersonalReceiptLink")}
-                </Button>
-              </div>
-            )}
-          </DetailSection>
-        )}
+        {canWriteBooks &&
+          !receipt.transactionId &&
+          !receipt.personalExpenseId &&
+          personalExpenses.length > 0 && (
+            <DetailSection title={t("documents.recordedPersonalExpense")}>
+              <Button size="sm" onClick={() => setChoosingExpense(!choosingExpense)}>
+                {t("documents.linkRecordedExpense")}
+              </Button>
+              {choosingExpense && (
+                <div className="grid gap-3">
+                  <SearchField
+                    label={t("documents.searchPersonalExpenses")}
+                    placeholder={t("documents.personalExpenseSearchPlaceholder")}
+                    value={query}
+                    onChange={(event) => {
+                      setQuery(event.currentTarget.value);
+                      setExpenseId("");
+                    }}
+                  />
+                  <label htmlFor={id} className="text-caption font-medium">
+                    {t("documents.recordedPersonalExpense")}
+                  </label>
+                  <NativeSelect
+                    id={id}
+                    value={expenseId}
+                    onChange={(event) => setExpenseId(event.currentTarget.value)}
+                  >
+                    <option value="">{t("documents.choosePersonalExpense")}</option>
+                    {choices.map((expense) => (
+                      <option key={expense.id} value={expense.id}>
+                        {formatDate(expense.date)} · {expense.supplier} ·{" "}
+                        {formatMoney(deserializeMoney(expense.amount))}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                  {!choices.length && (
+                    <p className="text-caption text-muted-foreground">
+                      {t("documents.noPersonalExpensesFound")}
+                    </p>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={!selectedExpense}
+                    onClick={() => {
+                      if (selectedExpense) setReview({ expense: selectedExpense, mode: "link" });
+                    }}
+                  >
+                    {t("documents.reviewPersonalReceiptLink")}
+                  </Button>
+                </div>
+              )}
+            </DetailSection>
+          )}
       </DetailPanel>
       {review && (
         <PersonalReceiptDialog

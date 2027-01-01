@@ -14,7 +14,12 @@ import type { ImportedStatementRow } from "@/lib/statement-import";
 import { cn } from "@/lib/utils";
 
 export function canChangeCategory(row: ImportedStatementRow): boolean {
-  return Boolean(row.expenseCategory && row.expenseAmount && !row.directorLoanRepayment);
+  return Boolean(
+    row.expenseCategory &&
+      row.expenseAmount &&
+      !row.directorLoanRepayment &&
+      row.expenseApprovalGeneration !== undefined,
+  );
 }
 
 function expenseTotals(rows: ImportedStatementRow[]) {
@@ -214,6 +219,7 @@ export function CategoryChangeDialog({
           category: row.expenseCategory ?? "",
           categoryName: row.expenseCategoryName ?? "",
           categoryRevision: row.expenseCategoryRevision ?? 0,
+          approvalGeneration: row.expenseApprovalGeneration ?? 0,
         })),
       });
       if ("error" in result) {

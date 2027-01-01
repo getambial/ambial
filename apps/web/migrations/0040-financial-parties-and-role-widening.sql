@@ -284,8 +284,9 @@ CREATE UNIQUE INDEX company_opening_director_party_idx
   ON company_opening_balance(company_id, party_id, currency)
   WHERE account_kind = 'director-loan';
 
--- 6. Expense approval generation: bind bank-expense reversals to a specific approval generation so
--- stale reversal retries cannot reverse a subsequent re-approval.
+-- 6. Expense approval generation and durable approval receipts for individual expense approvals
+-- and invoice payment matches so replaying an already-reversed approval never recreates it and
+-- stale reversals or category changes cannot affect replacement classifications.
 ALTER TABLE statement_expense
   ADD COLUMN IF NOT EXISTS approval_generation integer NOT NULL DEFAULT 1 CHECK (approval_generation >= 1);
 
@@ -293,6 +294,24 @@ ALTER TABLE statement_expense_reversal
   ADD COLUMN IF NOT EXISTS approval_generation integer NULL CHECK (
     approval_generation IS NULL OR approval_generation >= 1
   );
+
+CREATE TABLE statement_expense_approval (
+  company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+  approved_by text NOT NULL REFERENCES "user"(id),
+  approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
+  confirmation jsonb NOT NULL,
+  approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (company_id, approved_by, approval_id)
+);
+
+CREATE TABLE invoice_payment_match_approval (
+  company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+  approved_by text NOT NULL REFERENCES "user"(id),
+  approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
+  confirmation jsonb NOT NULL,
+  approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (company_id, approved_by, approval_id)
+);
 
 CREATE OR REPLACE VIEW current_statement_expense AS
 SELECT e.transaction_id, e.company_id, e.evidence_hash,

@@ -126,7 +126,7 @@ export async function insertExpense(
   client: PoolClient,
   userId: string,
   companyId: string,
-  input: RecordExpenseInput,
+  input: Omit<RecordExpenseInput, "approvalId">,
   row: ExpenseTransaction,
   expenseDescription: string | null,
   categoryName: string,
