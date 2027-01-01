@@ -201,6 +201,14 @@ async function stripeListAll<T extends { id?: unknown }>(
   );
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isIso3CurrencyString(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z]{3}$/.test(value.trim());
+}
+
 function accountsFromBalance(
   balance: StripeBalanceResponse | null,
   payoutCurrencies: Iterable<Currency>,
@@ -210,12 +218,20 @@ function accountsFromBalance(
   const byCurrency = new Map<Currency, bigint | null>();
   const invalidCurrencies = new Set<Currency>();
   let hadAnyBalanceEntry = false;
+  let hasUnattributableAvailableError = false;
+  let hasMalformedPendingEntry = false;
   const hasValidAvailable = Boolean(balance && Array.isArray(balance.available));
   const hasValidPending = Boolean(balance && Array.isArray(balance.pending));
   if (balance) {
     if (hasValidAvailable && Array.isArray(balance.available)) {
       for (const entry of balance.available) {
         hadAnyBalanceEntry = true;
+        if (!isPlainObject(entry) || !isIso3CurrencyString(entry.currency)) {
+          // A malformed available entry without a valid ISO currency code could belong to any
+          // currency bucket, so fail closed on all available observations and zero synthesis.
+          hasUnattributableAvailableError = true;
+          continue;
+        }
         const currency = normalizeCurrency(entry.currency);
         if (!currency) continue;
         if (invalidCurrencies.has(currency)) continue;
@@ -231,10 +247,14 @@ function accountsFromBalance(
     if (hasValidPending && Array.isArray(balance.pending)) {
       for (const entry of balance.pending) {
         hadAnyBalanceEntry = true;
+        if (!isPlainObject(entry) || !isIso3CurrencyString(entry.currency)) {
+          hasMalformedPendingEntry = true;
+          continue;
+        }
         const currency = normalizeCurrency(entry.currency);
         if (!currency) continue;
         const pendingMinorUnits = convertStripeApiMinorUnits(entry.amount, currency);
-        if (pendingMinorUnits === null || !hasValidAvailable) {
+        if (pendingMinorUnits === null || !hasValidAvailable || hasUnattributableAvailableError) {
           invalidCurrencies.add(currency);
           byCurrency.set(currency, null);
           continue;
@@ -245,10 +265,19 @@ function accountsFromBalance(
       }
     }
   }
+  if (hasUnattributableAvailableError) {
+    for (const currency of byCurrency.keys()) {
+      byCurrency.set(currency, null);
+    }
+  }
   for (const currency of payoutCurrencies) {
     if (!byCurrency.has(currency)) byCurrency.set(currency, null);
   }
-  const hasValidBalanceArrays = hasValidAvailable && hasValidPending;
+  const hasValidBalanceArrays =
+    hasValidAvailable &&
+    hasValidPending &&
+    !hasUnattributableAvailableError &&
+    !hasMalformedPendingEntry;
   if (byCurrency.size === 0) {
     // Only synthesise a zero balance when Stripe genuinely reported valid empty balance arrays;
     // never fabricate a timestamped zero GBP balance on malformed payloads or unsupported currencies.

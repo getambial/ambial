@@ -780,6 +780,41 @@ describe("Stripe API connector", () => {
         latestBalanceAt: null,
       }),
     ]);
+
+    // Malformed entries inside `available` (missing currency, null element, or unattributable
+    // bucket alongside a valid entry) must fail closed without throwing or fabricating 0n.
+    for (const balancePayload of [
+      {
+        available: [{ amount: 5500 }],
+        pending: [{ currency: "gbp", amount: 1234 }],
+      },
+      {
+        available: [null],
+        pending: [{ currency: "gbp", amount: 1234 }],
+      },
+      {
+        available: [{ currency: "gbp", amount: 1000 }, { amount: 5500 }],
+        pending: [],
+      },
+    ]) {
+      const badEntryFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/balance")) return jsonResponse(balancePayload);
+        return jsonResponse({ id: "acct_bad_entry" });
+      });
+      const badEntryDiscovered = await stripeConnector.validateAndDiscover(
+        { token: "rk_live_testkey" },
+        badEntryFetcher,
+        "GBP",
+      );
+      expect(badEntryDiscovered.accounts).toEqual([
+        expect.objectContaining({
+          currency: "GBP",
+          latestBalanceMinorUnits: null,
+          latestBalanceAt: null,
+        }),
+      ]);
+    }
   });
 
   it("matches Starling cleared balances even when raw account currency is lowercase", async () => {

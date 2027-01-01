@@ -76,9 +76,10 @@ export async function cashValuation(
       candidateSynced &&
         (candidateSynced.minor_units === null || candidateSynced.has_unobserved_active_account),
     );
+    const latestUnresolvedDate =
+      candidateSynced?.latest_unresolved_from_date ?? candidateSynced?.unresolved_from_date;
     const unresolvedAfterBalance = Boolean(
-      candidateSynced?.unresolved_from_date &&
-        (!date || candidateSynced.unresolved_from_date > date),
+      latestUnresolvedDate && (!date || latestUnresolvedDate > date),
     );
     if ((!rowHasBalance && !synced) || linkedNeverObserved || unresolvedAfterBalance) {
       issue = "missing-balance";
@@ -119,9 +120,10 @@ export async function cashValuation(
   // Include dormant connected bank accounts (both observed and never-observed) with zero transactions up to asOf.
   for (const [id, synced] of syncedByWallet) {
     if (grouped.has(id)) continue;
+    const latestUnresolvedDate = synced.latest_unresolved_from_date ?? synced.unresolved_from_date;
     const unresolvedAfterBalance = Boolean(
-      synced.unresolved_from_date &&
-        (!synced.observed_date || synced.unresolved_from_date > synced.observed_date),
+      latestUnresolvedDate &&
+        (!synced.observed_date || latestUnresolvedDate > synced.observed_date),
     );
     const hasObservation =
       synced.minor_units !== null &&

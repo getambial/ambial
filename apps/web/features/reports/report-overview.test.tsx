@@ -192,3 +192,69 @@ it("omits currency selector and defaults GB companies to GBP when no currency is
     "EUR",
   );
 });
+
+it("disambiguates duplicate wallet names by durable walletId and resolves exact IDs before legacy display names", () => {
+  const duplicateReport: ReportOverview = {
+    ...report,
+    wallets: [
+      {
+        walletId: "wal_alpha",
+        account: "Main",
+        currency: "GBP",
+        points: [{ date: "2026-11-30", balance: gbp("10000"), observedDate: "2026-11-30" }],
+      },
+      {
+        walletId: "wal_beta",
+        account: "Main",
+        currency: "GBP",
+        points: [{ date: "2026-11-30", balance: gbp("25000"), observedDate: "2026-11-30" }],
+      },
+    ],
+  };
+
+  navigation.query = "currency=GBP&from=2026-10-01&to=2026-11-30";
+  const firstRender = show(duplicateReport);
+  const select = screen.getByRole("combobox", { name: "Wallet" }) as HTMLSelectElement;
+  expect([...select.options].map((opt) => ({ value: opt.value, text: opt.text }))).toEqual([
+    { value: "wal_alpha", text: "Main (1) · GBP" },
+    { value: "wal_beta", text: "Main (2) · GBP" },
+  ]);
+
+  fireEvent.change(select, { target: { value: "wal_beta" } });
+  const [href] = navigation.push.mock.calls.at(-1) ?? [];
+  expect(Object.fromEntries(new URL(href, "https://example.test").searchParams)).toEqual({
+    from: "2026-10-01",
+    to: "2026-11-30",
+    currency: "GBP",
+    wallet: "wal_beta",
+  });
+  const plotAfterSwitch = JSON.parse(screen.getAllByTestId("plot")[1]?.textContent ?? "[]");
+  expect(plotAfterSwitch.map((p: { values: (number | null)[] }) => p.values)).toEqual([[250]]);
+  firstRender.unmount();
+
+  // Exact durable walletId match must take precedence even if an earlier wallet is renamed to that ID
+  const collidingNameReport: ReportOverview = {
+    ...report,
+    wallets: [
+      {
+        walletId: "wal_first",
+        account: "wal_second",
+        currency: "GBP",
+        points: [{ date: "2026-11-30", balance: gbp("1000"), observedDate: "2026-11-30" }],
+      },
+      {
+        walletId: "wal_second",
+        account: "Operating",
+        currency: "GBP",
+        points: [{ date: "2026-11-30", balance: gbp("99000"), observedDate: "2026-11-30" }],
+      },
+    ],
+  };
+  navigation.query = "currency=GBP&from=2026-10-01&to=2026-11-30&wallet=wal_second";
+  show(collidingNameReport);
+  expect((screen.getByRole("combobox", { name: "Wallet" }) as HTMLSelectElement).value).toBe(
+    "wal_second",
+  );
+  const collidingPlot = JSON.parse(screen.getAllByTestId("plot")[1]?.textContent ?? "[]");
+  expect(collidingPlot.map((p: { values: (number | null)[] }) => p.values)).toEqual([[990]]);
+});

@@ -628,4 +628,63 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/EUR/);
   });
+
+  it("rejects mixed or malformed Valuta columns instead of silently relabelling money as GBP", () => {
+    const mixedCurrencyAndText = [
+      "Date;Description;Valuta;Amount",
+      "2026-04-01;EU client;EUR;10.00",
+      "2026-04-02;US client;US dollars;20.00",
+    ].join("\n");
+    const textInspect = inspectBankCsv(mixedCurrencyAndText);
+    expect(textInspect.suggested.currency).toBeUndefined();
+    expect(textInspect.suggested.currencyColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(mixedCurrencyAndText, {
+        accountName: "Mixed Valuta",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Valuta/);
+
+    const mixedCurrencyAndDate = [
+      "Date;Description;Valuta;Amount",
+      "2026-04-01;EU client;EUR;10.00",
+      "2026-04-02;DE client;02.04.2026;20.00",
+    ].join("\n");
+    const dateInspect = inspectBankCsv(mixedCurrencyAndDate);
+    expect(dateInspect.suggested.currency).toBeUndefined();
+    expect(dateInspect.suggested.currencyColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(mixedCurrencyAndDate, {
+        accountName: "Mixed Valuta Date",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Valuta/);
+
+    // A malformed Valuta value past the 4-row preview sample must also suppress currency suggestion
+    const lateMalformed = [
+      "Date;Description;Valuta;Amount",
+      "2026-04-01;Row 1;EUR;10.00",
+      "2026-04-02;Row 2;EUR;10.00",
+      "2026-04-03;Row 3;EUR;10.00",
+      "2026-04-04;Row 4;EUR;10.00",
+      "2026-04-05;Row 5;US dollars;10.00",
+    ].join("\n");
+    const lateInspect = inspectBankCsv(lateMalformed);
+    expect(lateInspect.suggested.currency).toBeUndefined();
+    expect(lateInspect.suggested.currencyColumn).toBeUndefined();
+  });
 });

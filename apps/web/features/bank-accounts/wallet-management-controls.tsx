@@ -8,8 +8,32 @@ import {
 } from "@/app/app/companies/[companyId]/bank-accounts/wallet-actions";
 import { Button, Feedback, NativeSelect, TextField } from "@/components/ui";
 import { t } from "@/i18n";
+import { formatDate } from "@/lib/format";
 import { statementProviderLabel } from "@/lib/provider-label";
 import type { ImportedWallet } from "@/lib/statement-import";
+
+export function formatLinkableWalletOptionLabel(
+  candidate: ImportedWallet,
+  duplicateName: boolean,
+): string {
+  const src = candidate.sources?.[0];
+  const providerLabel = statementProviderLabel(src?.provider ?? candidate.provider);
+  const parts: string[] = [providerLabel];
+  if (src?.account && (duplicateName || src.account !== candidate.account)) {
+    parts.push(src.account);
+  }
+  parts.push(candidate.currency);
+  if (candidate.earliestDate && candidate.latestDate) {
+    parts.push(
+      candidate.earliestDate === candidate.latestDate
+        ? formatDate(candidate.earliestDate)
+        : `${formatDate(candidate.earliestDate)} to ${formatDate(candidate.latestDate)}`,
+    );
+  } else if (candidate.rowCount === 0) {
+    parts.push("no transactions");
+  }
+  return `${candidate.account} (${parts.join(" · ")})`;
+}
 
 export function WalletManagementControls({
   companyId,
@@ -37,6 +61,11 @@ export function WalletManagementControls({
       candidate.currency === selected.currency &&
       candidate.sources?.length === 1,
   );
+
+  const linkableNameCounts = new Map<string, number>();
+  for (const candidate of linkableWallets) {
+    linkableNameCounts.set(candidate.account, (linkableNameCounts.get(candidate.account) ?? 0) + 1);
+  }
 
   const showSources = Boolean(selected.sources && selected.sources.length > 1);
   if (!showSources && (!canManageSettings || !selected.walletId)) return null;
@@ -157,16 +186,14 @@ export function WalletManagementControls({
                     }}
                   >
                     <option value="">{t("banking.linkSourceChoose")}</option>
-                    {linkableWallets.map((candidate) => {
-                      const src = candidate.sources?.[0];
-                      return (
-                        <option key={candidate.walletId} value={candidate.walletId}>
-                          {candidate.account} (
-                          {statementProviderLabel(src?.provider ?? candidate.provider)} ·{" "}
-                          {candidate.currency})
-                        </option>
-                      );
-                    })}
+                    {linkableWallets.map((candidate) => (
+                      <option key={candidate.walletId} value={candidate.walletId}>
+                        {formatLinkableWalletOptionLabel(
+                          candidate,
+                          (linkableNameCounts.get(candidate.account) ?? 0) > 1,
+                        )}
+                      </option>
+                    ))}
                   </NativeSelect>
                 </div>
                 <Button

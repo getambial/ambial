@@ -77,16 +77,14 @@ function OverviewContent({ report, today, initialCurrency }: Props) {
     };
   });
   const [account, setAccount] = useState(params.get("wallet"));
-  const selectedWalletOption =
-    walletOptions.find((option) => option.value === account || option.item.account === account) ??
-    walletOptions[0];
+  // Resolve exact durable wallet IDs before falling back to legacy display-name URL parameters.
+  const matchedWalletOption = account
+    ? (walletOptions.find((option) => option.value === account) ??
+      walletOptions.find((option) => option.item.account === account))
+    : undefined;
+  const selectedWalletOption = matchedWalletOption ?? walletOptions[0];
   const wallet = selectedWalletOption?.item;
-  const matchedWalletValue =
-    account &&
-    selectedWalletOption &&
-    (selectedWalletOption.value === account || selectedWalletOption.item.account === account)
-      ? selectedWalletOption.value
-      : null;
+  const matchedWalletValue = matchedWalletOption?.value ?? null;
   const performance = report.performance.find((row) => row.currency === currency);
 
   function navigate(values: Record<string, string | null>) {

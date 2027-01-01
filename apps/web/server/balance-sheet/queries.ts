@@ -78,6 +78,7 @@ export type SyncedWalletBalanceRow = {
   observed_date: string | null;
   observed_at: Date | null;
   unresolved_from_date?: string | null;
+  latest_unresolved_from_date?: string | null;
   has_unobserved_active_account?: boolean;
 };
 
@@ -193,14 +194,21 @@ export async function balanceSheetRecords(
        LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
        WHERE a.company_id = $1
          AND c.connector_id = ANY($3::text[])
-         AND c.status <> 'disconnected'
-         AND a.removed_at IS NULL
+         AND (
+           c.status <> 'disconnected'
+           OR (c.disconnected_at IS NOT NULL AND (c.disconnected_at AT TIME ZONE 'UTC')::date > $2::date)
+         )
+         AND (
+           a.removed_at IS NULL
+           OR (a.removed_at AT TIME ZONE 'UTC')::date > $2::date
+         )
          AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
        ORDER BY coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency),
                 a.created_at DESC, a.id DESC
      ),
-     -- Per-source observation coverage: an older disconnected/observed source linked to the same
-     -- durable wallet must never conceal an active replacement feed that has not been observed yet.
+     -- Per-source observation coverage as of the reporting date: an older observed feed linked to
+     -- the same durable wallet must never conceal a replacement feed that was active on $2 without
+     -- an observation by $2, even if that replacement feed is later disconnected or removed.
      unobserved_active_accounts AS (
        SELECT DISTINCT
          coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
@@ -214,8 +222,14 @@ export async function balanceSheetRecords(
         AND ws.currency = a.currency
        WHERE a.company_id = $1
          AND c.connector_id = ANY($3::text[])
-         AND c.status <> 'disconnected'
-         AND a.removed_at IS NULL
+         AND (
+           c.status <> 'disconnected'
+           OR (c.disconnected_at IS NOT NULL AND (c.disconnected_at AT TIME ZONE 'UTC')::date > $2::date)
+         )
+         AND (
+           a.removed_at IS NULL
+           OR (a.removed_at AT TIME ZONE 'UTC')::date > $2::date
+         )
          AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
          AND NOT EXISTS (
            SELECT 1 FROM bank_account_balance_observation o
@@ -226,13 +240,16 @@ export async function balanceSheetRecords(
      ),
      -- Unresolved history boundaries persist across disconnection/removal so disconnecting a feed
      -- can never conceal known skipped or incomplete transactions on the Balance Sheet.
+     -- Preserve both earliest and latest boundaries so an earlier unresolved source cannot hide a
+     -- later boundary after the selected balance observation date.
      unresolved_accounts AS (
        SELECT coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
               max(ws.wallet_id) AS wallet_id,
               (array_agg(c.connector_id ORDER BY a.unresolved_from_date ASC, a.id ASC))[1] AS provider,
               coalesce(max(w.name), (array_agg(a.account_name ORDER BY a.unresolved_from_date ASC, a.id ASC))[1]) AS account,
               a.currency,
-              min(a.unresolved_from_date)::text AS unresolved_from_date
+              min(a.unresolved_from_date)::text AS unresolved_from_date,
+              max(a.unresolved_from_date)::text AS latest_unresolved_from_date
        FROM bank_connection_account a
        JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
        LEFT JOIN wallet_source ws
@@ -269,6 +286,7 @@ export async function balanceSheetRecords(
             w.observed_date,
             w.observed_at,
             u.unresolved_from_date,
+            u.latest_unresolved_from_date,
             (uaa.wallet_key IS NOT NULL) AS has_unobserved_active_account
      FROM wallets w
      FULL OUTER JOIN unresolved_accounts u

@@ -259,15 +259,21 @@ function headerCurrencyCodes(header: string): string[] {
   return found;
 }
 
-function looksLikeCurrencyColumnValues(rows: string[][], colIdx: number): boolean {
-  let sawValue = false;
+function looksLikeDateColumnValues(rows: string[][], colIdx: number): boolean {
+  const values: string[] = [];
   for (const row of rows) {
     const value = (row[colIdx] ?? "").trim();
-    if (!value) continue;
-    sawValue = true;
-    if (!/^[A-Za-z]{3}$/.test(value)) return false;
+    if (value) values.push(value);
   }
-  return sawValue;
+  if (values.length === 0) return false;
+  // Require every non-empty value to parse under a single consistent calendar date format so
+  // mixed/malformed Valuta columns (e.g. "EUR" alongside "US dollars" or "02.04.2026") are never
+  // discarded as harmless value dates.
+  const formats: CsvDateFormat[] = ["iso", "eu-dot", "uk", "us"];
+  return formats.some((fmt) => {
+    const slash = fmt === "us" ? "us" : "uk";
+    return values.every((value) => parseDateValue(value, fmt, slash) !== null);
+  });
 }
 
 function currencyColumnIndices(
@@ -283,7 +289,7 @@ function currencyColumnIndices(
     } else if (
       i !== dateColumnIndex &&
       AMBIGUOUS_VALUTA_HEADER.test(trimmed) &&
-      looksLikeCurrencyColumnValues(rows, i)
+      !looksLikeDateColumnValues(rows, i)
     ) {
       indices.push(i);
     }
@@ -293,12 +299,13 @@ function currencyColumnIndices(
 
 function detectCurrencySuggestion(
   headers: string[],
-  sampleRows: string[][],
+  rows: string[][],
+  dateColumnIndex = -1,
 ): { currency?: Currency; currencyColumn?: string } {
-  const currencyCols = currencyColumnIndices(headers, sampleRows);
+  const currencyCols = currencyColumnIndices(headers, rows, dateColumnIndex);
   if (currencyCols.length > 0) {
     const found = new Set<string>();
-    for (const row of sampleRows) {
+    for (const row of rows) {
       for (const idx of currencyCols) {
         const value = row[idx]?.trim().toUpperCase();
         if (value) found.add(value);
@@ -542,9 +549,8 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   ]);
 
   const useSplit = Boolean(debitColumn && creditColumn && !amountColumn);
-  const currencySuggestion = detectCurrencySuggestion(headers, sampleRows);
-
   const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
+  const currencySuggestion = detectCurrencySuggestion(headers, rows.slice(1), dateColIdx);
   const sampleDates =
     dateColIdx >= 0 ? sampleRows.map((row) => (row[dateColIdx] ?? "").trim()).filter(Boolean) : [];
   const allEuDotDates =
