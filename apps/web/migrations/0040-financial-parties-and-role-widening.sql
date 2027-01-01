@@ -75,7 +75,10 @@ CREATE UNIQUE INDEX director_loan_advance_approval_idx
 CREATE TABLE director_loan_advance_approval (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   approved_by text NOT NULL REFERENCES "user"(id),
-  approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
+  approval_id text NOT NULL CHECK (
+    approval_id = btrim(approval_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    AND length(approval_id) BETWEEN 1 AND 120
+  ),
   confirmation jsonb NOT NULL,
   approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (company_id, approved_by, approval_id)
@@ -218,6 +221,11 @@ $$ LANGUAGE plpgsql;
 
 -- 5. Company opening balances: link director-loan opening balances to company_party, add revision
 -- tracking, and persist durable operation receipts that survive subsequent updates or deletions.
+ALTER TABLE company
+  ADD COLUMN IF NOT EXISTS opening_balance_version integer NOT NULL DEFAULT 0 CHECK (
+    opening_balance_version >= 0
+  );
+
 ALTER TABLE company_opening_balance
   ADD COLUMN IF NOT EXISTS party_id text NULL,
   ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1);
@@ -225,10 +233,14 @@ ALTER TABLE company_opening_balance
 CREATE TABLE company_opening_balance_operation (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   recorded_by text NOT NULL REFERENCES "user"(id),
-  operation_id text NOT NULL CHECK (length(btrim(operation_id)) BETWEEN 1 AND 120),
+  operation_id text NOT NULL CHECK (
+    operation_id = btrim(operation_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    AND length(operation_id) BETWEEN 1 AND 120
+  ),
   request_fingerprint jsonb NOT NULL,
   balance_id text NOT NULL,
   resulting_revision integer NOT NULL CHECK (resulting_revision >= 1),
+  snapshot_version integer NOT NULL DEFAULT 0 CHECK (snapshot_version >= 0),
   created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (company_id, recorded_by, operation_id)
 );
@@ -298,7 +310,10 @@ ALTER TABLE statement_expense_reversal
 CREATE TABLE statement_expense_approval (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   approved_by text NOT NULL REFERENCES "user"(id),
-  approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
+  approval_id text NOT NULL CHECK (
+    approval_id = btrim(approval_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    AND length(approval_id) BETWEEN 1 AND 120
+  ),
   confirmation jsonb NOT NULL,
   approval_generation integer NULL CHECK (
     approval_generation IS NULL OR approval_generation >= 1
@@ -310,7 +325,10 @@ CREATE TABLE statement_expense_approval (
 CREATE TABLE invoice_payment_match_approval (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   approved_by text NOT NULL REFERENCES "user"(id),
-  approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
+  approval_id text NOT NULL CHECK (
+    approval_id = btrim(approval_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    AND length(approval_id) BETWEEN 1 AND 120
+  ),
   confirmation jsonb NOT NULL,
   match_id text NULL,
   approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,

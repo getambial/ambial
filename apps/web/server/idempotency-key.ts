@@ -33,13 +33,13 @@ export function validateIdempotencyKey(value: unknown, maxLength?: number): stri
 
 /**
  * Validates and trims an idempotency key to its canonical form, enforcing `maxLength` against
- * the trimmed key length to match PostgreSQL `length(btrim(...))` constraints.
+ * Unicode code points after trimming to match PostgreSQL `length(text)` constraints.
  */
 export function normalizeTrimmedIdempotencyKey(value: unknown, maxLength?: number): string | null {
   const valid = validateIdempotencyKey(value);
   if (!valid) return null;
   const trimmed = valid.trim();
-  if (maxLength !== undefined && trimmed.length > maxLength) {
+  if (maxLength !== undefined && Array.from(trimmed).length > maxLength) {
     return null;
   }
   return trimmed;

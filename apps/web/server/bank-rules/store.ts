@@ -533,9 +533,13 @@ export function bankRuleStore(database: Pool) {
             userId,
             rawApprovalId,
             confirmation,
+            "canonical",
           );
           if (claim === "replay") {
             return { recordedCount: items.length };
+          }
+          if (claim === "invalid") {
+            throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
           }
           if (claim === "conflict") {
             throw new BankRuleError("conflict", t("server.expenseApprovalConflict"));

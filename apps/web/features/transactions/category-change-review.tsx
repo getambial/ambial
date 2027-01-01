@@ -2,7 +2,7 @@
 
 import { addMoney, type Currency, deserializeMoney, type Money } from "@ambial/core/money";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { changeExpenseCategoriesAction } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, NativeSelect, SummaryList } from "@/components/ui";
@@ -223,6 +223,14 @@ export function CategoryChangeDialog({
       );
     });
   const blocked = stale || selectionInvalidated;
+  // Once any live refresh invalidates the reviewed rows, keep the dialog permanently stale and
+  // clear consent so a delayed older snapshot cannot revive consent or re-enable submission.
+  useEffect(() => {
+    if (selectionInvalidated) {
+      setStale(true);
+      setConfirmed(false);
+    }
+  }, [selectionInvalidated]);
   const totals = expenseTotals(rows);
   async function change() {
     if (!confirmed || pending || blocked || !changedCount) return;
@@ -302,7 +310,7 @@ export function CategoryChangeDialog({
             </li>
           ))}
         </ul>
-        {selectionInvalidated && (
+        {(selectionInvalidated || (stale && !error)) && (
           <Feedback tone="warning" title={t("transactions.selectionStale")} />
         )}
         <label className="flex items-start gap-2 text-body">

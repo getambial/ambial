@@ -1702,10 +1702,8 @@ it("blocks BulkCategoryChange confirmation when a selected expense becomes locke
     (screen.getByRole("button", { name: "Change category" }) as HTMLButtonElement).disabled,
   ).toBe(false);
   catView.rerender(renderCatDialog([expRow2], "2026-04-10"));
-  expect(
-    (screen.getByRole("button", { name: "Change category" }) as HTMLButtonElement).disabled,
-  ).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Change category" }));
+  expect(screen.queryByRole("button", { name: "Change category" })).toBeNull();
+  expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
   expect(txActions.changeCategories).not.toHaveBeenCalled();
 });
 
@@ -1764,10 +1762,8 @@ it("invalidates CategoryChangeDialog when a refreshed expense advances approval 
     (screen.getByRole("button", { name: "Change category" }) as HTMLButtonElement).disabled,
   ).toBe(false);
   view.rerender(renderCatDialog(2));
-  expect(
-    (screen.getByRole("button", { name: "Change category" }) as HTMLButtonElement).disabled,
-  ).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Change category" }));
+  expect(screen.queryByRole("button", { name: "Change category" })).toBeNull();
+  expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
   expect(txActions.changeCategories).not.toHaveBeenCalled();
 });
 
@@ -2178,4 +2174,447 @@ it("keeps recreated director-loan opening balance when pre-removal stale props a
   // Stale props still containing removed ob-dl-1 (£200) MUST NOT overwrite ob-dl-2 (£300)!
   view.rerender(renderDl([{ ...oldBalance }]));
   expect(input.value).toBe("300.00");
+});
+
+it("keeps wallet opening balance at £300 across versioned delayed absence, unseen older IDs, and accepts real remote deletion", async () => {
+  boundary.save.mockReset();
+  boundary.remove.mockReset();
+  boundary.remove.mockResolvedValueOnce({ success: true, snapshotVersion: 2 });
+  boundary.save.mockResolvedValueOnce({
+    data: {
+      id: "ob-wallet-2",
+      accountKind: "wallet",
+      provider: "revolut",
+      account: "Main GBP",
+      currency: "GBP",
+      amount: { currency: "GBP", minorUnits: "30000" },
+      asOfDate: "2026-04-04",
+      revision: 1,
+      snapshotVersion: 3,
+    },
+  });
+  const renderWallet = (data: OpeningBalancesData) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <OpeningBalancesSettings data={data} supportsDirectorLoan={false} />
+    </ShellProvider>
+  );
+  const v3Balance = {
+    id: "ob-wallet-2",
+    accountKind: "wallet" as const,
+    provider: "revolut",
+    account: "Main GBP",
+    currency: "GBP" as const,
+    amount: { currency: "GBP" as const, minorUnits: "30000" },
+    asOfDate: "2026-04-04",
+    revision: 1,
+  };
+  const view = render(renderWallet({ ...makeData(1, "20000"), snapshotVersion: 1 }));
+  const input = screen.getByLabelText("Opening balance (GBP)") as HTMLInputElement;
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(boundary.remove).toHaveBeenCalledTimes(1));
+  fireEvent.change(input, { target: { value: "300.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+
+  // Catch up to v3 (£300), then deliver delayed v2 (empty) and delayed v0 (unseen older ID £100), then v3 again.
+  view.rerender(renderWallet({ wallets: [wallet], balances: [v3Balance], snapshotVersion: 3 }));
+  expect(input.value).toBe("300.00");
+  view.rerender(renderWallet({ wallets: [wallet], balances: [], snapshotVersion: 2 }));
+  expect(input.value).toBe("300.00");
+  view.rerender(
+    renderWallet({
+      wallets: [wallet],
+      balances: [
+        {
+          ...v3Balance,
+          id: "ob-wallet-0",
+          amount: { currency: "GBP", minorUnits: "10000" },
+        },
+      ],
+      snapshotVersion: 0,
+    }),
+  );
+  expect(input.value).toBe("300.00");
+  view.rerender(renderWallet({ wallets: [wallet], balances: [v3Balance], snapshotVersion: 3 }));
+  expect(input.value).toBe("300.00");
+
+  // Real remote deletion (v4 > v3) MUST cleanly clear the balance!
+  view.rerender(renderWallet({ wallets: [wallet], balances: [], snapshotVersion: 4 }));
+  expect(input.value).toBe("");
+});
+
+it("recovers unversioned wallet and director-loan balances on final refresh after delayed absence or unseen older ID", async () => {
+  boundary.save.mockReset();
+  boundary.remove.mockReset();
+  boundary.remove.mockResolvedValue({ success: true });
+  boundary.save
+    .mockResolvedValueOnce({
+      data: {
+        id: "ob-wallet-2",
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Main GBP",
+        currency: "GBP",
+        amount: { currency: "GBP", minorUnits: "30000" },
+        asOfDate: "2026-04-04",
+        revision: 1,
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        id: "ob-dl-2",
+        accountKind: "director-loan",
+        payerUserId: "user-owner",
+        partyId: "party-alice",
+        partyName: "Alice",
+        currency: "GBP",
+        amount: { currency: "GBP", minorUnits: "30000" },
+        asOfDate: "2026-04-04",
+        revision: 1,
+      },
+    });
+  const aliceParty = {
+    id: "party-alice",
+    companyId: "studio",
+    kind: "director" as const,
+    displayName: "Alice",
+    linkedUserId: "user-owner",
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const w300 = {
+    id: "ob-wallet-2",
+    accountKind: "wallet" as const,
+    provider: "revolut",
+    account: "Main GBP",
+    currency: "GBP" as const,
+    amount: { currency: "GBP" as const, minorUnits: "30000" },
+    asOfDate: "2026-04-04",
+    revision: 1,
+  };
+  const w100 = {
+    ...w300,
+    id: "ob-wallet-0",
+    amount: { currency: "GBP" as const, minorUnits: "10000" },
+  };
+  const dl200 = {
+    id: "ob-dl-1",
+    accountKind: "director-loan" as const,
+    payerUserId: "user-owner",
+    partyId: "party-alice",
+    partyName: "Alice",
+    currency: "GBP" as const,
+    amount: { currency: "GBP" as const, minorUnits: "20000" },
+    asOfDate: "2026-04-04",
+    revision: 1,
+  };
+  const dl300 = {
+    ...dl200,
+    id: "ob-dl-2",
+    amount: { currency: "GBP" as const, minorUnits: "30000" },
+  };
+  const dl100 = {
+    ...dl200,
+    id: "ob-dl-0",
+    amount: { currency: "GBP" as const, minorUnits: "10000" },
+  };
+  const renderBoth = (balances: OpeningBalancesData["balances"]) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [aliceParty],
+      }}
+    >
+      <OpeningBalancesSettings data={{ wallets: [wallet], balances }} supportsDirectorLoan={true} />
+    </ShellProvider>
+  );
+  const initialWallet = makeData(1, "20000").balances[0];
+  if (!initialWallet) throw new Error("expected initial wallet");
+  const view = render(renderBoth([initialWallet, dl200]));
+  const walletInput = screen.getByLabelText("Opening balance (GBP)") as HTMLInputElement;
+  const dlInput = screen.getByLabelText("Opening balance") as HTMLInputElement;
+  const initialRemoveButtons = screen.getAllByRole("button", { name: "Remove" });
+  const walletRemoveButton = initialRemoveButtons[0];
+  if (!walletRemoveButton) throw new Error("expected wallet remove button");
+  fireEvent.click(walletRemoveButton);
+  await waitFor(() => expect(boundary.remove).toHaveBeenCalledTimes(1));
+  fireEvent.change(walletInput, { target: { value: "300.00" } });
+  const walletSaveButton = screen.getAllByRole("button", { name: "Save balance" })[0];
+  if (!walletSaveButton) throw new Error("expected wallet save button");
+  fireEvent.click(walletSaveButton);
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+
+  const dlRemoveButton = screen.getAllByRole("button", { name: "Remove" })[1];
+  if (!dlRemoveButton) throw new Error("expected director loan remove button");
+  fireEvent.click(dlRemoveButton);
+  await waitFor(() => expect(boundary.remove).toHaveBeenCalledTimes(2));
+  fireEvent.change(dlInput, { target: { value: "300.00" } });
+  const dlSaveButton = screen.getAllByRole("button", { name: "Save balance" })[1];
+  if (!dlSaveButton) throw new Error("expected director loan save button");
+  fireEvent.click(dlSaveButton);
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(2));
+
+  // Catch up to £300, then deliver delayed empty snapshot, then final £300 -> both MUST recover to £300!
+  view.rerender(renderBoth([w300, dl300]));
+  expect(walletInput.value).toBe("300.00");
+  expect(dlInput.value).toBe("300.00");
+  view.rerender(renderBoth([]));
+  view.rerender(renderBoth([w300, dl300]));
+  expect(walletInput.value).toBe("300.00");
+  expect(dlInput.value).toBe("300.00");
+
+  // Deliver delayed unseen older ID £100, then final £300 -> both MUST recover to £300!
+  view.rerender(renderBoth([w100, dl100]));
+  view.rerender(renderBoth([w300, dl300]));
+  expect(walletInput.value).toBe("300.00");
+  expect(dlInput.value).toBe("300.00");
+});
+
+it("keeps director-loan opening balance at £300 across versioned delayed absence, unseen older IDs, and accepts real remote deletion", async () => {
+  boundary.save.mockReset();
+  boundary.remove.mockReset();
+  boundary.remove.mockResolvedValueOnce({ success: true, snapshotVersion: 2 });
+  boundary.save.mockResolvedValueOnce({
+    data: {
+      id: "ob-dl-2",
+      accountKind: "director-loan",
+      payerUserId: "user-owner",
+      partyId: "party-alice",
+      partyName: "Alice",
+      currency: "GBP",
+      amount: { currency: "GBP", minorUnits: "30000" },
+      asOfDate: "2026-04-04",
+      revision: 1,
+      snapshotVersion: 3,
+    },
+  });
+  const aliceParty = {
+    id: "party-alice",
+    companyId: "studio",
+    kind: "director" as const,
+    displayName: "Alice",
+    linkedUserId: "user-owner",
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const renderDl = (data: OpeningBalancesData) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [aliceParty],
+      }}
+    >
+      <OpeningBalancesSettings data={data} supportsDirectorLoan={true} />
+    </ShellProvider>
+  );
+  const oldBalance = {
+    id: "ob-dl-1",
+    accountKind: "director-loan" as const,
+    payerUserId: "user-owner",
+    partyId: "party-alice",
+    partyName: "Alice",
+    currency: "GBP" as const,
+    amount: { currency: "GBP" as const, minorUnits: "20000" },
+    asOfDate: "2026-04-04",
+    revision: 1,
+  };
+  const newBalance = {
+    ...oldBalance,
+    id: "ob-dl-2",
+    amount: { currency: "GBP" as const, minorUnits: "30000" },
+  };
+  const view = render(renderDl({ wallets: [], balances: [oldBalance], snapshotVersion: 1 }));
+  const input = screen.getByLabelText("Opening balance") as HTMLInputElement;
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(boundary.remove).toHaveBeenCalledTimes(1));
+  fireEvent.change(input, { target: { value: "300.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+
+  view.rerender(renderDl({ wallets: [], balances: [newBalance], snapshotVersion: 3 }));
+  expect(input.value).toBe("300.00");
+  view.rerender(renderDl({ wallets: [], balances: [], snapshotVersion: 2 }));
+  expect(input.value).toBe("300.00");
+  view.rerender(
+    renderDl({
+      wallets: [],
+      balances: [
+        {
+          ...oldBalance,
+          id: "ob-dl-0",
+          amount: { currency: "GBP", minorUnits: "10000" },
+        },
+      ],
+      snapshotVersion: 0,
+    }),
+  );
+  expect(input.value).toBe("300.00");
+  view.rerender(renderDl({ wallets: [], balances: [newBalance], snapshotVersion: 3 }));
+  expect(input.value).toBe("300.00");
+
+  // Real remote deletion (v4 > v3) MUST cleanly clear the balance!
+  view.rerender(renderDl({ wallets: [], balances: [], snapshotVersion: 4 }));
+  expect(input.value).toBe("");
+});
+
+it("keeps CategoryChangeDialog permanently blocked and clears consent if a delayed generation 1 arrives after generation 2", () => {
+  txActions.changeCategories.mockReset();
+  const baseRow = {
+    id: "tx-gen-sticky",
+    transactionId: "bank-gen-sticky",
+    evidenceHash: "hash-gen-sticky",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "CARD_PAYMENT",
+    completedDate: "2026-04-10",
+    description: "Host 1",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "-5000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "95000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: "office",
+    expenseCategoryName: "Office",
+    expenseCategoryRevision: 0,
+    expenseApprovalGeneration: 1,
+    expenseDescription: null,
+    expenseAmount: { currency: "GBP" as const, minorUnits: "5000" },
+    reviewable: true,
+  };
+  const renderCatDialog = (generation: number) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate: null },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <CategoryChangeDialog
+        companyId="studio"
+        companyName="Example Studio"
+        rows={[{ ...baseRow, expenseApprovalGeneration: generation }]}
+        category={{ id: "payroll", name: "Payroll" }}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onStale={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const view = render(renderCatDialog(1));
+  const checkbox = screen.getByRole("checkbox") as HTMLInputElement;
+  fireEvent.click(checkbox);
+  expect(checkbox.checked).toBe(true);
+
+  // Generation 2 arrives -> invalidates and clears consent; delayed generation 1 arrives -> MUST stay blocked!
+  view.rerender(renderCatDialog(2));
+  view.rerender(renderCatDialog(1));
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Change category" })).toBeNull();
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(txActions.changeCategories).not.toHaveBeenCalled();
+});
+
+it("keeps InvoiceDetail credit-note confirmation closed and cleared if a delayed issued snapshot arrives after same-version voiding", () => {
+  const issueCreditNote = vi.fn();
+  const baseInvoice = {
+    id: "inv-cn-sticky-void",
+    companyId: "studio",
+    version: 2,
+    number: "INV-0004",
+    shareToken: "tok-cn-sticky",
+    voided: null as { voidedAt: string; voidedByName: string; reason: string } | null,
+    creditNote: null,
+    createdAt: "2026-04-10T10:00:00.000Z",
+    updatedAt: "2026-04-10T10:00:00.000Z",
+    invoice: {
+      customer: "Acme Client",
+      description: "Design",
+      amount: "100.00",
+      currency: "GBP" as const,
+      issueDate: "2026-04-10",
+      dueDate: "2026-05-10",
+      issuedAt: "2026-04-10T10:00:00.000Z",
+      seller: {
+        name: "Example Studio",
+        addressLine1: "1 High St",
+        addressLine2: "",
+        city: "London",
+        postalCode: "SW1A 1AA",
+        country: "United Kingdom",
+        email: "billing@example.test",
+      },
+    },
+  };
+  const renderInvoice = (record: typeof baseInvoice) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate: null },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <InvoiceDetail
+        record={record}
+        companyName="Example Studio"
+        customers={[]}
+        seller={baseInvoice.invoice.seller}
+        actions={{
+          saveDraft: vi.fn(),
+          issue: vi.fn(),
+          saveCustomer: vi.fn(),
+          voidInvoice: vi.fn(),
+          issueCreditNote,
+        }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const view = render(renderInvoice(baseInvoice));
+  fireEvent.click(screen.getByRole("button", { name: "Issue credit note" }));
+  fireEvent.change(screen.getByLabelText("Reason for credit note"), {
+    target: { value: "Discount" },
+  });
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  // Same-version voiding closes & clears dialog; delayed earlier issued snapshot MUST NOT reopen it!
+  view.rerender(
+    renderInvoice({
+      ...baseInvoice,
+      voided: {
+        voidedAt: "2026-04-15T10:00:00.000Z",
+        voidedByName: "Owner",
+        reason: "Voided",
+      },
+    }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  view.rerender(renderInvoice(baseInvoice));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(issueCreditNote).not.toHaveBeenCalled();
 });

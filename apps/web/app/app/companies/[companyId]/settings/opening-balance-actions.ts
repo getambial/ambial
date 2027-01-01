@@ -40,13 +40,13 @@ export async function deleteOpeningBalanceAction(
   companyId: string,
   id: string,
   expectedRevision: number,
-): Promise<{ success: true } | { error: string }> {
+): Promise<{ success: true; snapshotVersion: number } | { error: string }> {
   const user = await getUser();
   if (!user) return { error: t("company.sessionExpired") };
   try {
-    await deleteOpeningBalance(user.id, companyId, id, expectedRevision);
+    const result = await deleteOpeningBalance(user.id, companyId, id, expectedRevision);
     refreshOpeningPaths(companyId);
-    return { success: true };
+    return { success: true, snapshotVersion: result.snapshotVersion };
   } catch (error) {
     return {
       error: error instanceof OpeningBalanceError ? error.message : t("company.openingSaveFailed"),

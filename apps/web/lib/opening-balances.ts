@@ -10,6 +10,7 @@ export type OpeningBalance =
       amount: SerializedMoney;
       asOfDate: string;
       revision: number;
+      snapshotVersion?: number;
     }
   | {
       id: string;
@@ -22,6 +23,7 @@ export type OpeningBalance =
       amount: SerializedMoney;
       asOfDate: string;
       revision: number;
+      snapshotVersion?: number;
     };
 
 export type SuggestedWalletOpening = {
@@ -35,6 +37,8 @@ export type SuggestedWalletOpening = {
 export type OpeningBalancesData = {
   balances: OpeningBalance[];
   wallets: SuggestedWalletOpening[];
+  /** Authoritative monotonic server counter incremented on every opening-balance save or delete. */
+  snapshotVersion?: number;
 };
 
 export type SaveOpeningBalanceInput =

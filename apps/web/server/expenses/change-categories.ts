@@ -176,11 +176,19 @@ export async function changeExpenseCategories(
     category: input.category,
     categoryName: input.categoryName,
   });
-  const receipt = await client.query(
-    `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
-     VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id`,
-    [companyId, userId, canonicalApprovalId, confirmation],
-  );
+  let receipt: { rowCount: number | null };
+  try {
+    receipt = await client.query(
+      `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
+       VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id`,
+      [companyId, userId, canonicalApprovalId, confirmation],
+    );
+  } catch (error) {
+    if (error && typeof error === "object" && (error as { code?: string }).code === "54000") {
+      throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+    }
+    throw error;
+  }
   if (!receipt.rowCount) {
     throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
   }

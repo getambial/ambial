@@ -65,8 +65,12 @@ export async function recordExpenses(
     userId,
     rawApprovalId,
     confirmation,
+    "raw",
   );
   if (claim === "replay") return;
+  if (claim === "invalid") {
+    throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  }
   if (claim === "conflict") {
     throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
   }

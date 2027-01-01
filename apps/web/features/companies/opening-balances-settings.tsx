@@ -142,10 +142,6 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
         changed: true,
       };
     }
-    const removedIds =
-      history.current && history.current.id !== incoming.id
-        ? { ...history.removedIds, [history.current.id]: true as const }
-        : history.removedIds;
     return {
       effective: incoming,
       nextHistory: {
@@ -153,7 +149,7 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
           ...history.highestRevisionById,
           [incoming.id]: Math.max(highest, incoming.revision),
         },
-        removedIds,
+        removedIds: history.removedIds,
         current: incoming,
         pendingLocal: false,
       },
@@ -177,7 +173,7 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
     effective: null,
     nextHistory: {
       highestRevisionById: history.highestRevisionById,
-      removedIds: { ...history.removedIds, [history.current.id]: true },
+      removedIds: history.removedIds,
       current: null,
       pendingLocal: false,
     },
@@ -231,6 +227,7 @@ function WalletOpeningRow({
   lockDate,
   canEdit,
   onChanged,
+  onSnapshotVersion,
 }: {
   companyId: string;
   wallet: SuggestedWalletOpening;
@@ -238,6 +235,7 @@ function WalletOpeningRow({
   lockDate: string | null;
   canEdit: boolean;
   onChanged: (message: string) => void;
+  onSnapshotVersion: (version: number) => void;
 }) {
   const id = useId();
   const router = useRouter();
@@ -354,6 +352,9 @@ function WalletOpeningRow({
           amount: moneyDecimal(deserializeMoney(savedBalance.amount)),
         };
         setHistory((current) => recordLocalSave(current, savedBalance));
+        if (savedBalance.snapshotVersion !== undefined) {
+          onSnapshotVersion(savedBalance.snapshotVersion);
+        }
         setSeenServerKey(snapshotIdentity(next));
         setBaseSnapshot(next);
         setDate(next.asOfDate);
@@ -387,6 +388,9 @@ function WalletOpeningRow({
           amount: "",
         };
         setHistory((current) => recordLocalRemove(current, removedId));
+        if (result.snapshotVersion !== undefined) {
+          onSnapshotVersion(result.snapshotVersion);
+        }
         setSeenServerKey(snapshotIdentity(cleared));
         setBaseSnapshot(cleared);
         setDate(cleared.asOfDate);
@@ -535,8 +539,33 @@ export function OpeningBalancesSettings({
     directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const [notice, setNotice] = useState("");
-  const defaultDlDate = data.wallets[0]
-    ? previousDay(data.wallets[0].earliestDate)
+  const [acceptedData, setAcceptedData] = useState<OpeningBalancesData>(data);
+  const [minSnapshotVersion, setMinSnapshotVersion] = useState<number>(data.snapshotVersion ?? -1);
+  const incomingVersion = data.snapshotVersion;
+  // Discard out-of-order server snapshots older than the highest authoritative company
+  // opening_balance_version we have already observed or received from a local save/delete.
+  const effectiveData =
+    incomingVersion !== undefined && incomingVersion < minSnapshotVersion ? acceptedData : data;
+
+  useEffect(() => {
+    if (incomingVersion === undefined) {
+      setAcceptedData(data);
+      return;
+    }
+    if (incomingVersion >= minSnapshotVersion) {
+      setAcceptedData(data);
+      if (incomingVersion > minSnapshotVersion) {
+        setMinSnapshotVersion(incomingVersion);
+      }
+    }
+  }, [data, incomingVersion, minSnapshotVersion]);
+
+  const recordSnapshotVersion = (version: number) => {
+    setMinSnapshotVersion((current) => Math.max(current, version));
+  };
+
+  const defaultDlDate = effectiveData.wallets[0]
+    ? previousDay(effectiveData.wallets[0].earliestDate)
     : new Date().toISOString().slice(0, 10);
   const [dlCurrency, setDlCurrency] = useState<Currency>(company.reportingCurrency ?? "GBP");
   const [dlPending, setDlPending] = useState(false);
@@ -547,17 +576,17 @@ export function OpeningBalancesSettings({
     Record<string, TargetHistory<DirectorLoanBalance>>
   >(() => {
     const initial: Record<string, TargetHistory<DirectorLoanBalance>> = {};
-    for (const item of data.balances) {
+    for (const item of effectiveData.balances) {
       if (item.accountKind !== "director-loan") continue;
       initial[directorTargetKey(item.partyId, item.currency)] = createTargetHistory(item);
     }
     return initial;
   });
 
-  const walletBalances = data.balances.filter(
+  const walletBalances = effectiveData.balances.filter(
     (item): item is WalletBalance => item.accountKind === "wallet",
   );
-  const rawDirectorBalances = data.balances.filter(
+  const rawDirectorBalances = effectiveData.balances.filter(
     (item): item is DirectorLoanBalance => item.accountKind === "director-loan",
   );
   // Reconcile incoming director-loan balances against monotonic per-target revision and removal
@@ -570,13 +599,13 @@ export function OpeningBalancesSettings({
 
   useEffect(() => {
     setDirectorHistoryByTarget((current) => {
-      const incoming = data.balances.filter(
+      const incoming = effectiveData.balances.filter(
         (item): item is DirectorLoanBalance => item.accountKind === "director-loan",
       );
       const result = reconcileDirectorTargets(current, incoming);
       return result.changed ? result.nextHistoryByTarget : current;
     });
-  }, [data.balances]);
+  }, [effectiveData.balances]);
 
   function directorSnapshotFor(partyId: string, currency: Currency): OpeningSnapshot {
     const existing = directorBalances.find(
@@ -713,6 +742,9 @@ export function OpeningBalancesSettings({
             savedBalance,
           ),
         }));
+        if (savedBalance.snapshotVersion !== undefined) {
+          recordSnapshotVersion(savedBalance.snapshotVersion);
+        }
         setDlSeenServerKey(`${currentPartyKey}:${dlCurrency}:${snapshotIdentity(nextSnapshot)}`);
         setDlBaseSnapshot(nextSnapshot);
         setDlDate(nextSnapshot.asOfDate);
@@ -744,6 +776,9 @@ export function OpeningBalancesSettings({
             item.id,
           ),
         }));
+        if (result.snapshotVersion !== undefined) {
+          recordSnapshotVersion(result.snapshotVersion);
+        }
         if (dlBaseSnapshot.id === item.id) {
           const cleared: OpeningSnapshot = {
             id: null,
@@ -781,8 +816,8 @@ export function OpeningBalancesSettings({
         {notice && <Feedback tone="success" title={notice} />}
         <div className="grid gap-3">
           <h3 className="text-body font-medium">{t("company.walletOpeningBalances")}</h3>
-          {data.wallets.length > 0 ? (
-            data.wallets.map((wallet) => {
+          {effectiveData.wallets.length > 0 ? (
+            effectiveData.wallets.map((wallet) => {
               const saved = walletBalances.find(
                 (item) =>
                   item.provider === wallet.provider &&
@@ -798,6 +833,7 @@ export function OpeningBalancesSettings({
                   lockDate={lockDate}
                   canEdit={canManageOpeningBalances}
                   onChanged={setNotice}
+                  onSnapshotVersion={recordSnapshotVersion}
                 />
               );
             })

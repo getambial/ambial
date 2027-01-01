@@ -271,10 +271,8 @@ it("freezes the target category if parent selection changes mid-confirmation, an
       category={{ id: "hosting", name: "Hosting" }}
     />,
   );
-  const confirmButton = screen.getByRole("button", {
-    name: "Change category",
-  }) as HTMLButtonElement;
-  expect(confirmButton.disabled).toBe(true);
-  fireEvent.click(confirmButton);
+  expect(screen.queryByRole("button", { name: "Change category" })).toBeNull();
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
   expect(change).not.toHaveBeenCalled();
 });

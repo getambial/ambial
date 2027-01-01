@@ -19,7 +19,7 @@ import {
 import { createMoney, type Currency, moneyDecimal, parseMoney } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
 import { Ban, Copy, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
-import { type MouseEvent, useId, useState } from "react";
+import { type MouseEvent, useEffect, useId, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -160,6 +160,29 @@ export function InvoiceDetail({
       record.id === voidTarget.id &&
       record.version === voidTarget.version,
   );
+
+  // Permanently clear confirmation state and consent if the underlying invoice changes status,
+  // version, or lock eligibility so a delayed earlier snapshot can never reopen a stale dialog.
+  useEffect(() => {
+    if (confirmation && !canIssueNow) {
+      setConfirmation(null);
+    }
+  }, [confirmation, canIssueNow]);
+  useEffect(() => {
+    if (creditTarget && !canCreditNow) {
+      setCreditTarget(null);
+      setCreditConfirmed(false);
+      setCreditReason("");
+      setCreditError("");
+    }
+  }, [creditTarget, canCreditNow]);
+  useEffect(() => {
+    if (voidTarget && !canVoidNow) {
+      setVoidTarget(null);
+      setVoidReason("");
+      setVoidError("");
+    }
+  }, [voidTarget, canVoidNow]);
   const currency = invoiceCurrency(invoice);
   const draftCurrency = invoiceCurrency(terms);
   const amount = parseMoney(invoice.amount, currency);

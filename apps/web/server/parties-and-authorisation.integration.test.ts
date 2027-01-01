@@ -2016,23 +2016,81 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     }
   });
 
-  it("enforces production AMBIAL_SECRET preview signing, blocks replay of reversed loans/repayments, prevents batch cache collisions, and protects replacement opening balances", async () => {
-    const owner = await seedUser(db, "Hardening Owner", "hardening-owner");
+  it("prevents batch counterparty cache collisions between omitted and invalid explicit partyId", async () => {
+    const owner = await seedUser(db, "Hardening Cache Owner", "hardening-cache-owner");
     const companies = companyStore(db);
     const statements = statementStore(db);
     const loans = directorLoanStore(db);
-    const openingBalances = openingBalanceStore(db);
-    const parties = partyStore(db);
 
-    const co = await companies.createCompany(owner, "Hardening Ltd", {
+    const co = await companies.createCompany(owner, "Hardening Cache Ltd", {
       countryCode: "GB",
       businessType: "uk-ltd",
     });
-    const ownerParty = must(
-      (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
-      "owner party",
-    );
 
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-05-02",
+        id: "hd-adv-2",
+        type: "TOPUP",
+        desc: "Advance 2",
+        amount: "50.00",
+        balance: "150.00",
+      },
+      {
+        date: "2026-05-03",
+        id: "hd-adv-3",
+        type: "TOPUP",
+        desc: "Advance 3",
+        amount: "60.00",
+        balance: "210.00",
+      },
+    ]);
+    const prev = await statements.preview(owner, co.id, csv);
+    await statements.confirm(owner, co.id, csv, prev.fileHash);
+    const txs = await statements.listTransactions(owner, co.id);
+    const tx = (src: string) =>
+      must(
+        txs.find((r) => r.transactionId === src),
+        src,
+      );
+
+    // Batch counterparty cache collision: explicitly sort by DB transaction ID so
+    // the omitted-party item ALWAYS runs before the invalid explicit "__default__" item!
+    const adv2 = tx("hd-adv-2");
+    const adv3 = tx("hd-adv-3");
+    const [firstById, secondById] = [adv2, adv3].sort((a, b) => a.id.localeCompare(b.id));
+    if (!firstById || !secondById) throw new Error("Expected sorted batch fixtures");
+    await expect(
+      loans.recordDirectorLoans(owner, co.id, [
+        {
+          transactionId: firstById.id,
+          evidenceHash: firstById.evidenceHash,
+          approvalId: randomUUID(),
+        },
+        {
+          transactionId: secondById.id,
+          evidenceHash: secondById.evidenceHash,
+          approvalId: randomUUID(),
+          partyId: "__default__",
+        },
+      ]),
+    ).rejects.toMatchObject({ code: "validation" });
+    const collidedCount = await db.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM director_loan_advance WHERE company_id = $1 AND transaction_id = ANY($2::text[])",
+      [co.id, [adv2.id, adv3.id]],
+    );
+    expect(collidedCount.rows[0]?.count).toBe(0);
+  });
+
+  it("blocks replay of reversed single and bulk director-loan advances while allowing fresh approvals", async () => {
+    const owner = await seedUser(db, "Hardening Loan Replay Owner", "hardening-loan-replay");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const co = await companies.createCompany(owner, "Hardening Loan Replay Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
     const csv = makeRevolutCsv([
       {
         date: "2026-05-01",
@@ -2058,14 +2116,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         amount: "60.00",
         balance: "210.00",
       },
-      {
-        date: "2026-05-04",
-        id: "hd-rep-1",
-        type: "TRANSFER",
-        desc: "Repayment 1",
-        amount: "-40.00",
-        balance: "170.00",
-      },
     ]);
     const prev = await statements.preview(owner, co.id, csv);
     await statements.confirm(owner, co.id, csv, prev.fileHash);
@@ -2075,36 +2125,10 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         txs.find((r) => r.transactionId === src),
         src,
       );
-
-    // 1) Batch counterparty cache collision (M3 / L3): explicitly sort by DB transaction ID so
-    //    the omitted-party item ALWAYS runs before the invalid explicit "__default__" item!
+    const adv1 = tx("hd-adv-1");
     const adv2 = tx("hd-adv-2");
     const adv3 = tx("hd-adv-3");
-    const [firstById, secondById] = [adv2, adv3].sort((a, b) => a.id.localeCompare(b.id));
-    if (!firstById || !secondById) throw new Error("Expected sorted batch fixtures");
-    await expect(
-      loans.recordDirectorLoans(owner, co.id, [
-        {
-          transactionId: firstById.id,
-          evidenceHash: firstById.evidenceHash,
-          approvalId: randomUUID(),
-        },
-        {
-          transactionId: secondById.id,
-          evidenceHash: secondById.evidenceHash,
-          approvalId: randomUUID(),
-          partyId: "__default__",
-        },
-      ]),
-    ).rejects.toMatchObject({ code: "validation" });
-    const collidedCount = await db.query<{ count: number }>(
-      "SELECT count(*)::int AS count FROM director_loan_advance WHERE company_id = $1 AND transaction_id = ANY($2::text[])",
-      [co.id, [adv2.id, adv3.id]],
-    );
-    expect(collidedCount.rows[0]?.count).toBe(0);
 
-    // 2) Replaying a reversed single advance or bulk advance MUST reject with conflict (H3):
-    const adv1 = tx("hd-adv-1");
     const singleApprovalId = randomUUID();
     await loans.recordDirectorLoan(owner, co.id, {
       transactionId: adv1.id,
@@ -2163,9 +2187,51 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       [co.id, adv2.id],
     );
     expect(adv2ActiveAfterReplay.rowCount).toBe(0);
+  });
 
-    // 3) Production preview signing (H1) & replay of reversed repayment (H3):
-    const rep1 = tx("hd-rep-1");
+  it("enforces production AMBIAL_SECRET preview signing and blocks replay of reversed director-loan repayments", async () => {
+    const owner = await seedUser(db, "Hardening Preview Owner", "hardening-preview-owner");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const co = await companies.createCompany(owner, "Hardening Preview Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-05-01",
+        id: "hd-prev-adv-1",
+        type: "TOPUP",
+        desc: "Advance 1",
+        amount: "100.00",
+        balance: "100.00",
+      },
+      {
+        date: "2026-05-04",
+        id: "hd-rep-1",
+        type: "TRANSFER",
+        desc: "Repayment 1",
+        amount: "-40.00",
+        balance: "60.00",
+      },
+    ]);
+    const prev = await statements.preview(owner, co.id, csv);
+    await statements.confirm(owner, co.id, csv, prev.fileHash);
+    const txs = await statements.listTransactions(owner, co.id);
+    const adv = must(
+      txs.find((r) => r.transactionId === "hd-prev-adv-1"),
+      "hd-prev-adv-1",
+    );
+    await loans.recordDirectorLoan(owner, co.id, {
+      transactionId: adv.id,
+      evidenceHash: adv.evidenceHash,
+      approvalId: randomUUID(),
+    });
+    const rep1 = must(
+      txs.find((r) => r.transactionId === "hd-rep-1"),
+      "hd-rep-1",
+    );
     const env = process.env as Record<string, string | undefined>;
     const savedNodeEnv = env.NODE_ENV;
     const savedAmbialSecret = env.AMBIAL_SECRET;
@@ -2245,9 +2311,27 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       if (savedAmbialSecret === undefined) delete env.AMBIAL_SECRET;
       else env.AMBIAL_SECRET = savedAmbialSecret;
     }
+  });
 
-    // 4) Delete + recreate replacement opening balance MUST reject stale expectedId (M1) AND
-    //    identical retries of successful updates MUST succeed idempotently (L3) for BOTH wallet and director-loan!
+  it("protects replacement opening balances, preserves durable operationId across deletion, and increments snapshotVersion monotonically", async () => {
+    const owner = await seedUser(db, "Hardening Opening Owner", "hardening-opening-owner");
+    const companies = companyStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const parties = partyStore(db);
+    const co = await companies.createCompany(owner, "Hardening Opening Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const ownerParty = must(
+      (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
+      "owner party",
+    );
+
+    const initialLoad = await openingBalances.loadOpeningBalances(owner, co.id);
+    expect(initialLoad.snapshotVersion).toBe(0);
+
+    // Delete + recreate replacement opening balance MUST reject stale expectedId AND
+    // identical retries of successful updates MUST succeed idempotently for BOTH wallet and director-loan!
     const walletV1 = await openingBalances.saveOpeningBalance(owner, co.id, {
       accountKind: "wallet",
       provider: "revolut",
@@ -2257,7 +2341,14 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       asOfDate: "2026-04-30",
       operationId: randomUUID(),
     });
-    await openingBalances.deleteOpeningBalance(owner, co.id, walletV1.id, walletV1.revision);
+    expect(walletV1.snapshotVersion).toBe(1);
+    const delWalletV1 = await openingBalances.deleteOpeningBalance(
+      owner,
+      co.id,
+      walletV1.id,
+      walletV1.revision,
+    );
+    expect(delWalletV1.snapshotVersion).toBe(2);
     const walletReplacement = await openingBalances.saveOpeningBalance(owner, co.id, {
       accountKind: "wallet",
       provider: "revolut",
@@ -2435,19 +2526,16 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     expect(usdLoansAfterReplay).toEqual([]);
   });
 
-  it("serialises concurrent approvalId reuse across disjoint transactions and protects replacement expense and invoice-match classifications", async () => {
+  it("serialises concurrent approvalId reuse across disjoint loan advances on the approval primary key", async () => {
     const owner = await seedUser(db, "Hardening Owner 2", "hardening-owner-2");
     const companies = companyStore(db);
     const statements = statementStore(db);
     const loans = directorLoanStore(db);
-    const openingBalances = openingBalanceStore(db);
     const co = await companies.createCompany(owner, "Hardening Concurrency Ltd", {
       countryCode: "GB",
       businessType: "uk-ltd",
     });
 
-    // 6) Concurrent approvalId reuse across disjoint transactions serialises cleanly on PK (M3)
-    //    AND invoice-match / bank-expense reversals protect replacement classifications (H2)!
     const csv2 = makeRevolutCsv([
       {
         date: "2026-05-10",
@@ -2464,22 +2552,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         desc: "Disjoint 2",
         amount: "35.00",
         balance: "235.00",
-      },
-      {
-        date: "2026-05-12",
-        id: "hd-inv-pay",
-        type: "TOPUP",
-        desc: "Customer deposit",
-        amount: "250.00",
-        balance: "485.00",
-      },
-      {
-        date: "2026-05-13",
-        id: "hd-exp-pay",
-        type: "CARD_PAYMENT",
-        desc: "Supplier charge",
-        amount: "-45.00",
-        balance: "440.00",
       },
     ]);
     const prev2 = await statements.preview(owner, co.id, csv2);
@@ -2577,8 +2649,37 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       evidenceHash: d1.evidenceHash,
       approvalId: sharedApprovalId,
     });
+  });
 
-    // Missing/blank operationId on authoritative opening balance save MUST be rejected (M2):
+  it("rejects blank opening-balance operationId and protects replacement invoice-match classifications by matchId", async () => {
+    const owner = await seedUser(db, "Hardening Match Owner", "hardening-match-owner");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const co = await companies.createCompany(owner, "Hardening Match Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const csv2 = makeRevolutCsv([
+      {
+        date: "2026-05-12",
+        id: "hd-inv-pay",
+        type: "TOPUP",
+        desc: "Customer deposit",
+        amount: "250.00",
+        balance: "485.00",
+      },
+    ]);
+    const prev2 = await statements.preview(owner, co.id, csv2);
+    await statements.confirm(owner, co.id, csv2, prev2.fileHash);
+    const txs2 = await statements.listTransactions(owner, co.id);
+    const tx2 = (src: string) =>
+      must(
+        txs2.find((r) => r.transactionId === src),
+        src,
+      );
+
+    // Missing/blank operationId on authoritative opening balance save MUST be rejected:
     await expect(
       openingBalances.saveOpeningBalance(owner, co.id, {
         accountKind: "wallet",
@@ -2591,8 +2692,8 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     ).rejects.toMatchObject({ code: "validation" });
 
-    // Invoice-match reversal targeting matchId leaves replacement match B paid (H2) AND
-    // replaying the original reversed match approvalId MUST reject without re-matching invoice A (H1)!
+    // Invoice-match reversal targeting matchId leaves replacement match B paid AND
+    // replaying the original reversed match approvalId MUST reject without re-matching invoice A!
     const invoices = invoiceStore(db);
     const payments = paymentStore(db);
     const seller = {
@@ -2695,9 +2796,75 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       invPayTx.id,
     );
 
+    // Reverse match B -> rematch the SAME invoice A under fresh approvalId -> retrying original
+    // matchAApprovalId MUST REJECT because active matchId differs from original matchAId!
+    const matchBId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === invPayTx.id)
+        ?.matchedInvoice?.matchId,
+      "match B id",
+    );
+    await payments.reversePaymentMatch(owner, co.id, {
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      matchId: matchBId,
+      reason: "Switching back to invoice A",
+    });
+    const rematchAApprovalId = randomUUID();
+    await payments.matchPayment(owner, co.id, {
+      approvalId: rematchAApprovalId,
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      invoiceId: invA.id,
+      invoiceVersion: invA.version,
+    });
+    await expect(
+      payments.matchPayment(owner, co.id, {
+        approvalId: matchAApprovalId,
+        transactionId: invPayTx.id,
+        evidenceHash: invPayTx.evidenceHash,
+        invoiceId: invA.id,
+        invoiceVersion: invA.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await payments.matchPayment(owner, co.id, {
+      approvalId: rematchAApprovalId,
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      invoiceId: invA.id,
+      invoiceVersion: invA.version,
+    });
+  });
+
+  it("protects replacement bank expenses by approvalGeneration across reversals, category changes, and retries", async () => {
+    const owner = await seedUser(db, "Hardening Exp Gen Owner", "hardening-exp-gen");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const co = await companies.createCompany(owner, "Hardening Exp Gen Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const csvExp = makeRevolutCsv([
+      {
+        date: "2026-05-13",
+        id: "hd-exp-pay",
+        type: "CARD_PAYMENT",
+        desc: "Supplier charge",
+        amount: "-45.00",
+        balance: "440.00",
+      },
+    ]);
+    const prevExp = await statements.preview(owner, co.id, csvExp);
+    await statements.confirm(owner, co.id, csvExp, prevExp.fileHash);
+    const txsExp = await statements.listTransactions(owner, co.id);
+    const tx2 = (src: string) =>
+      must(
+        txsExp.find((r) => r.transactionId === src),
+        src,
+      );
+
     // Bank-expense reversal targeting approvalGeneration leaves reapproved generation 2 active,
-    // replaying original expense approvalId after reversal MUST reject (H1), and stale category
-    // change targeting generation 1 MUST NOT modify generation 2 (H2)!
+    // replaying original expense approvalId after reversal MUST reject, and stale category
+    // change targeting generation 1 MUST NOT modify generation 2!
     const expenses = expenseStore(db);
     const treatments = bankTreatmentStore(db);
     const cats = (await categoryStore(db).loadCategories(owner, co.id)).items;
@@ -2823,45 +2990,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         categoryName: officeCat.name,
       }),
     ).rejects.toMatchObject({ code: "conflict" });
-
-    // M1: Reverse match B -> rematch the SAME invoice A under fresh approvalId -> retrying original
-    // matchAApprovalId MUST REJECT because active matchId differs from original matchAId!
-    const matchBId = must(
-      (await statements.listTransactions(owner, co.id)).find((r) => r.id === invPayTx.id)
-        ?.matchedInvoice?.matchId,
-      "match B id",
-    );
-    await payments.reversePaymentMatch(owner, co.id, {
-      transactionId: invPayTx.id,
-      evidenceHash: invPayTx.evidenceHash,
-      matchId: matchBId,
-      reason: "Switching back to invoice A",
-    });
-    const rematchAApprovalId = randomUUID();
-    await payments.matchPayment(owner, co.id, {
-      approvalId: rematchAApprovalId,
-      transactionId: invPayTx.id,
-      evidenceHash: invPayTx.evidenceHash,
-      invoiceId: invA.id,
-      invoiceVersion: invA.version,
-    });
-    await expect(
-      payments.matchPayment(owner, co.id, {
-        approvalId: matchAApprovalId,
-        transactionId: invPayTx.id,
-        evidenceHash: invPayTx.evidenceHash,
-        invoiceId: invA.id,
-        invoiceVersion: invA.version,
-      }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    // Exact retry of the active rematch approvalId still succeeds idempotently!
-    await payments.matchPayment(owner, co.id, {
-      approvalId: rematchAApprovalId,
-      transactionId: invPayTx.id,
-      evidenceHash: invPayTx.evidenceHash,
-      invoiceId: invA.id,
-      invoiceVersion: invA.version,
-    });
   });
 
   it("orders concurrent NFC/NFD batch loan approval IDs deterministically without deadlocks", async () => {
@@ -3534,8 +3662,29 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     const loneSurrogate = "bad-\uD800-key";
     const nulKey = "bad-\u0000-key";
     const over120Key = "x".repeat(121);
+    const over120EmojiKey = "\u{1F9FE}".repeat(121);
+    const exact120EmojiKey = "\u{1F9FE}".repeat(120);
+    const oversizedIndexKey = Array.from({ length: 96 }, () => randomUUID()).join("");
 
-    for (const badKey of [loneSurrogate, nulKey]) {
+    // L1: 120 Unicode code points (240 UTF-16 code units) MUST be accepted to match PostgreSQL length().
+    await expenses.recordExpense(owner, co.id, {
+      approvalId: ` ${exact120EmojiKey} `,
+      transactionId: expTx.id,
+      evidenceHash: expTx.evidenceHash,
+      category: officeCat.id,
+      categoryName: officeCat.name,
+    });
+    // Exact DB constraint blocks direct padded inserts into the 4 new 0040 receipt tables.
+    await expect(
+      db.query(
+        `INSERT INTO statement_expense_approval (company_id, approved_by, approval_id, confirmation)
+         VALUES ($1, $2, ' padded-db-key ', '{}'::jsonb)`,
+        [co.id, owner],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    // L2: Oversized fresh keys exceeding PostgreSQL B-tree index limits MUST surface domain validation (never 54000).
+    for (const badKey of [loneSurrogate, nulKey, oversizedIndexKey]) {
       await expect(
         expenses.recordExpenses(owner, co.id, {
           approvalId: badKey,
@@ -3575,6 +3724,8 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
           ],
         }),
       ).rejects.toMatchObject({ code: "validation" });
+    }
+    for (const badKey of [loneSurrogate, nulKey]) {
       await expect(
         personal.recordPersonalExpense(owner, co.id, {
           approvalId: badKey,
@@ -3589,9 +3740,9 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       ).rejects.toMatchObject({ code: "validation" });
     }
 
-    // All 4 receipt tables introduced in migration 0040 enforce <= 120 trimmed chars at domain validation
+    // All 4 receipt tables introduced in migration 0040 enforce <= 120 Unicode code points at domain validation
     // (returning domain "validation" errors rather than leaking PostgreSQL 23514 check violations).
-    for (const badKey of [loneSurrogate, nulKey, over120Key]) {
+    for (const badKey of [loneSurrogate, nulKey, over120Key, over120EmojiKey]) {
       await expect(
         loans.recordDirectorLoan(owner, co.id, {
           transactionId: topupTx.id,
@@ -4537,6 +4688,136 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     } finally {
       await catDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${catSchema} CASCADE`);
+    }
+  });
+
+  it("replays padded bank-rule retries against a canonical bank-rule receipt even when a pre-0040 padded manual receipt coexists", async () => {
+    const coexistSchema = `test_coexist_br_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const coexistDb = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${coexistSchema}`,
+    });
+    try {
+      await admin.query(`CREATE SCHEMA ${coexistSchema}`);
+      await coexistDb.query(
+        `CREATE TABLE ambial_migration (
+           name text PRIMARY KEY,
+           checksum text NOT NULL,
+           applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`,
+      );
+      const migrationsDir = new URL("../migrations/", import.meta.url);
+      const files = (await readdir(migrationsDir))
+        .filter((file) => file.endsWith(".sql") && file < "0040-")
+        .sort();
+      for (const file of files) {
+        const sql = await readFile(new URL(file, migrationsDir), "utf8");
+        await coexistDb.query(sql);
+        await coexistDb.query("INSERT INTO ambial_migration (name, checksum) VALUES ($1, $2)", [
+          file,
+          createHash("sha256").update(sql).digest("hex"),
+        ]);
+      }
+
+      const founder = await seedUser(coexistDb, "Coexist Owner", "coexist-br");
+      const coId = randomUUID();
+      await coexistDb.query(
+        `INSERT INTO company (id, name, country_code, business_type)
+         VALUES ($1, 'Coexist BR Ltd', 'GB', 'uk-ltd')`,
+        [coId],
+      );
+      await coexistDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [coId, founder],
+      );
+      await coexistDb.query(
+        `INSERT INTO company_expense_category (company_id, id, name, description, group_key, position)
+         VALUES ($1, 'office', 'Office', 'Office', 'operating', 0)`,
+        [coId],
+      );
+      const txManual = randomUUID();
+      const txRule = randomUUID();
+      const ruleId = randomUUID();
+      await coexistDb.query(
+        `INSERT INTO statement_transaction (
+           id, company_id, provider, account, currency, source_id, completed_date,
+           row_number, evidence, evidence_hash, source_file_hash, imported_by
+         ) VALUES
+           ($1, $3, 'revolut', 'Main GBP', 'GBP', 'src-m', '2026-04-05', 1, '{}'::jsonb, 'hash-m', 'fh-m', $4),
+           ($2, $3, 'revolut', 'Main GBP', 'GBP', 'src-r', '2026-04-06', 2, '{}'::jsonb, 'hash-r', 'fh-r', $4)`,
+        [txManual, txRule, coId, founder],
+      );
+      const manualConfirmation = JSON.stringify({
+        transactions: [{ transactionId: txManual, evidenceHash: "hash-m" }],
+        category: "office",
+        categoryName: "Office",
+        expenseDescription: null,
+      });
+      const bankRuleConfirmation = JSON.stringify({
+        kind: "bank-rule-batch",
+        items: [
+          {
+            transactionId: txRule,
+            evidenceHash: "hash-r",
+            ruleId,
+            category: "office",
+            categoryName: "Office",
+            expenseDescription: null,
+          },
+        ],
+      });
+      await coexistDb.query(
+        `INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation)
+         VALUES
+           ($1, $2, ' legacy-batch ', $3::jsonb),
+           ($1, $2, 'legacy-batch', $4::jsonb)`,
+        [coId, founder, manualConfirmation, bankRuleConfirmation],
+      );
+
+      await migrate(coexistDb);
+      const rules = bankRuleStore(coexistDb);
+      const expenses = expenseStore(coexistDb);
+
+      // Bank-rule retry with padded OR trimmed key MUST match the canonical bank-rule receipt cleanly!
+      expect(
+        await rules.applyBankRuleBatch(founder, coId, {
+          approvalId: " legacy-batch ",
+          items: [
+            {
+              transactionId: txRule,
+              evidenceHash: "hash-r",
+              ruleId,
+              category: "office",
+              categoryName: "Office",
+            },
+          ],
+        }),
+      ).toEqual({ recordedCount: 1 });
+      expect(
+        await rules.applyBankRuleBatch(founder, coId, {
+          approvalId: "legacy-batch",
+          items: [
+            {
+              transactionId: txRule,
+              evidenceHash: "hash-r",
+              ruleId,
+              category: "office",
+              categoryName: "Office",
+            },
+          ],
+        }),
+      ).toEqual({ recordedCount: 1 });
+
+      // Manual retry with exact padded key STILL matches the manual receipt cleanly!
+      await expenses.recordExpenses(founder, coId, {
+        approvalId: " legacy-batch ",
+        category: "office",
+        categoryName: "Office",
+        transactions: [{ transactionId: txManual, evidenceHash: "hash-m" }],
+      });
+    } finally {
+      await coexistDb.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${coexistSchema} CASCADE`);
     }
   });
 });
