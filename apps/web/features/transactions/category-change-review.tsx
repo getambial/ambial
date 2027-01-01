@@ -252,7 +252,10 @@ export function CategoryChangeDialog({
       });
       if ("error" in result) {
         setError(result.error);
-        setStale(result.stale === true);
+        if (result.stale === true) {
+          setStale(true);
+          setConfirmed(false);
+        }
       } else {
         onChanged(changedCount);
         router.refresh();

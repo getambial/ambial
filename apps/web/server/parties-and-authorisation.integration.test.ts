@@ -3674,14 +3674,62 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       category: officeCat.id,
       categoryName: officeCat.name,
     });
-    // Exact DB constraint blocks direct padded inserts into the 4 new 0040 receipt tables.
-    await expect(
-      db.query(
-        `INSERT INTO statement_expense_approval (company_id, approved_by, approval_id, confirmation)
-         VALUES ($1, $2, ' padded-db-key ', '{}'::jsonb)`,
-        [co.id, owner],
-      ),
-    ).rejects.toMatchObject({ code: "23514" });
+    // Exact DB constraints on all 4 new 0040 receipt tables MUST accept valid boundary 'v' keys
+    // (proving \u000B is vertical tab, not literal 'v') and reject both space- and vertical-tab-padded keys!
+    const validBoundaryVKey = "valid-key-v";
+    const verticalTabPaddedKey = "\u000Bvt-key\u000B";
+    await db.query(
+      `INSERT INTO statement_expense_approval (company_id, approved_by, approval_id, confirmation)
+       VALUES ($1, $2, $3, '{}'::jsonb)`,
+      [co.id, owner, validBoundaryVKey],
+    );
+    await db.query(
+      `INSERT INTO director_loan_advance_approval (company_id, approved_by, approval_id, confirmation)
+       VALUES ($1, $2, $3, '{}'::jsonb)`,
+      [co.id, owner, validBoundaryVKey],
+    );
+    await db.query(
+      `INSERT INTO invoice_payment_match_approval (company_id, approved_by, approval_id, confirmation)
+       VALUES ($1, $2, $3, '{}'::jsonb)`,
+      [co.id, owner, validBoundaryVKey],
+    );
+    await db.query(
+      `INSERT INTO company_opening_balance_operation
+         (company_id, recorded_by, operation_id, request_fingerprint, balance_id, resulting_revision)
+       VALUES ($1, $2, $3, '{}'::jsonb, $4, 1)`,
+      [co.id, owner, validBoundaryVKey, randomUUID()],
+    );
+    for (const paddedKey of [" padded-db-key ", verticalTabPaddedKey]) {
+      await expect(
+        db.query(
+          `INSERT INTO statement_expense_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, '{}'::jsonb)`,
+          [co.id, owner, paddedKey],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+      await expect(
+        db.query(
+          `INSERT INTO director_loan_advance_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, '{}'::jsonb)`,
+          [co.id, owner, paddedKey],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+      await expect(
+        db.query(
+          `INSERT INTO invoice_payment_match_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, '{}'::jsonb)`,
+          [co.id, owner, paddedKey],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+      await expect(
+        db.query(
+          `INSERT INTO company_opening_balance_operation
+             (company_id, recorded_by, operation_id, request_fingerprint, balance_id, resulting_revision)
+           VALUES ($1, $2, $3, '{}'::jsonb, $4, 1)`,
+          [co.id, owner, paddedKey, randomUUID()],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    }
 
     // L2: Oversized fresh keys exceeding PostgreSQL B-tree index limits MUST surface domain validation (never 54000).
     for (const badKey of [loneSurrogate, nulKey, oversizedIndexKey]) {

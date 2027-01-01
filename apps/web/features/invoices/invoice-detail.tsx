@@ -176,6 +176,12 @@ export function InvoiceDetail({
       setCreditError("");
     }
   }, [creditTarget, canCreditNow]);
+  const creditDateLocked = Boolean(lockDate && creditDate && isDateLocked(creditDate, lockDate));
+  useEffect(() => {
+    if (creditDateLocked && creditConfirmed) {
+      setCreditConfirmed(false);
+    }
+  }, [creditDateLocked, creditConfirmed]);
   useEffect(() => {
     if (voidTarget && !canVoidNow) {
       setVoidTarget(null);
@@ -731,7 +737,7 @@ export function InvoiceDetail({
                 type="checkbox"
                 className="mt-1 accent-foreground"
                 checked={creditConfirmed}
-                disabled={creditPending}
+                disabled={creditPending || creditDateLocked}
                 onChange={(event) => setCreditConfirmed(event.currentTarget.checked)}
               />
               {t("invoices.creditNoteConsent", {
@@ -739,10 +745,10 @@ export function InvoiceDetail({
                 companyName,
               })}
             </label>
-            {lockDate && creditDate && isDateLocked(creditDate, lockDate) ? (
+            {creditDateLocked ? (
               <Feedback
                 tone="warning"
-                title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+                title={t("company.lockDateBannerTitle", { date: formatDate(lockDate ?? "") })}
               />
             ) : null}
             {creditError ? (
@@ -763,7 +769,7 @@ export function InvoiceDetail({
                   !creditConfirmed ||
                   !creditReason.trim() ||
                   !creditDate ||
-                  Boolean(lockDate && isDateLocked(creditDate, lockDate))
+                  creditDateLocked
                 }
                 onClick={async () => {
                   const trimmed = creditReason.trim();
@@ -773,7 +779,7 @@ export function InvoiceDetail({
                     !creditDate ||
                     !creditConfirmed ||
                     creditPending ||
-                    (lockDate && isDateLocked(creditDate, lockDate))
+                    creditDateLocked
                   )
                     return;
                   if (!actions.issueCreditNote) return;

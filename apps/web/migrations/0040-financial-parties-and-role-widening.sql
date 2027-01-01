@@ -76,7 +76,7 @@ CREATE TABLE director_loan_advance_approval (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   approved_by text NOT NULL REFERENCES "user"(id),
   approval_id text NOT NULL CHECK (
-    approval_id = btrim(approval_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    approval_id = btrim(approval_id, E' \t\n\r\u000B\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
     AND length(approval_id) BETWEEN 1 AND 120
   ),
   confirmation jsonb NOT NULL,
@@ -234,7 +234,7 @@ CREATE TABLE company_opening_balance_operation (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   recorded_by text NOT NULL REFERENCES "user"(id),
   operation_id text NOT NULL CHECK (
-    operation_id = btrim(operation_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    operation_id = btrim(operation_id, E' \t\n\r\u000B\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
     AND length(operation_id) BETWEEN 1 AND 120
   ),
   request_fingerprint jsonb NOT NULL,
@@ -311,7 +311,7 @@ CREATE TABLE statement_expense_approval (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   approved_by text NOT NULL REFERENCES "user"(id),
   approval_id text NOT NULL CHECK (
-    approval_id = btrim(approval_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    approval_id = btrim(approval_id, E' \t\n\r\u000B\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
     AND length(approval_id) BETWEEN 1 AND 120
   ),
   confirmation jsonb NOT NULL,
@@ -326,7 +326,7 @@ CREATE TABLE invoice_payment_match_approval (
   company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
   approved_by text NOT NULL REFERENCES "user"(id),
   approval_id text NOT NULL CHECK (
-    approval_id = btrim(approval_id, E' \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
+    approval_id = btrim(approval_id, E' \t\n\r\u000B\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF')
     AND length(approval_id) BETWEEN 1 AND 120
   ),
   confirmation jsonb NOT NULL,

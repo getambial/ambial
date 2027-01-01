@@ -2618,3 +2618,251 @@ it("keeps InvoiceDetail credit-note confirmation closed and cleared if a delayed
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(issueCreditNote).not.toHaveBeenCalled();
 });
+
+it("accepts a remote wallet deletion at a strictly newer snapshotVersion even if the intermediate local save refresh was skipped", async () => {
+  boundary.save.mockReset();
+  boundary.save.mockResolvedValueOnce({
+    data: {
+      id: "ob-wallet-new",
+      accountKind: "wallet",
+      provider: "revolut",
+      account: "Main GBP",
+      currency: "GBP",
+      amount: { currency: "GBP", minorUnits: "30000" },
+      asOfDate: "2026-04-04",
+      revision: 1,
+      snapshotVersion: 3,
+    },
+  });
+  const renderWallet = (data: OpeningBalancesData) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <OpeningBalancesSettings data={data} supportsDirectorLoan={false} />
+    </ShellProvider>
+  );
+  const view = render(renderWallet({ wallets: [wallet], balances: [], snapshotVersion: 2 }));
+  const input = screen.getByLabelText("Opening balance (GBP)") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "300.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+  expect(input.value).toBe("300.00");
+
+  // Skip intermediate v3 catch-up refresh completely; deliver v4 remote deletion directly!
+  view.rerender(renderWallet({ wallets: [wallet], balances: [], snapshotVersion: 4 }));
+  expect(input.value).toBe("");
+});
+
+it("accepts a remote director-loan deletion at a strictly newer snapshotVersion even if the intermediate local save refresh was skipped", async () => {
+  boundary.save.mockReset();
+  boundary.save.mockResolvedValueOnce({
+    data: {
+      id: "ob-dl-new",
+      accountKind: "director-loan",
+      payerUserId: "user-owner",
+      partyId: "party-alice",
+      partyName: "Alice",
+      currency: "GBP",
+      amount: { currency: "GBP", minorUnits: "30000" },
+      asOfDate: "2026-04-04",
+      revision: 1,
+      snapshotVersion: 3,
+    },
+  });
+  const aliceParty = {
+    id: "party-alice",
+    companyId: "studio",
+    kind: "director" as const,
+    displayName: "Alice",
+    linkedUserId: "user-owner",
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const renderDl = (data: OpeningBalancesData) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [aliceParty],
+      }}
+    >
+      <OpeningBalancesSettings data={data} supportsDirectorLoan={true} />
+    </ShellProvider>
+  );
+  const view = render(renderDl({ wallets: [], balances: [], snapshotVersion: 2 }));
+  const input = screen.getByLabelText("Opening balance") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "300.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+  expect(input.value).toBe("300.00");
+
+  // Skip intermediate v3 catch-up refresh completely; deliver v4 remote deletion directly!
+  view.rerender(renderDl({ wallets: [], balances: [], snapshotVersion: 4 }));
+  expect(input.value).toBe("");
+});
+
+it("clears InvoiceDetail credit-note consent when a lock covers the chosen date so a delayed unlocked snapshot cannot submit without reconfirmation", () => {
+  const issueCreditNote = vi.fn();
+  const issuedInvoice = {
+    id: "inv-cn-lock-consent",
+    companyId: "studio",
+    version: 2,
+    number: "INV-0005",
+    shareToken: "tok-cn-lock",
+    voided: null,
+    creditNote: null,
+    createdAt: "2026-04-10T10:00:00.000Z",
+    updatedAt: "2026-04-10T10:00:00.000Z",
+    invoice: {
+      customer: "Acme Client",
+      description: "Design",
+      amount: "100.00",
+      currency: "GBP" as const,
+      issueDate: "2026-04-10",
+      dueDate: "2026-05-10",
+      issuedAt: "2026-04-10T10:00:00.000Z",
+      seller: {
+        name: "Example Studio",
+        addressLine1: "1 High St",
+        addressLine2: "",
+        city: "London",
+        postalCode: "SW1A 1AA",
+        country: "United Kingdom",
+        email: "billing@example.test",
+      },
+    },
+  };
+  const renderInvoice = (lockDate: string | null) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <InvoiceDetail
+        record={issuedInvoice}
+        companyName="Example Studio"
+        customers={[]}
+        seller={issuedInvoice.invoice.seller}
+        actions={{
+          saveDraft: vi.fn(),
+          issue: vi.fn(),
+          saveCustomer: vi.fn(),
+          voidInvoice: vi.fn(),
+          issueCreditNote,
+        }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const view = render(renderInvoice(null));
+  fireEvent.click(screen.getByRole("button", { name: "Issue credit note" }));
+  fireEvent.change(screen.getByLabelText("Credit note date"), { target: { value: "2026-04-19" } });
+  fireEvent.change(screen.getByLabelText("Reason for credit note"), {
+    target: { value: "Discount" },
+  });
+  const checkbox = screen.getByRole("checkbox") as HTMLInputElement;
+  fireEvent.click(checkbox);
+  expect(checkbox.checked).toBe(true);
+
+  // Lock covers selected date -> consent cleared and button disabled; user can still edit date!
+  view.rerender(renderInvoice("2026-04-30"));
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByLabelText("Credit note date") as HTMLInputElement).disabled).toBe(false);
+
+  // Delayed earlier unlocked snapshot arrives -> consent MUST stay cleared and confirm button disabled!
+  view.rerender(renderInvoice(null));
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  const confirmBtn = within(screen.getByRole("dialog")).getByRole("button", {
+    name: "Issue credit note",
+  }) as HTMLButtonElement;
+  expect(confirmBtn.disabled).toBe(true);
+  fireEvent.click(confirmBtn);
+  expect(issueCreditNote).not.toHaveBeenCalled();
+});
+
+it("keeps CategoryChangeDialog permanently stale when an in-flight non-stale error resolves after generation invalidation", async () => {
+  let resolveAction!: (value: { error: string; stale?: boolean }) => void;
+  txActions.changeCategories.mockReset();
+  txActions.changeCategories.mockImplementationOnce(
+    () =>
+      new Promise<{ error: string; stale?: boolean }>((resolve) => {
+        resolveAction = resolve;
+      }),
+  );
+  const baseRow = {
+    id: "tx-gen-deferred",
+    transactionId: "bank-gen-deferred",
+    evidenceHash: "hash-gen-deferred",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "CARD_PAYMENT",
+    completedDate: "2026-04-10",
+    description: "Host 1",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "-5000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "95000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: "office",
+    expenseCategoryName: "Office",
+    expenseCategoryRevision: 0,
+    expenseApprovalGeneration: 1,
+    expenseDescription: null,
+    expenseAmount: { currency: "GBP" as const, minorUnits: "5000" },
+    reviewable: true,
+  };
+  const renderCatDialog = (generation: number) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate: null },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <CategoryChangeDialog
+        companyId="studio"
+        companyName="Example Studio"
+        rows={[{ ...baseRow, expenseApprovalGeneration: generation }]}
+        category={{ id: "payroll", name: "Payroll" }}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onStale={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const view = render(renderCatDialog(1));
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Change category" }));
+  expect(txActions.changeCategories).toHaveBeenCalledTimes(1);
+
+  // Refresh to generation 2, then receive delayed generation 1, THEN resolve the pending non-stale error!
+  view.rerender(renderCatDialog(2));
+  view.rerender(renderCatDialog(1));
+  resolveAction({ error: "Temporary network error" });
+  await waitFor(() => expect(screen.getByText("Temporary network error")).toBeTruthy());
+
+  // Stale invalidation MUST stay monotonic: consent remains unchecked & disabled, button stays gone!
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Change category" })).toBeNull();
+});

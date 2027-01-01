@@ -71,6 +71,8 @@ type TargetHistory<T extends { id: string; revision: number }> = {
   removedIds: Record<string, true>;
   current: T | null;
   pendingLocal: boolean;
+  /** Authoritative snapshotVersion returned by the local mutation, when available. */
+  pendingLocalVersion?: number;
 };
 
 function createTargetHistory<T extends { id: string; revision: number }>(
@@ -87,6 +89,7 @@ function createTargetHistory<T extends { id: string; revision: number }>(
 function recordLocalSave<T extends { id: string; revision: number }>(
   history: TargetHistory<T>,
   saved: T,
+  snapshotVersion?: number,
 ): TargetHistory<T> {
   const previousId = history.current?.id;
   const removedIds =
@@ -101,24 +104,28 @@ function recordLocalSave<T extends { id: string; revision: number }>(
     removedIds,
     current: saved,
     pendingLocal: true,
+    pendingLocalVersion: snapshotVersion,
   };
 }
 
 function recordLocalRemove<T extends { id: string; revision: number }>(
   history: TargetHistory<T>,
   removedId: string,
+  snapshotVersion?: number,
 ): TargetHistory<T> {
   return {
     highestRevisionById: history.highestRevisionById,
     removedIds: { ...history.removedIds, [removedId]: true },
     current: null,
     pendingLocal: true,
+    pendingLocalVersion: snapshotVersion,
   };
 }
 
 function reconcileTargetHistory<T extends { id: string; revision: number }>(
   history: TargetHistory<T>,
   incoming: T | null,
+  incomingSnapshotVersion?: number,
 ): { effective: T | null; nextHistory: TargetHistory<T>; changed: boolean } {
   if (incoming !== null) {
     if (history.removedIds[incoming.id]) {
@@ -138,7 +145,12 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
       }
       return {
         effective: incoming,
-        nextHistory: { ...history, current: incoming, pendingLocal: false },
+        nextHistory: {
+          ...history,
+          current: incoming,
+          pendingLocal: false,
+          pendingLocalVersion: undefined,
+        },
         changed: true,
       };
     }
@@ -152,17 +164,30 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
         removedIds: history.removedIds,
         current: incoming,
         pendingLocal: false,
+        pendingLocalVersion: undefined,
       },
       changed: true,
     };
   }
   if (history.pendingLocal) {
-    if (history.current !== null) {
+    // An authoritative snapshot strictly newer than our acknowledged local mutation supersedes
+    // pending local state, allowing a real remote deletion to clear a saved balance even if the
+    // intermediate catch-up refresh was skipped.
+    const supersededByNewerSnapshot =
+      incomingSnapshotVersion !== undefined &&
+      history.pendingLocalVersion !== undefined &&
+      incomingSnapshotVersion > history.pendingLocalVersion;
+    if (history.current !== null && !supersededByNewerSnapshot) {
       return { effective: history.current, nextHistory: history, changed: false };
     }
     return {
       effective: null,
-      nextHistory: { ...history, pendingLocal: false },
+      nextHistory: {
+        ...history,
+        current: null,
+        pendingLocal: false,
+        pendingLocalVersion: undefined,
+      },
       changed: true,
     };
   }
@@ -176,6 +201,7 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
       removedIds: history.removedIds,
       current: null,
       pendingLocal: false,
+      pendingLocalVersion: undefined,
     },
     changed: true,
   };
@@ -184,6 +210,7 @@ function reconcileTargetHistory<T extends { id: string; revision: number }>(
 function reconcileDirectorTargets(
   historyByTarget: Record<string, TargetHistory<DirectorLoanBalance>>,
   incomingBalances: DirectorLoanBalance[],
+  incomingSnapshotVersion?: number,
 ): {
   balances: DirectorLoanBalance[];
   nextHistoryByTarget: Record<string, TargetHistory<DirectorLoanBalance>>;
@@ -200,7 +227,11 @@ function reconcileDirectorTargets(
   for (const targetKey of allKeys) {
     const existing = historyByTarget[targetKey];
     const current = existing ?? createTargetHistory<DirectorLoanBalance>(null);
-    const reconciled = reconcileTargetHistory(current, incomingByTarget.get(targetKey) ?? null);
+    const reconciled = reconcileTargetHistory(
+      current,
+      incomingByTarget.get(targetKey) ?? null,
+      incomingSnapshotVersion,
+    );
     if (reconciled.effective) balances.push(reconciled.effective);
     if (reconciled.changed || !existing) {
       changed = true;
@@ -224,6 +255,7 @@ function WalletOpeningRow({
   companyId,
   wallet,
   saved,
+  snapshotVersion,
   lockDate,
   canEdit,
   onChanged,
@@ -232,6 +264,7 @@ function WalletOpeningRow({
   companyId: string;
   wallet: SuggestedWalletOpening;
   saved?: Extract<OpeningBalance, { accountKind: "wallet" }>;
+  snapshotVersion?: number;
   lockDate: string | null;
   canEdit: boolean;
   onChanged: (message: string) => void;
@@ -250,7 +283,7 @@ function WalletOpeningRow({
   const [history, setHistory] = useState<TargetHistory<WalletBalance>>(() =>
     createTargetHistory(saved ?? null),
   );
-  const effectiveSaved = reconcileTargetHistory(history, saved ?? null).effective;
+  const effectiveSaved = reconcileTargetHistory(history, saved ?? null, snapshotVersion).effective;
   const latestSnapshot = walletSnapshotFromSaved(wallet, effectiveSaved ?? undefined);
   const latestKey = snapshotIdentity(latestSnapshot);
   const baseKey = snapshotIdentity(baseSnapshot);
@@ -275,10 +308,10 @@ function WalletOpeningRow({
 
   useEffect(() => {
     setHistory((current) => {
-      const next = reconcileTargetHistory(current, saved ?? null);
+      const next = reconcileTargetHistory(current, saved ?? null, snapshotVersion);
       return next.changed ? next.nextHistory : current;
     });
-  }, [saved]);
+  }, [saved, snapshotVersion]);
 
   useEffect(() => {
     if (latestKey === seenServerKey) return;
@@ -351,7 +384,9 @@ function WalletOpeningRow({
           asOfDate: savedBalance.asOfDate,
           amount: moneyDecimal(deserializeMoney(savedBalance.amount)),
         };
-        setHistory((current) => recordLocalSave(current, savedBalance));
+        setHistory((current) =>
+          recordLocalSave(current, savedBalance, savedBalance.snapshotVersion),
+        );
         if (savedBalance.snapshotVersion !== undefined) {
           onSnapshotVersion(savedBalance.snapshotVersion);
         }
@@ -387,7 +422,7 @@ function WalletOpeningRow({
           asOfDate: previousDay(wallet.earliestDate),
           amount: "",
         };
-        setHistory((current) => recordLocalRemove(current, removedId));
+        setHistory((current) => recordLocalRemove(current, removedId, result.snapshotVersion));
         if (result.snapshotVersion !== undefined) {
           onSnapshotVersion(result.snapshotVersion);
         }
@@ -595,6 +630,7 @@ export function OpeningBalancesSettings({
   const directorBalances = reconcileDirectorTargets(
     directorHistoryByTarget,
     rawDirectorBalances,
+    effectiveData.snapshotVersion,
   ).balances;
 
   useEffect(() => {
@@ -602,10 +638,10 @@ export function OpeningBalancesSettings({
       const incoming = effectiveData.balances.filter(
         (item): item is DirectorLoanBalance => item.accountKind === "director-loan",
       );
-      const result = reconcileDirectorTargets(current, incoming);
+      const result = reconcileDirectorTargets(current, incoming, effectiveData.snapshotVersion);
       return result.changed ? result.nextHistoryByTarget : current;
     });
-  }, [effectiveData.balances]);
+  }, [effectiveData.balances, effectiveData.snapshotVersion]);
 
   function directorSnapshotFor(partyId: string, currency: Currency): OpeningSnapshot {
     const existing = directorBalances.find(
@@ -740,6 +776,7 @@ export function OpeningBalancesSettings({
           [targetKey]: recordLocalSave(
             current[targetKey] ?? createTargetHistory<DirectorLoanBalance>(null),
             savedBalance,
+            savedBalance.snapshotVersion,
           ),
         }));
         if (savedBalance.snapshotVersion !== undefined) {
@@ -774,6 +811,7 @@ export function OpeningBalancesSettings({
           [targetKey]: recordLocalRemove(
             current[targetKey] ?? createTargetHistory<DirectorLoanBalance>(item),
             item.id,
+            result.snapshotVersion,
           ),
         }));
         if (result.snapshotVersion !== undefined) {
@@ -830,6 +868,7 @@ export function OpeningBalancesSettings({
                   companyId={companyId}
                   wallet={wallet}
                   saved={saved}
+                  snapshotVersion={effectiveData.snapshotVersion}
                   lockDate={lockDate}
                   canEdit={canManageOpeningBalances}
                   onChanged={setNotice}
