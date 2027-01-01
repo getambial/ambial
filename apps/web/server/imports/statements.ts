@@ -1,13 +1,18 @@
 import "server-only";
 
-import type { CsvColumnMapping } from "../../lib/statement-import";
+import type { CsvColumnMapping, CsvDelimiter } from "../../lib/statement-import";
 import { getDatabase } from "../database";
 import { statementStore } from "./statement-store";
 
 export { StatementImportError } from "./statement-store";
 
-export function inspectStatementCsv(userId: string, companyId: string, input: string) {
-  return statementStore(getDatabase()).inspectCsv(userId, companyId, input);
+export function inspectStatementCsv(
+  userId: string,
+  companyId: string,
+  input: string,
+  delimiter?: CsvDelimiter,
+) {
+  return statementStore(getDatabase()).inspectCsv(userId, companyId, input, delimiter);
 }
 export function previewStatement(userId: string, companyId: string, input: string) {
   return statementStore(getDatabase()).preview(userId, companyId, input);

@@ -72,6 +72,7 @@ it("opens the column mapper for a non-Revolut bank CSV and confirms via confirmC
   const inspect = vi.fn(async () => ({
     data: {
       isRevolut: false,
+      detectedDelimiter: "," as const,
       headers: ["Date", "Counter Party", "Reference", "Amount (GBP)", "Balance (GBP)"],
       sampleRows: [["14/04/2026", "Acme Client", "INV-1", "100.00", "200.00"]],
       suggested: {

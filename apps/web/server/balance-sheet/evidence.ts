@@ -1,7 +1,11 @@
 import type { SerializedMoney } from "@ambial/core/money";
 import type { BalanceEvent } from "@ambial/core/reporting";
 import type { BalanceSheetIssue } from "../../lib/reports";
-import { isStandardBankProvider, isSyncedBankProvider } from "../../lib/statement-import";
+import {
+  isStandardBankProvider,
+  isSyncedBankProvider,
+  syncedBankProviders,
+} from "../../lib/statement-import";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { isStatementLoanRepayment } from "../imports/statement-loan-repayment";
 import { isStatementPayment } from "../imports/statement-payment";
@@ -9,16 +13,19 @@ import { eligibleBankTreatments } from "../imports/statement-treatment";
 import type { BankRow, OpeningBalanceRow, SyncedWalletBalanceRow } from "./queries";
 
 export function walletId(row: BankRow) {
+  if (row.wallet_id) return row.wallet_id;
   return JSON.stringify([row.provider, row.account, row.evidence.amount.currency]);
 }
 
 export function openingWalletId(row: OpeningBalanceRow) {
+  if (row.wallet_id) return row.wallet_id;
   return JSON.stringify([row.provider, row.account, row.currency]);
 }
 
 export function syncedWalletId(
-  row: Pick<SyncedWalletBalanceRow, "provider" | "account" | "currency">,
+  row: Pick<SyncedWalletBalanceRow, "wallet_id" | "provider" | "account" | "currency">,
 ) {
+  if (row.wallet_id) return row.wallet_id;
   return JSON.stringify([row.provider, row.account, row.currency]);
 }
 
@@ -44,7 +51,14 @@ export function balanceObservationCoversWallet(
   const obsTime = observation.observed_at.getTime();
   for (const row of walletRows) {
     if (row.imported_at instanceof Date && obsTime < row.imported_at.getTime()) {
-      return false;
+      // Historical statement rows with explicit running balances strictly predating the
+      // observation date (such as backfilling an older CSV into an already-connected live
+      // wallet) do not invalidate a newer API observation; reconciliation still verifies math.
+      const isHistoricalStatementBackfill =
+        !row.evidence.balanceMissing && row.evidence.completedDate < observation.observed_date;
+      if (!isHistoricalStatementBackfill) {
+        return false;
+      }
     }
   }
   return true;
@@ -55,6 +69,7 @@ export function checkStatementHistory(
   issues: Set<BalanceSheetIssue>,
   openingBalances: readonly OpeningBalanceRow[] = [],
   syncedBalances: readonly SyncedWalletBalanceRow[] = [],
+  syncedProviders: readonly string[] = syncedBankProviders,
 ) {
   const walletOpenings = new Map<string, OpeningBalanceRow>();
   for (const opening of openingBalances) {
@@ -64,7 +79,7 @@ export function checkStatementHistory(
   }
   const syncedByWallet = new Map<string, SyncedWalletBalanceRow>();
   for (const synced of syncedBalances) {
-    if (isSyncedBankProvider(synced.provider)) {
+    if (isSyncedBankProvider(synced.provider, syncedProviders)) {
       syncedByWallet.set(syncedWalletId(synced), synced);
     }
   }
@@ -77,16 +92,20 @@ export function checkStatementHistory(
   }
   for (const [id, wallet] of wallets) {
     const opening = walletOpenings.get(id);
-    const syncedFeed =
-      wallet.length > 0 && wallet.every((row) => isSyncedBankProvider(row.provider));
+    const hasSyncedRows = wallet.some((row) => isSyncedBankProvider(row.provider, syncedProviders));
     const synced = syncedByWallet.get(id);
     // Any known unresolved sync boundary on or before asOf invalidates completeness for synced wallets,
     // regardless of whether individual rows carry running balances.
-    if (syncedFeed && synced?.unresolved_from_date) {
+    if (hasSyncedRows && synced?.unresolved_from_date) {
       issues.add("statement-gap");
     }
     const allMissingBalances =
-      syncedFeed && wallet.every((row) => Boolean(row.evidence.balanceMissing));
+      hasSyncedRows &&
+      wallet.every(
+        (row) =>
+          isSyncedBankProvider(row.provider, syncedProviders) &&
+          Boolean(row.evidence.balanceMissing),
+      );
     // API-synced feeds without per-row running balances reconcile opening + settled movements
     // against a covering dated balance observation so missing openings or gaps are never silently accepted.
     if (allMissingBalances) {
@@ -117,27 +136,61 @@ export function checkStatementHistory(
       continue;
     }
 
+    const firstDate = wallet[0]?.evidence.completedDate;
+    const openingMinor =
+      opening && firstDate && opening.as_of_date <= firstDate ? BigInt(opening.minor_units) : 0n;
     let previous: bigint | undefined;
+    let runningNet = 0n;
+    let sawMissingSynced = false;
+    let endedWithSyncedMissing = false;
     const filesByDate = new Map<string, Set<string>>();
     for (const row of wallet) {
       const date = row.evidence.completedDate;
+      const movement = BigInt(row.evidence.amount.minorUnits);
+      runningNet += movement;
+      if (row.evidence.balanceMissing) {
+        if (isSyncedBankProvider(row.provider, syncedProviders)) {
+          sawMissingSynced = true;
+          endedWithSyncedMissing = true;
+          previous = undefined;
+        } else {
+          issues.add("statement-gap");
+          previous = undefined;
+        }
+        continue;
+      }
+      endedWithSyncedMissing = false;
       const files = filesByDate.get(date) ?? new Set<string>();
       files.add(row.source_file_hash);
       filesByDate.set(date, files);
-      if (row.evidence.balanceMissing) {
-        issues.add("statement-gap");
-        previous = undefined;
-        continue;
-      }
-      const movement = BigInt(row.evidence.amount.minorUnits);
       const balance = BigInt(row.evidence.balance.minorUnits);
       if (previous === undefined) {
-        const expectedOpening =
-          opening && opening.as_of_date <= date ? BigInt(opening.minor_units) : 0n;
-        if (balance - movement !== expectedOpening) issues.add("opening-balance");
+        if (sawMissingSynced) {
+          // Verify continuity across a prior synced segment without running balances.
+          if (openingMinor + runningNet !== balance) issues.add("statement-gap");
+        } else {
+          const expectedOpening =
+            opening && opening.as_of_date <= date ? BigInt(opening.minor_units) : 0n;
+          if (balance - movement !== expectedOpening) issues.add("opening-balance");
+        }
+      } else if (previous + movement !== balance) {
+        issues.add("statement-gap");
       }
-      if (previous !== undefined && previous + movement !== balance) issues.add("statement-gap");
       previous = balance;
+    }
+    if (endedWithSyncedMissing) {
+      if (
+        !synced ||
+        synced.minor_units === null ||
+        !balanceObservationCoversWallet(synced, wallet)
+      ) {
+        if (!opening) issues.add("opening-balance");
+        issues.add("statement-gap");
+      } else if (opening && firstDate && opening.as_of_date > firstDate) {
+        issues.add("opening-balance");
+      } else if (openingMinor + runningNet !== BigInt(synced.minor_units)) {
+        issues.add(opening ? "statement-gap" : "opening-balance");
+      }
     }
     for (const [date, files] of filesByDate) {
       // Separate files do not establish an order between transactions on the same day.
@@ -173,6 +226,7 @@ export function bankEvent(
   invoiceAmounts: Map<string, SerializedMoney>,
   issues: Set<BalanceSheetIssue>,
   invoiceCustomers?: Map<string, string>,
+  syncedProviders?: readonly string[],
 ): BalanceEvent | null {
   const evidence = row.evidence;
   const movement = BigInt(evidence.amount.minorUnits);
@@ -192,13 +246,13 @@ export function bankEvent(
     row.expense !== null &&
     treatments.length === 1 &&
     movement < 0n &&
-    statementExpenseAmount(row.provider, evidence) !== null &&
+    statementExpenseAmount(row.provider, evidence, syncedProviders) !== null &&
     row.expense.evidence_hash === row.evidence_hash &&
     row.expense.currency === amount.currency &&
     row.expense.minor_units === amount.minorUnits;
 
   if (
-    (row.provider !== "revolut" && !isStandardBankProvider(row.provider)) ||
+    (row.provider !== "revolut" && !isStandardBankProvider(row.provider, syncedProviders)) ||
     evidence.type === "EXCHANGE" ||
     movement === 0n ||
     treatments.length > 1 ||

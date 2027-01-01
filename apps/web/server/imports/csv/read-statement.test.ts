@@ -160,11 +160,12 @@ describe("readGenericBankCsv", () => {
     ).toThrow(/both money out and money in/i);
   });
 
-  it("does not silently reinterpret unsupported or mismatched CSV currencies as GBP", () => {
+  it("supports all 49 kernel currencies while rejecting mismatched or unsupported CSV currencies", () => {
     const jpyCsv = ["Date,Description,Currency,Amount", "2026-04-01,Tokyo Hotel,JPY,-1000"].join(
       "\n",
     );
-    expect(inspectBankCsv(jpyCsv).suggested.currency).toBeUndefined();
+    expect(inspectBankCsv(jpyCsv).suggested.currency).toBe("JPY");
+    // Importing JPY rows while mapping GBP still fails closed
     expect(() =>
       readGenericBankCsv(jpyCsv, {
         accountName: "JPY Wallet",
@@ -176,11 +177,37 @@ describe("readGenericBankCsv", () => {
         amountColumn: "Amount",
       }),
     ).toThrow(/Currency/);
+    // Importing JPY rows with currency: "JPY" succeeds with 0-decimal minor units
+    expect(
+      readGenericBankCsv(jpyCsv, {
+        accountName: "JPY Wallet",
+        currency: "JPY",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      })[0]?.amount,
+    ).toEqual({ currency: "JPY", minorUnits: -1000n });
+
+    // Fractional amounts in 0-decimal JPY fail closed
+    const fractionalJpy = ["Date,Description,Amount", "2026-04-01,Tokyo Hotel,-1000.50"].join("\n");
+    expect(() =>
+      readGenericBankCsv(fractionalJpy, {
+        accountName: "JPY Wallet",
+        currency: "JPY",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Amount/);
 
     const jpyHeaderCsv = ["Date,Description,Amount (JPY)", "2026-04-01,Tokyo Hotel,-1000"].join(
       "\n",
     );
-    expect(inspectBankCsv(jpyHeaderCsv).suggested.currency).toBeUndefined();
+    expect(inspectBankCsv(jpyHeaderCsv).suggested.currency).toBe("JPY");
     expect(() =>
       readGenericBankCsv(jpyHeaderCsv, {
         accountName: "JPY Wallet",
@@ -191,7 +218,7 @@ describe("readGenericBankCsv", () => {
         amountMode: "signed",
         amountColumn: "Amount (JPY)",
       }),
-    ).toThrow(/GBP, EUR or USD/);
+    ).toThrow(/supported currency/);
 
     // Non-kernel & special ISO 4217 currencies (e.g. PKR, RUB, CLF, XAU) must never default to or import as GBP
     for (const code of ["PKR", "RUB", "CLF", "XAU"]) {
@@ -210,7 +237,7 @@ describe("readGenericBankCsv", () => {
           amountMode: "signed",
           amountColumn: `Amount (${code})`,
         }),
-      ).toThrow(/GBP, EUR or USD/);
+      ).toThrow(/supported currency/);
     }
 
     // Standalone ISO tokens (both uppercase and lowercase, inside or outside parentheses) are detected and enforced
@@ -218,12 +245,12 @@ describe("readGenericBankCsv", () => {
       ["Amount in USD (net)", "USD"],
       ["Amount in usd (net)", "USD"],
       ["Amount eur", "EUR"],
-      ["Amount in jpy", undefined],
+      ["Amount in jpy", "JPY"],
       ["Amount (USD net)", "USD"],
       ["Amount ( USD )", "USD"],
-      ["Amount (in JPY)", undefined],
+      ["Amount (in JPY)", "JPY"],
     ] as const) {
-      const csv = [`Date,Description,${header}`, "2026-04-01,Foreign Vendor,-100.00"].join("\n");
+      const csv = [`Date,Description,${header}`, "2026-04-01,Foreign Vendor,-100"].join("\n");
       expect(inspectBankCsv(csv).suggested.currency).toBe(expectedSuggested);
       expect(() =>
         readGenericBankCsv(csv, {
@@ -235,13 +262,13 @@ describe("readGenericBankCsv", () => {
           amountMode: "signed",
           amountColumn: header,
         }),
-      ).toThrow(/GBP, EUR or USD/);
+      ).toThrow(/supported currency/);
     }
 
     // Duplicate Currency columns containing conflicting currencies (GBP and JPY) must be rejected
     const dupCurrencyCsv = [
       "Date,Description,Currency,Currency,Amount",
-      "2026-04-01,Mixed Row,GBP,JPY,-100.00",
+      "2026-04-01,Mixed Row,GBP,JPY,-100",
     ].join("\n");
     expect(inspectBankCsv(dupCurrencyCsv).suggested.currency).toBeUndefined();
     expect(() =>
@@ -255,5 +282,213 @@ describe("readGenericBankCsv", () => {
         amountColumn: "Amount",
       }),
     ).toThrow(/Currency/);
+  });
+
+  it("auto-detects and parses semicolon-delimited German CSVs with DD.MM.YYYY dates, European comma decimals, and trailing minus", () => {
+    const germanCsv = [
+      "Buchungstag;Verwendungszweck;Referenz;Betrag;Saldo",
+      "02.04.2026;Kunde GmbH Rechnung 1;RE-001;1.250,50;2.250,50",
+      "03.04.2026;Hetzner Online;INV-99;48,50-;2.202,00",
+      "04.04.2026;Büromaterial;;-2,00;2.200,00",
+    ].join("\n");
+
+    const info = inspectBankCsv(germanCsv);
+    expect(info.detectedDelimiter).toBe(";");
+    expect(info.suggested).toMatchObject({
+      dateColumn: "Buchungstag",
+      dateFormat: "eu-dot",
+      descriptionColumn: "Verwendungszweck",
+      referenceColumn: "Referenz",
+      amountMode: "signed",
+      amountColumn: "Betrag",
+      balanceColumn: "Saldo",
+      numberFormat: "comma",
+    });
+
+    const rows = readGenericBankCsv(germanCsv, {
+      accountName: "Sparkasse EUR",
+      currency: "EUR",
+      delimiter: "auto",
+      numberFormat: "auto",
+      dateColumn: "Buchungstag",
+      dateFormat: "eu-dot",
+      descriptionColumn: "Verwendungszweck",
+      referenceColumn: "Referenz",
+      amountMode: "signed",
+      amountColumn: "Betrag",
+      balanceColumn: "Saldo",
+    });
+
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({
+      completedDate: "2026-04-04",
+      description: "Büromaterial",
+      amount: { currency: "EUR", minorUnits: -200n },
+      balance: { currency: "EUR", minorUnits: 220000n },
+    });
+    expect(rows[1]).toMatchObject({
+      completedDate: "2026-04-03",
+      description: "Hetzner Online",
+      reference: "INV-99",
+      type: "DEBIT",
+      amount: { currency: "EUR", minorUnits: -4850n },
+      balance: { currency: "EUR", minorUnits: 220200n },
+    });
+    expect(rows[2]).toMatchObject({
+      completedDate: "2026-04-02",
+      amount: { currency: "EUR", minorUnits: 125050n },
+      balance: { currency: "EUR", minorUnits: 225050n },
+    });
+  });
+
+  it("supports French NBSP/space thousands, Swiss apostrophe thousands, tab delimiters, and 3-decimal KWD", () => {
+    const frenchTabCsv = [
+      "Date\tLibellé\tMontant\tSolde",
+      "02.04.2026\tVirement client\t1\u00A0234,56\t2\u202F234,56",
+      "03.04.2026\tAbonnement\t-34,56\t2 200,00",
+    ].join("\n");
+
+    const info = inspectBankCsv(frenchTabCsv);
+    expect(info.detectedDelimiter).toBe("\t");
+    const frRows = readGenericBankCsv(frenchTabCsv, {
+      accountName: "Qonto EUR",
+      currency: "EUR",
+      delimiter: "auto",
+      numberFormat: "auto",
+      dateColumn: "Date",
+      dateFormat: "auto",
+      descriptionColumn: "Libellé",
+      amountMode: "signed",
+      amountColumn: "Montant",
+      balanceColumn: "Solde",
+    });
+    expect(frRows[0]?.amount).toEqual({ currency: "EUR", minorUnits: -3456n });
+    expect(frRows[1]?.amount).toEqual({ currency: "EUR", minorUnits: 123456n });
+    expect(frRows[0]?.balance).toEqual({ currency: "EUR", minorUnits: 220000n });
+
+    const swissCsv = ["Datum;Beschreibung;Betrag (CHF)", "05.04.2026;UBS Client;1'250.75"].join(
+      "\n",
+    );
+    const chfRows = readGenericBankCsv(swissCsv, {
+      accountName: "UBS CHF",
+      currency: "CHF",
+      delimiter: ";",
+      numberFormat: "auto",
+      dateColumn: "Datum",
+      dateFormat: "eu-dot",
+      descriptionColumn: "Beschreibung",
+      amountMode: "signed",
+      amountColumn: "Betrag (CHF)",
+    });
+    expect(chfRows[0]?.amount).toEqual({ currency: "CHF", minorUnits: 125075n });
+
+    const kwdCsv = ["Date,Description,Amount", "2026-04-05,Kuwait Invoice,12.345"].join("\n");
+    const kwdRows = readGenericBankCsv(kwdCsv, {
+      accountName: "KWD Account",
+      currency: "KWD",
+      dateColumn: "Date",
+      dateFormat: "iso",
+      descriptionColumn: "Description",
+      amountMode: "signed",
+      amountColumn: "Amount",
+    });
+    expect(kwdRows[0]?.amount).toEqual({ currency: "KWD", minorUnits: 12345n });
+  });
+
+  it("fails closed on mixed dot/comma number formats in auto mode and enforces explicit numberFormat", () => {
+    const mixedCsv = [
+      "Date;Description;Amount",
+      "01.04.2026;Row A;12.34",
+      "02.04.2026;Row B;56,78",
+    ].join("\n");
+    expect(() =>
+      readGenericBankCsv(mixedCsv, {
+        accountName: "Mixed",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "auto",
+        dateColumn: "Date",
+        dateFormat: "eu-dot",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/mixes decimal dot and decimal comma/i);
+
+    const commaOnly = ["Date;Description;Amount", "01.04.2026;Row A;56,78"].join("\n");
+    expect(() =>
+      readGenericBankCsv(commaOnly, {
+        accountName: "Strict Dot",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "eu-dot",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Amount/);
+  });
+
+  it("supports per-row currencyColumn and reconciles running balances independently per currency", () => {
+    const multiCurrencyCsv = [
+      "Date;Description;Valuta;Amount;Balance",
+      "01.04.2026;EU Client;EUR;1.000,00;1.000,00",
+      "01.04.2026;UK Client;GBP;500,00;500,00",
+      "02.04.2026;EU Host;EUR;-150,25;849,75",
+      "02.04.2026;UK SaaS;GBP;-50,00;450,00",
+    ].join("\n");
+
+    const info = inspectBankCsv(multiCurrencyCsv);
+    expect(info.detectedDelimiter).toBe(";");
+    expect(info.suggested.currencyColumn).toBe("Valuta");
+    expect(info.suggested.currency).toBeUndefined();
+
+    const rows = readGenericBankCsv(multiCurrencyCsv, {
+      accountName: "Wise Multi",
+      currency: "GBP",
+      currencyColumn: "Valuta",
+      delimiter: "auto",
+      numberFormat: "auto",
+      dateColumn: "Date",
+      dateFormat: "eu-dot",
+      descriptionColumn: "Description",
+      amountMode: "signed",
+      amountColumn: "Amount",
+      balanceColumn: "Balance",
+    });
+
+    expect(rows).toHaveLength(4);
+    expect(
+      rows.filter((r) => r.amount.currency === "EUR").map((r) => r.balance.minorUnits),
+    ).toEqual([84975n, 100000n]);
+    expect(
+      rows.filter((r) => r.amount.currency === "GBP").map((r) => r.balance.minorUnits),
+    ).toEqual([45000n, 50000n]);
+
+    // A balance break inside one currency still fails closed
+    const brokenMulti = [
+      "Date;Description;Valuta;Amount;Balance",
+      "01.04.2026;EU Client;EUR;1.000,00;1.000,00",
+      "01.04.2026;UK Client;GBP;500,00;500,00",
+      "02.04.2026;EU Host;EUR;-150,25;999,99",
+      "02.04.2026;UK SaaS;GBP;-50,00;450,00",
+    ].join("\n");
+    expect(() =>
+      readGenericBankCsv(brokenMulti, {
+        accountName: "Wise Multi",
+        currency: "GBP",
+        currencyColumn: "Valuta",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Date",
+        dateFormat: "eu-dot",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+        balanceColumn: "Balance",
+      }),
+    ).toThrow(/EUR/);
   });
 });

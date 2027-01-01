@@ -147,7 +147,11 @@ export default {
   genericCsvMalformed: "Malformed bank CSV near line {line}.",
   genericCsvHeaderMissing: "This CSV file needs a header row with at least two columns.",
   genericCsvAccountRequired: "Enter a bank account or wallet name (up to 80 characters).",
-  genericCsvCurrencyRequired: "Choose GBP, EUR or USD for this statement.",
+  genericCsvCurrencyRequired: "Choose a supported currency for this statement.",
+  genericCsvDelimiterInvalid: "Choose a supported CSV delimiter.",
+  genericCsvNumberFormatInvalid: "Choose a supported CSV number format.",
+  genericCsvNumberFormatMixed:
+    "This CSV mixes decimal dot and decimal comma number formats. Choose a number format or check the file before importing.",
   genericCsvColumnMissing: "Mapped CSV column not found: {name}.",
   genericCsvFieldInvalid: "Row {rowNumber}: invalid {field} value.",
   genericCsvSplitConflict:

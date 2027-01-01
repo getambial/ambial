@@ -1,10 +1,11 @@
 import "server-only";
 
-import type { Money } from "@ambial/core/money";
+import type { Currency, Money } from "@ambial/core/money";
 import {
-  type VerifiedConnectorCurrency,
-  isVerifiedConnectorCurrency,
-} from "../../../lib/currencies";
+  parseStarlingCurrency,
+  parseStarlingMinorUnits,
+  type StarlingVerifiedCurrency,
+} from "../currency-adapter";
 import {
   type AccountSyncTarget,
   BankSyncError,
@@ -112,20 +113,11 @@ async function starlingGet<T>(path: string, token: string, fetcher: typeof fetch
 }
 
 function parseMinorUnits(amount: StarlingAmount | undefined): {
-  currency: VerifiedConnectorCurrency;
+  currency: StarlingVerifiedCurrency;
   minorUnits: bigint;
 } | null {
-  if (
-    !amount ||
-    typeof amount.currency !== "string" ||
-    !isVerifiedConnectorCurrency(amount.currency)
-  ) {
-    return null;
-  }
-  if (typeof amount.minorUnits !== "number" || !Number.isSafeInteger(amount.minorUnits)) {
-    return null;
-  }
-  return { currency: amount.currency, minorUnits: BigInt(amount.minorUnits) };
+  if (!amount) return null;
+  return parseStarlingMinorUnits(amount.currency, amount.minorUnits);
 }
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
@@ -175,7 +167,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
   async validateAndDiscover(
     credentials: { token: string },
     fetcher: typeof fetch = fetch,
-    _defaultCurrency?: VerifiedConnectorCurrency,
+    _defaultCurrency?: Currency,
     now: () => Date = () => new Date(),
   ): Promise<TokenValidationResult> {
     const token = credentials.token.trim();
@@ -195,20 +187,20 @@ export const starlingConnector: TokenBankTransactionConnector = {
     const accounts: DiscoveredAccount[] = [];
 
     for (const item of rawAccounts) {
+      const currency = parseStarlingCurrency(item.currency);
       if (
         typeof item.accountUid !== "string" ||
         !item.accountUid.trim() ||
         typeof item.defaultCategory !== "string" ||
         !item.defaultCategory.trim() ||
-        typeof item.currency !== "string" ||
-        !isVerifiedConnectorCurrency(item.currency)
+        !currency
       ) {
         continue;
       }
       const rawName =
         typeof item.name === "string" && item.name.trim()
           ? item.name.trim()
-          : `Starling ${item.currency}`;
+          : `Starling ${currency}`;
       const accountName = rawName.slice(0, 120);
       let latestBalanceMinorUnits: bigint | null = null;
       let latestBalanceAt: string | null = null;
@@ -230,7 +222,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
         externalAccountId: item.accountUid.trim(),
         externalSubId: item.defaultCategory.trim(),
         accountName,
-        currency: item.currency,
+        currency,
         latestBalanceMinorUnits,
         latestBalanceAt,
       });

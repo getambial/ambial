@@ -14,7 +14,9 @@ import { formatDate } from "@/lib/format";
 import { statementProviderLabel } from "@/lib/provider-label";
 import { encodeWalletKey, type ImportedWallet } from "@/lib/statement-import";
 
-export function walletKey(wallet: Pick<ImportedWallet, "account" | "currency" | "provider">) {
+export function walletKey(
+  wallet: Pick<ImportedWallet, "walletId" | "account" | "currency" | "provider">,
+) {
   return encodeWalletKey(wallet);
 }
 

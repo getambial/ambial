@@ -1,9 +1,8 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { serializeMoney } from "@ambial/core/money";
+import { type Currency, serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
-import type { AppCurrency } from "../../lib/currencies";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
 import {
   canonicalStripeBatchHash,
@@ -105,7 +104,7 @@ export async function ingestBankTransactions(
     actorRole?: CompanyRole;
     provider: StatementProvider;
     accountName: string;
-    currency: AppCurrency;
+    currency: Currency;
     syncBatchKey: string;
     importedAt: Date;
     transactions: readonly NormalizedBankTransaction[];
@@ -434,7 +433,7 @@ export async function ingestStripePayoutBatches(
   const existing = await client.query<{
     payout_id: string;
     payout_date: string;
-    currency: AppCurrency;
+    currency: Currency;
     gross_sales_minor_units: string;
     refunds_minor_units: string;
     fees_minor_units: string;

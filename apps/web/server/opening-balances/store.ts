@@ -10,6 +10,8 @@ import type {
   SaveOpeningBalanceInput,
   SuggestedWalletOpening,
 } from "../../lib/opening-balances";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
@@ -17,6 +19,7 @@ import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../i
 import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { StoreError } from "@/server/store-error";
+import { ensureWalletSource } from "../wallets/store";
 
 export class OpeningBalanceError extends StoreError {}
 
@@ -41,6 +44,7 @@ async function requireUkLtd(client: PoolClient, companyId: string) {
 
 type StoredOpeningRow = {
   id: string;
+  wallet_id?: string | null;
   account_kind: "wallet" | "director-loan";
   provider: string | null;
   account: string | null;
@@ -59,6 +63,7 @@ function mapRow(row: StoredOpeningRow, snapshotVersion?: number): OpeningBalance
   if (row.account_kind === "wallet") {
     return {
       id: row.id,
+      ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
       accountKind: "wallet",
       provider: row.provider ?? "revolut",
       account: row.account ?? "",
@@ -130,7 +135,8 @@ async function assertRepaymentsStayCovered(
   }
 }
 
-export function openingBalanceStore(database: Pool) {
+export function openingBalanceStore(database: Pool, registry?: BankConnectorRegistryMap) {
+  const syncedProviders = syncedBankProvidersFromRegistry(registry);
   const unavailable = () => new OpeningBalanceError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new OpeningBalanceError("validation", t("server.insufficientPermission"));
   const translateError = (error: unknown) =>
@@ -147,14 +153,23 @@ export function openingBalanceStore(database: Pool) {
           Partial<StoredOpeningRow> & { opening_balance_version: number }
         >(
           `SELECT c.opening_balance_version,
-                  o.id, o.account_kind, o.provider, o.account, o.payer_user_id,
+                  o.id, ws.wallet_id, o.account_kind, o.provider,
+                  coalesce(w.name, o.account) AS account,
+                  o.payer_user_id,
                   o.party_id, cp.display_name AS party_name,
                   o.currency, o.minor_units::text, o.as_of_date::text, o.revision
            FROM company c
            LEFT JOIN company_opening_balance o ON o.company_id = c.id
+           LEFT JOIN wallet_source ws
+             ON o.account_kind = 'wallet'
+            AND ws.company_id = o.company_id
+            AND ws.provider = o.provider
+            AND ws.account_name = o.account
+            AND ws.currency = o.currency
+           LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
            LEFT JOIN company_party cp ON cp.company_id = o.company_id AND cp.id = o.party_id
            WHERE c.id = $1
-           ORDER BY o.account_kind, o.currency, o.account, o.as_of_date`,
+           ORDER BY o.account_kind, o.currency, coalesce(w.name, o.account), o.as_of_date`,
           [companyId],
         );
         const snapshotVersion = saved.rows[0]?.opening_balance_version ?? 0;
@@ -166,6 +181,7 @@ export function openingBalanceStore(database: Pool) {
           } => Boolean(row.id),
         );
         const walletRows = await client.query<{
+          wallet_id: string | null;
           provider: string;
           account: string;
           currency: Currency;
@@ -173,48 +189,75 @@ export function openingBalanceStore(database: Pool) {
           implied_opening: string | null;
         }>(
           `WITH wallet_rows AS (
-             SELECT provider, account, currency, completed_date, row_number, id, source_file_hash,
-               (evidence->'amount'->>'minorUnits')::bigint AS movement,
-               (evidence->'balance'->>'minorUnits')::bigint AS balance,
-               coalesce((evidence->>'balanceMissing')::boolean, false) AS balance_missing,
-               min(completed_date) OVER (PARTITION BY provider, account, currency) AS earliest_date
-             FROM statement_transaction
-             WHERE company_id = $1
+             SELECT t.provider, t.account, t.currency, t.completed_date, t.row_number, t.id, t.source_file_hash,
+               coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency) AS wallet_key,
+               ws.wallet_id,
+               w.name AS wallet_name,
+               (t.evidence->'amount'->>'minorUnits')::bigint AS movement,
+               (t.evidence->'balance'->>'minorUnits')::bigint AS balance,
+               coalesce((t.evidence->>'balanceMissing')::boolean, false) AS balance_missing,
+               min(t.completed_date) OVER (
+                 PARTITION BY coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency)
+               ) AS earliest_date
+             FROM statement_transaction t
+             LEFT JOIN wallet_source ws
+               ON ws.company_id = t.company_id
+              AND ws.provider = t.provider
+              AND ws.account_name = t.account
+              AND ws.currency = t.currency
+             LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
+             WHERE t.company_id = $1
            ),
            statement_wallets AS (
-             SELECT provider, account, currency, min(completed_date)::text AS earliest_date,
+             SELECT wallet_key,
+               max(wallet_id) AS wallet_id,
+               (array_agg(provider ORDER BY completed_date, row_number DESC, id))[1] AS provider,
+               coalesce(max(wallet_name), (array_agg(account ORDER BY completed_date, row_number DESC, id))[1]) AS account,
+               currency,
+               min(completed_date)::text AS earliest_date,
                CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = earliest_date) = 1
                  AND bool_and(NOT balance_missing) FILTER (WHERE completed_date = earliest_date)
                  THEN ((array_agg(balance - movement ORDER BY completed_date, row_number DESC, id))[1])::text
                  ELSE NULL END AS implied_opening
              FROM wallet_rows
-             GROUP BY provider, account, currency
+             GROUP BY wallet_key, currency
            ),
            dormant_synced AS (
-             SELECT DISTINCT ON (o.provider, o.account_name, o.currency)
+             SELECT DISTINCT ON (coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency))
+               coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency) AS wallet_key,
+               ws.wallet_id,
                o.provider,
-               o.account_name AS account,
+               coalesce(w.name, o.account_name) AS account,
                o.currency,
                o.observed_date::text AS earliest_date,
                o.balance_minor_units::text AS implied_opening
              FROM bank_account_balance_observation o
+             LEFT JOIN wallet_source ws
+               ON ws.company_id = o.company_id
+              AND ws.provider = o.provider
+              AND ws.account_name = o.account_name
+              AND ws.currency = o.currency
+             LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
              WHERE o.company_id = $1
-               AND o.provider IN ('starling', 'enable-banking')
+               AND o.provider = ANY($2::text[])
                AND NOT EXISTS (
                  SELECT 1 FROM statement_wallets sw
-                 WHERE sw.provider = o.provider AND sw.account = o.account_name AND sw.currency = o.currency
+                 WHERE sw.wallet_key = coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency)
+                   AND sw.currency = o.currency
                )
-             ORDER BY o.provider, o.account_name, o.currency, o.observed_date DESC, o.observed_at DESC
+             ORDER BY coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency),
+                      o.observed_date DESC, o.observed_at DESC
            )
-           SELECT provider, account, currency, earliest_date, implied_opening
+           SELECT wallet_id, provider, account, currency, earliest_date, implied_opening
            FROM statement_wallets
            UNION ALL
-           SELECT provider, account, currency, earliest_date, implied_opening
+           SELECT wallet_id, provider, account, currency, earliest_date, implied_opening
            FROM dormant_synced
            ORDER BY account, currency`,
-          [companyId],
+          [companyId, syncedProviders],
         );
         const wallets: SuggestedWalletOpening[] = walletRows.rows.map((row) => ({
+          ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
           provider: row.provider,
           account: row.account,
           currency: row.currency,
@@ -376,6 +419,11 @@ export function openingBalanceStore(database: Pool) {
           if (!provider || !account) {
             throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
           }
+          const walletId = await ensureWalletSource(client, companyId, {
+            provider,
+            accountName: account,
+            currency: input.currency,
+          });
           const walletFingerprint = JSON.stringify({
             accountKind: "wallet",
             provider,
@@ -387,12 +435,19 @@ export function openingBalanceStore(database: Pool) {
             expectedRevision,
           });
           const existingWallet = await client.query<StoredOpeningRow>(
-            `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
-                    minor_units::text, as_of_date::text, revision
-             FROM company_opening_balance
-             WHERE company_id = $1 AND account_kind = 'wallet' AND provider = $2 AND account = $3 AND currency = $4
-             FOR UPDATE`,
-            [companyId, provider, account, input.currency],
+            `SELECT o.id, ws.wallet_id, o.account_kind, o.provider, o.account, o.payer_user_id,
+                    o.party_id, o.currency, o.minor_units::text, o.as_of_date::text, o.revision
+             FROM company_opening_balance o
+             JOIN wallet_source ws
+               ON ws.company_id = o.company_id
+              AND ws.provider = o.provider
+              AND ws.account_name = o.account
+              AND ws.currency = o.currency
+             WHERE o.company_id = $1
+               AND o.account_kind = 'wallet'
+               AND ws.wallet_id = $2
+             FOR UPDATE OF o`,
+            [companyId, walletId],
           );
           const currentWallet = existingWallet.rows[0];
           const replayedWallet = await resolveDurableOperationReceipt(
@@ -400,7 +455,10 @@ export function openingBalanceStore(database: Pool) {
             currentWallet,
           );
           if (replayedWallet) {
-            return mapRow(replayedWallet.row, replayedWallet.snapshotVersion);
+            return mapRow(
+              { ...replayedWallet.row, wallet_id: walletId },
+              replayedWallet.snapshotVersion,
+            );
           }
           if (currentWallet) {
             if (
@@ -440,7 +498,7 @@ export function openingBalanceStore(database: Pool) {
             }
             const nextVersion = await bumpSnapshotVersion();
             await recordDurableOperationReceipt(walletFingerprint, updated.rows[0], nextVersion);
-            return mapRow(updated.rows[0], nextVersion);
+            return mapRow({ ...updated.rows[0], wallet_id: walletId }, nextVersion);
           }
           if (expectedId !== null || expectedRevision !== null) {
             throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
@@ -472,7 +530,7 @@ export function openingBalanceStore(database: Pool) {
           if (inserted.rows[0]) {
             const nextVersion = await bumpSnapshotVersion();
             await recordDurableOperationReceipt(walletFingerprint, inserted.rows[0], nextVersion);
-            return mapRow(inserted.rows[0], nextVersion);
+            return mapRow({ ...inserted.rows[0], wallet_id: walletId }, nextVersion);
           }
           const raced = await client.query<StoredOpeningRow>(
             `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
@@ -484,7 +542,7 @@ export function openingBalanceStore(database: Pool) {
           const winner = raced.rows[0];
           const racedReplay = await resolveDurableOperationReceipt(walletFingerprint, winner);
           if (racedReplay) {
-            return mapRow(racedReplay.row, racedReplay.snapshotVersion);
+            return mapRow({ ...racedReplay.row, wallet_id: walletId }, racedReplay.snapshotVersion);
           }
           throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }

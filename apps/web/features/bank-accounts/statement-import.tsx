@@ -27,6 +27,7 @@ import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import {
   type CsvColumnMapping,
+  type CsvDelimiter,
   type CsvHeaderInspection,
   type ImportResult,
   MAX_STATEMENT_BYTES,
@@ -140,6 +141,9 @@ export function StatementImport({
     const cleaned: CsvColumnMapping = {
       ...mapping,
       accountName: mapping.accountName.trim(),
+      currencyColumn: mapping.currencyColumn || undefined,
+      delimiter: mapping.delimiter ?? "auto",
+      numberFormat: mapping.numberFormat ?? "auto",
       referenceColumn: mapping.referenceColumn || undefined,
       balanceColumn: mapping.balanceColumn || undefined,
       amountColumn: mapping.amountMode === "signed" ? mapping.amountColumn : undefined,
@@ -210,6 +214,42 @@ export function StatementImport({
   function updateMapping<K extends keyof CsvColumnMapping>(key: K, value: CsvColumnMapping[K]) {
     setMapping((current) => (current ? { ...current, [key]: value } : current));
     setError("");
+  }
+
+  async function handleDelimiterChange(nextDelimiter: CsvDelimiter) {
+    if (!file || !actions.inspect) {
+      updateMapping("delimiter", nextDelimiter);
+      return;
+    }
+    const seq = ++requestSeq.current;
+    setError("");
+    setPending("preview");
+    const preservedAccountName = mapping?.accountName;
+    try {
+      const form = new FormData();
+      form.set("file", file);
+      form.set("delimiter", nextDelimiter);
+      const inspected = await actions.inspect(form);
+      if (seq !== requestSeq.current) return;
+      if ("error" in inspected) {
+        setError(inspected.error);
+        setMapping((current) => (current ? { ...current, delimiter: nextDelimiter } : current));
+      } else {
+        setInspection(inspected.data);
+        const nextMapping = initialCsvMapping(file.name, inspected.data, defaultCurrency);
+        setMapping({
+          ...nextMapping,
+          ...(preservedAccountName ? { accountName: preservedAccountName } : {}),
+          delimiter: nextDelimiter,
+        });
+      }
+    } catch {
+      if (seq === requestSeq.current) {
+        setError(t("banking.theStatementCouldNotBeUploadedCheckYour"));
+      }
+    } finally {
+      if (seq === requestSeq.current) setPending(null);
+    }
   }
 
   return (
@@ -482,6 +522,7 @@ export function StatementImport({
             mapping={mapping}
             pending={pending === "preview"}
             onChange={updateMapping}
+            onDelimiterChange={(next) => void handleDelimiterChange(next)}
             onPreview={() => void runGenericPreview()}
           />
         ) : (

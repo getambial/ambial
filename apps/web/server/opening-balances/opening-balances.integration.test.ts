@@ -142,6 +142,7 @@ describe.skipIf(!databaseUrl)(
       const detected = await openings.loadOpeningBalances(userId, companyId);
       expect(detected.wallets).toEqual([
         {
+          walletId: expect.any(String),
           provider: "revolut",
           account: "Main GBP",
           currency: "GBP",

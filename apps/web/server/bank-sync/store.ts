@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { type Currency, isCurrency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import {
@@ -22,8 +23,8 @@ import {
   type StartOAuthFeedInput,
 } from "../../lib/bank-sync";
 import { hasCompanyPermission, parsePersistedCompanyRole } from "../../lib/company-capabilities";
-import { type VerifiedConnectorCurrency, isVerifiedConnectorCurrency } from "../../lib/currencies";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { ensureWalletSource } from "../wallets/store";
 import { BankSyncCryptoError, decryptCredentials, encryptCredentials } from "./crypto";
 import { ingestBankTransactions, ingestStripePayoutBatches } from "./ingest";
 import { getBankConnector } from "./registry";
@@ -110,7 +111,7 @@ type AccountRow = {
   external_account_id: string;
   external_sub_id: string | null;
   account_name: string;
-  currency: VerifiedConnectorCurrency;
+  currency: Currency;
   sync_enabled: boolean;
   history_start_date: string | null;
   cursor_date: string | null;
@@ -239,7 +240,7 @@ async function recordBalanceObservation(
     accountId: string;
     provider: BankConnectorId;
     accountName: string;
-    currency: VerifiedConnectorCurrency;
+    currency: Currency;
     balanceMinorUnits: bigint;
     observedDate?: string | null;
     observedAtIso: string;
@@ -354,6 +355,7 @@ async function upsertDiscoveredAccounts(
   companyId: string,
   connectionId: string,
   connectorId: BankConnectorId,
+  isBankTransactionConnector: boolean,
   accounts: readonly DiscoveredAccount[],
   observedAtIso: string,
   historyStartDate: string,
@@ -365,7 +367,7 @@ async function upsertDiscoveredAccounts(
     connection_id: string;
     external_account_id: string;
     account_name: string;
-    currency: VerifiedConnectorCurrency;
+    currency: Currency;
   }>(
     `SELECT a.connection_id, a.external_account_id, a.account_name, a.currency
      FROM bank_connection_account a
@@ -379,7 +381,7 @@ async function upsertDiscoveredAccounts(
   // and guard against unexpected currency mutation on an existing (connection_id, external_account_id).
   const canonicalByExternal = new Map<string, string>();
   const claimedNames = new Map<string, string>(); // (name, currency) -> external_account_id
-  const existingCurrencyOnConnection = new Map<string, VerifiedConnectorCurrency>();
+  const existingCurrencyOnConnection = new Map<string, Currency>();
   for (const row of existingAccRes.rows) {
     if (row.connection_id === connectionId) {
       existingCurrencyOnConnection.set(row.external_account_id, row.currency);
@@ -394,7 +396,7 @@ async function upsertDiscoveredAccounts(
     }
   }
 
-  const seenInBatch = new Map<string, VerifiedConnectorCurrency>();
+  const seenInBatch = new Map<string, Currency>();
   for (const acc of accounts) {
     const batchCurrency = seenInBatch.get(acc.externalAccountId);
     if (batchCurrency && batchCurrency !== acc.currency) {
@@ -478,6 +480,13 @@ async function upsertDiscoveredAccounts(
     );
     const saved = inserted.rows[0];
     if (saved) {
+      if (isBankTransactionConnector) {
+        await ensureWalletSource(client, companyId, {
+          provider: connectorId,
+          accountName: saved.account_name,
+          currency: acc.currency,
+        });
+      }
       if (acc.balanceObservations?.length) {
         for (const obs of acc.balanceObservations) {
           await recordBalanceObservation(client, {
@@ -553,9 +562,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         [companyId],
       );
       const rawCurrency = companyRes.rows[0]?.reporting_currency;
-      const reportingCurrency: VerifiedConnectorCurrency = isVerifiedConnectorCurrency(rawCurrency)
-        ? rawCurrency
-        : "GBP";
+      const reportingCurrency: Currency = isCurrency(rawCurrency) ? rawCurrency : "GBP";
 
       const connRes = await client.query<ConnectionRow>(
         `SELECT id, company_id, connector_id, display_name, auth_kind, status,
@@ -743,7 +750,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             // Reconcile replaced references across every calendar date completely fetched in this pass,
             // even if restricted history or a malformed row marked an unresolved boundary elsewhere.
             const reconcileCoverageWindow =
-              connector.statementProvider === "enable-banking" &&
+              connector.reconcilesReplacedReferences &&
               item.coveredFromDate &&
               item.coveredToDate &&
               item.coveredFromDate <= item.coveredToDate
@@ -1035,6 +1042,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             companyId,
             connectionId,
             connection.connector_id,
+            false,
             result.accounts,
             finishedAt.toISOString(),
             historyStartForNew,
@@ -1043,7 +1051,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
         const liveAccounts = await client.query<{
           id: string;
-          currency: VerifiedConnectorCurrency;
+          currency: Currency;
           sync_enabled: boolean;
           removed_at: Date | null;
           cursor_date: string | null;
@@ -1062,7 +1070,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             .map((row) => row.currency),
         );
         const filteredBatches = result.batches.filter((batch) =>
-          enabledCurrencies.has(batch.currency as VerifiedConnectorCurrency),
+          enabledCurrencies.has(batch.currency),
         );
 
         const counts = await ingestStripePayoutBatches(client, {
@@ -1371,7 +1379,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           [companyId],
         );
         const raw = res.rows[0]?.reporting_currency;
-        return isVerifiedConnectorCurrency(raw) ? raw : ("GBP" as VerifiedConnectorCurrency);
+        return isCurrency(raw) ? raw : ("GBP" as Currency);
       });
 
       const connector = getBankConnector(input.connectorId, options.registry);
@@ -1438,6 +1446,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           companyId,
           connectionId,
           input.connectorId,
+          connector.dataKind === "bank-transactions",
           discovered.accounts,
           createdAt.toISOString(),
           historyStartDate,
@@ -1486,9 +1495,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           [companyId],
         );
         const rawCur = companyRes.rows[0]?.reporting_currency;
-        const reportingCurrency: VerifiedConnectorCurrency = isVerifiedConnectorCurrency(rawCur)
-          ? rawCur
-          : "GBP";
+        const reportingCurrency: Currency = isCurrency(rawCur) ? rawCur : "GBP";
 
         const connRes = await client.query<{
           id: string;
@@ -1659,6 +1666,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           companyId,
           connectionId,
           existing.conn.connector_id,
+          connector.dataKind === "bank-transactions",
           discovered.accounts,
           updatedAt.toISOString(),
           historyStartDate,
@@ -2335,6 +2343,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               companyId,
               connectionId,
               connectorId,
+              connector.dataKind === "bank-transactions",
               completed.accounts,
               updatedAt.toISOString(),
               historyStartDate,
@@ -2412,6 +2421,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               companyId,
               connectionId,
               connectorId,
+              connector.dataKind === "bank-transactions",
               completed.accounts,
               createdAt.toISOString(),
               historyStartDate,

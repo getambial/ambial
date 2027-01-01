@@ -1,5 +1,4 @@
-import type { SerializedMoney } from "@ambial/core/money";
-import type { AppCurrency } from "./currencies";
+import type { Currency, SerializedMoney } from "@ambial/core/money";
 
 export const bankConnectorIds = ["starling", "stripe", "enable-banking"] as const;
 export type BankConnectorId = (typeof bankConnectorIds)[number];
@@ -92,7 +91,7 @@ export type BankConnectionAccountView = {
   id: string;
   externalAccountId: string;
   accountName: string;
-  currency: AppCurrency;
+  currency: Currency;
   syncEnabled: boolean;
   cursorDate: string | null;
   latestBalance: SerializedMoney | null;

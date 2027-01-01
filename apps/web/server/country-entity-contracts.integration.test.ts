@@ -1364,21 +1364,32 @@ describe.skipIf(!databaseUrl)(
         );
 
         // Pre-0039 reversed bank expense whose reversal lost sub-millisecond precision via JS Date
-        const preCsv = [
-          HEADER,
-          "2026-04-10,legacy-rev-tx,CARD_PAYMENT,COMPLETED,Legacy Vendor,,Main GBP,GBP,-50.00,-50.00,GBP,-50.00,0.00,GBP,950.00,",
-        ].join("\n");
-        const cleanStmts = statementStore(cleanDb);
-        const prePrev = await cleanStmts.preview(u, ltdId, preCsv);
-        await cleanStmts.confirm(u, ltdId, preCsv, prePrev.fileHash);
-        const preTxRow = (
-          await cleanDb.query<{ id: string; evidence_hash: string }>(
-            "SELECT id, evidence_hash FROM statement_transaction WHERE company_id = $1 LIMIT 1",
-            [ltdId],
-          )
-        ).rows[0];
-        if (!preTxRow) throw new Error("Expected pre-0039 tx");
-        const preTx = { id: preTxRow.id, evidenceHash: preTxRow.evidence_hash };
+        const preTxId = randomUUID();
+        const preEvidenceObj = {
+          account: "Main GBP",
+          transactionId: "legacy-rev-tx",
+          type: "CARD_PAYMENT",
+          completedDate: "2026-04-10",
+          description: "Legacy Vendor",
+          reference: "",
+          amount: { currency: "GBP", minorUnits: "-5000" },
+          paymentAmount: { currency: "GBP", minorUnits: "-5000" },
+          originalAmount: { currency: "GBP", minorUnits: "-5000" },
+          fee: { currency: "GBP", minorUnits: "0" },
+          balance: { currency: "GBP", minorUnits: "95000" },
+          exchangeRate: null,
+        };
+        const preEvidenceHash = createHash("sha256")
+          .update(JSON.stringify(preEvidenceObj))
+          .digest("hex");
+        await cleanDb.query(
+          `INSERT INTO statement_transaction (
+             id, company_id, provider, account, currency, source_id, completed_date,
+             row_number, evidence, evidence_hash, source_file_hash, imported_by
+           ) VALUES ($1,$2,'revolut','Main GBP','GBP','legacy-rev-tx','2026-04-10'::date,2,$3::jsonb,$4,'legacy-file',$5)`,
+          [preTxId, ltdId, JSON.stringify({ rowNumber: 2, ...preEvidenceObj }), preEvidenceHash, u],
+        );
+        const preTx = { id: preTxId, evidenceHash: preEvidenceHash };
         await cleanDb.query(
           `INSERT INTO statement_expense (
              company_id, transaction_id, category, evidence_hash, currency, minor_units,

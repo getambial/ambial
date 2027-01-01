@@ -6,11 +6,13 @@ import { starlingConnector } from "./providers/starling";
 import { stripeConnector } from "./providers/stripe";
 import { type BankConnector, type BankConnectorRegistryMap, BankSyncError } from "./types";
 
-const defaultRegistry: BankConnectorRegistryMap = {
+export const defaultBankConnectorRegistry: BankConnectorRegistryMap = {
   "enable-banking": enableBankingConnector,
   starling: starlingConnector,
   stripe: stripeConnector,
 };
+
+const defaultRegistry = defaultBankConnectorRegistry;
 
 function isDirectBankTokenDisabled(connector: BankConnector): boolean {
   return (
@@ -37,8 +39,27 @@ export function listConnectorDescriptors(
     }));
 }
 
+/**
+ * Returns every registered bank-transaction connector's `statementProvider` regardless of whether
+ * its live credentials/env vars are currently configured, so historical synced balances and
+ * transactions remain classified consistently even if a connector is later disabled.
+ */
+export function syncedBankProvidersFromRegistry(
+  registry: BankConnectorRegistryMap = defaultRegistry,
+): string[] {
+  const providers: string[] = [];
+  for (const connector of Object.values(registry)) {
+    if (connector && connector.dataKind === "bank-transactions") {
+      if (!providers.includes(connector.statementProvider)) {
+        providers.push(connector.statementProvider);
+      }
+    }
+  }
+  return providers;
+}
+
 export function getBankConnector(
-  id: BankConnectorId,
+  id: BankConnectorId | (string & {}),
   registry: BankConnectorRegistryMap = defaultRegistry,
 ): BankConnector {
   const connector = registry[id];

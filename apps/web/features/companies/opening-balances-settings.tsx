@@ -858,13 +858,14 @@ export function OpeningBalancesSettings({
             effectiveData.wallets.map((wallet) => {
               const saved = walletBalances.find(
                 (item) =>
-                  item.provider === wallet.provider &&
-                  item.account === wallet.account &&
-                  item.currency === wallet.currency,
+                  (wallet.walletId && item.walletId === wallet.walletId) ||
+                  (item.provider === wallet.provider &&
+                    item.account === wallet.account &&
+                    item.currency === wallet.currency),
               );
               return (
                 <WalletOpeningRow
-                  key={`${wallet.provider}:${wallet.account}:${wallet.currency}`}
+                  key={wallet.walletId ?? `${wallet.provider}:${wallet.account}:${wallet.currency}`}
                   companyId={companyId}
                   wallet={wallet}
                   saved={saved}

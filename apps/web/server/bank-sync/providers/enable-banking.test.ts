@@ -468,7 +468,31 @@ describe("Enable Banking OAuth connector", () => {
       expect(revoked).toEqual([badSession.session_id]);
     }
 
-    // Unsupported currency only -> MUST fail with unsupported_accounts AND revoke the newly created session!
+    // Supported European non-GBP/EUR/USD currencies (e.g. SEK) are authorised cleanly
+    const sekFetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (init?.method === "POST" && url.pathname === "/sessions") {
+        return jsonResponse({
+          session_id: "sess-sek-1",
+          aspsp: { name: "SEB", country: "SE" },
+          psu_type: "business",
+          access: { valid_until: "2026-06-30T11:55:00.000Z" },
+          accounts: [{ uid: "uid-sek", identification_hash: "h-sek", currency: "SEK" }],
+        });
+      }
+      if (init?.method === "GET" && url.pathname === "/accounts/uid-sek/balances") {
+        return jsonResponse({ balances: [] });
+      }
+      throw new Error(`Unexpected: ${init?.method} ${url.toString()}`);
+    });
+    const sekResult = await connector.completeAuthorization(
+      { code: "code-sek", expectedInstitutionId: "SEB", expectedCountryCode: "SE" },
+      sekFetcher,
+      fixedNow,
+    );
+    expect(sekResult.accounts.map((a) => a.currency)).toEqual(["SEK"]);
+
+    // Non-kernel unsupported currency only -> MUST fail with unsupported_accounts AND revoke the newly created session!
     const revokedOnReject: string[] = [];
     const unsupportedFetcher = vi.fn<typeof fetch>(async (input, init) => {
       const url = new URL(String(input));
@@ -478,7 +502,7 @@ describe("Enable Banking OAuth connector", () => {
           aspsp: { name: "SEB", country: "SE" },
           psu_type: "business",
           access: { valid_until: "2026-06-30T11:55:00.000Z" },
-          accounts: [{ uid: "uid-sek", identification_hash: "h-sek", currency: "SEK" }],
+          accounts: [{ uid: "uid-ugx", identification_hash: "h-ugx", currency: "UGX" }],
         });
       }
       if (init?.method === "DELETE" && url.pathname === "/sessions/sess-orphan-1") {
@@ -489,7 +513,7 @@ describe("Enable Banking OAuth connector", () => {
     });
     await expect(
       connector.completeAuthorization(
-        { code: "code-sek", expectedInstitutionId: "SEB", expectedCountryCode: "SE" },
+        { code: "code-ugx", expectedInstitutionId: "SEB", expectedCountryCode: "SE" },
         unsupportedFetcher,
         fixedNow,
       ),

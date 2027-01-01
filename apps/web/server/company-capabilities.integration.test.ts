@@ -622,7 +622,6 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
         [upgradeUser, "Legacy Owner", "legacy-0036@example.test"],
       );
       const upgradeSettings = categoryStore(upgradeDb);
-      const upgradeStatements = statementStore(upgradeDb);
       const upgradeExpenses = expenseStore(upgradeDb);
       const upgradeCaps = companyCapabilitiesStore(upgradeDb);
 
@@ -641,26 +640,38 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       );
       if (!cat) throw new Error("Expected default category");
 
-      const csv = revolutCsv([
-        {
-          date: "2026-04-10",
-          id: "legacy-vat-tx",
-          type: "CARD_PAYMENT",
-          description: "LEGACY HOSTING",
-          amount: "-120.00",
-          balance: "880.00",
-        },
-      ]);
-      const preview = await upgradeStatements.preview(upgradeUser, legacyCompanyId, csv);
-      await upgradeStatements.confirm(upgradeUser, legacyCompanyId, csv, preview.fileHash);
-      const txRow = (
-        await upgradeDb.query<{ id: string; evidence_hash: string }>(
-          "SELECT id, evidence_hash FROM statement_transaction WHERE company_id = $1 LIMIT 1",
-          [legacyCompanyId],
-        )
-      ).rows[0];
-      if (!txRow) throw new Error("Expected imported transaction");
-      const tx = { id: txRow.id, evidenceHash: txRow.evidence_hash };
+      const legacyTxId = randomUUID();
+      const legacyEvidenceObj = {
+        account: "GBP wallet",
+        transactionId: "legacy-vat-tx",
+        type: "CARD_PAYMENT",
+        completedDate: "2026-04-10",
+        description: "LEGACY HOSTING",
+        reference: "",
+        amount: { currency: "GBP", minorUnits: "-12000" },
+        paymentAmount: { currency: "GBP", minorUnits: "-12000" },
+        originalAmount: { currency: "GBP", minorUnits: "-12000" },
+        fee: { currency: "GBP", minorUnits: "0" },
+        balance: { currency: "GBP", minorUnits: "88000" },
+        exchangeRate: null,
+      };
+      const legacyEvidenceHash = createHash("sha256")
+        .update(JSON.stringify(legacyEvidenceObj))
+        .digest("hex");
+      await upgradeDb.query(
+        `INSERT INTO statement_transaction (
+           id, company_id, provider, account, currency, source_id, completed_date,
+           row_number, evidence, evidence_hash, source_file_hash, imported_by
+         ) VALUES ($1,$2,'revolut','GBP wallet','GBP','legacy-vat-tx','2026-04-10'::date,2,$3::jsonb,$4,'legacy-file',$5)`,
+        [
+          legacyTxId,
+          legacyCompanyId,
+          JSON.stringify({ rowNumber: 2, ...legacyEvidenceObj }),
+          legacyEvidenceHash,
+          upgradeUser,
+        ],
+      );
+      const tx = { id: legacyTxId, evidenceHash: legacyEvidenceHash };
 
       // Simulate a pre-0036 VAT-bearing expense that was reversed before 0036/0039 columns existed.
       const approvedAt = new Date("2026-04-10T12:00:00.000Z");

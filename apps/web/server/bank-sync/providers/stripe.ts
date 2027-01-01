@@ -1,15 +1,12 @@
 import "server-only";
 
-import { serializeMoney } from "@ambial/core/money";
-import {
-  type VerifiedConnectorCurrency,
-  isVerifiedConnectorCurrency,
-} from "../../../lib/currencies";
+import { type Currency, serializeMoney } from "@ambial/core/money";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
 import {
   classifyStripeBalanceActivity,
   type ParsedStripePayoutBatch,
 } from "../../imports/stripe/read-payouts";
+import { convertStripeApiMinorUnits, parseStripeCurrency } from "../currency-adapter";
 import {
   BankSyncError,
   type DiscoveredAccount,
@@ -111,10 +108,8 @@ function assertAllowedStripeKey(apiKey: string): "live" | "test" {
   return mode;
 }
 
-function normalizeCurrency(raw: unknown): VerifiedConnectorCurrency | null {
-  if (typeof raw !== "string") return null;
-  const upper = raw.trim().toUpperCase();
-  return isVerifiedConnectorCurrency(upper) ? upper : null;
+function normalizeCurrency(raw: unknown): Currency | null {
+  return parseStripeCurrency(raw);
 }
 
 function unixSecondsToIsoDate(value: unknown): string | null {
@@ -208,20 +203,20 @@ async function stripeListAll<T extends { id?: unknown }>(
 
 function accountsFromBalance(
   balance: StripeBalanceResponse | null,
-  payoutCurrencies: Iterable<VerifiedConnectorCurrency>,
-  defaultCurrency: VerifiedConnectorCurrency = "GBP",
+  payoutCurrencies: Iterable<Currency>,
+  defaultCurrency: Currency = "GBP",
   observedAtIso: string | null = null,
 ): DiscoveredAccount[] {
-  const byCurrency = new Map<VerifiedConnectorCurrency, bigint | null>();
+  const byCurrency = new Map<Currency, bigint | null>();
   let hadAnyBalanceEntry = false;
   if (balance) {
     for (const entry of Array.isArray(balance.available) ? balance.available : []) {
       hadAnyBalanceEntry = true;
       const currency = normalizeCurrency(entry.currency);
-      if (!currency || typeof entry.amount !== "number" || !Number.isSafeInteger(entry.amount)) {
-        continue;
-      }
-      byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + BigInt(entry.amount));
+      if (!currency) continue;
+      const minorUnits = convertStripeApiMinorUnits(entry.amount, currency);
+      if (minorUnits === null) continue;
+      byCurrency.set(currency, (byCurrency.get(currency) ?? 0n) + minorUnits);
     }
     for (const entry of Array.isArray(balance.pending) ? balance.pending : []) {
       hadAnyBalanceEntry = true;
@@ -265,7 +260,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
   async validateAndDiscover(
     credentials: { token: string },
     fetcher: typeof fetch = fetch,
-    defaultCurrency: VerifiedConnectorCurrency = "GBP",
+    defaultCurrency: Currency = "GBP",
     now: () => Date = () => new Date(),
   ): Promise<TokenValidationResult> {
     const apiKey = credentials.token.trim();
@@ -295,7 +290,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
     credentials: { token: string },
     window: SyncDateWindow,
     fetcher: typeof fetch = fetch,
-    defaultCurrency: VerifiedConnectorCurrency = "GBP",
+    defaultCurrency: Currency = "GBP",
     options?: { skipExistingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult> {
     const apiKey = credentials.token.trim();
@@ -341,7 +336,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
 
     const batches: ParsedStripePayoutBatch[] = [];
     const skippedWarnings: string[] = [];
-    const discoveredPayoutCurrencies = new Set<VerifiedConnectorCurrency>();
+    const discoveredPayoutCurrencies = new Set<Currency>();
     let unresolvedFromDate: string | null = null;
     let budgetExhausted = false;
     const markUnresolved = (date: string | null) => {
@@ -402,6 +397,13 @@ export const stripeConnector: TokenPayoutBatchConnector = {
           `Skipped Stripe payout ${payoutId} (${payoutDate}) with a non-integer amount.`,
         );
         markUnresolved(payoutDate);
+        continue;
+      }
+      const expectedPayoutMinorUnits = convertStripeApiMinorUnits(payout.amount, currency);
+      if (expectedPayoutMinorUnits === null) {
+        skippedWarnings.push(
+          `Skipped Stripe payout ${payoutId} (${payoutDate}) because its ${currency} amount contains a fractional subunit; reconcile manually.`,
+        );
         continue;
       }
       // Stripe only provides payout-filtered balance transactions for automatic payouts.
@@ -494,9 +496,13 @@ export const stripeConnector: TokenPayoutBatchConnector = {
           );
         }
 
-        const grossMinor = BigInt(bt.amount);
-        const feeMinor = BigInt(bt.fee);
-        const netMinor = BigInt(bt.net);
+        const grossMinor = convertStripeApiMinorUnits(bt.amount, currency);
+        const feeMinor = convertStripeApiMinorUnits(bt.fee, currency);
+        const netMinor = convertStripeApiMinorUnits(bt.net, currency);
+        if (grossMinor === null || feeMinor === null || netMinor === null) {
+          unsupportedReason = `fractional ${currency} subunit (${btId})`;
+          break;
+        }
         if (grossMinor - feeMinor !== netMinor) {
           throw new BankSyncError(
             "conflict",
@@ -556,7 +562,7 @@ export const stripeConnector: TokenPayoutBatchConnector = {
         continue;
       }
 
-      if (netMinorUnits !== BigInt(payout.amount)) {
+      if (netMinorUnits !== expectedPayoutMinorUnits) {
         throw new BankSyncError(
           "conflict",
           `Stripe payout ${payoutId} net total does not reconcile with its itemised balance transactions.`,

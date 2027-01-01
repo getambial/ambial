@@ -150,10 +150,63 @@ describe("Stripe itemized payout reconciliation CSV reader", () => {
     expect(() => readStripePayoutReconciliation(bad)).toThrow(/gross minus fee/);
   });
 
-  it("rejects unsupported currencies, duplicate transactions and missing required columns", () => {
+  it("supports verified Stripe CSV currencies (JPY, ISK) and rejects unsupported currencies, fractional ISK, duplicate transactions and missing required columns", () => {
+    const jpyBatches = readStripePayoutReconciliation(
+      csv([
+        ["po_jpy", "2026-11-12", "txn_jpy", "2026-11-10", "charge", "jpy", "100", "3", "97", ""],
+      ]),
+    );
+    expect(jpyBatches[0]).toMatchObject({
+      payoutId: "po_jpy",
+      currency: "JPY",
+      grossSalesMinorUnits: 100n,
+      feesMinorUnits: 3n,
+      netMinorUnits: 97n,
+    });
+    const iskBatches = readStripePayoutReconciliation(
+      csv([
+        [
+          "po_isk",
+          "2026-11-12",
+          "txn_isk",
+          "2026-11-10",
+          "charge",
+          "isk",
+          "100.00",
+          "5.00",
+          "95.00",
+          "",
+        ],
+      ]),
+    );
+    expect(iskBatches[0]).toMatchObject({
+      payoutId: "po_isk",
+      currency: "ISK",
+      grossSalesMinorUnits: 100n,
+      feesMinorUnits: 5n,
+      netMinorUnits: 95n,
+    });
     expect(() =>
       readStripePayoutReconciliation(
-        csv([["po_1", "2026-11-12", "txn_1", "2026-11-10", "charge", "jpy", "100", "3", "97", ""]]),
+        csv([
+          [
+            "po_isk_bad",
+            "2026-11-12",
+            "txn_isk_bad",
+            "2026-11-10",
+            "charge",
+            "isk",
+            "100.50",
+            "5.00",
+            "95.50",
+            "",
+          ],
+        ]),
+      ),
+    ).toThrow(/gross/);
+    expect(() =>
+      readStripePayoutReconciliation(
+        csv([["po_1", "2026-11-12", "txn_1", "2026-11-10", "charge", "ugx", "100", "3", "97", ""]]),
       ),
     ).toThrow(/currency/);
     expect(() =>

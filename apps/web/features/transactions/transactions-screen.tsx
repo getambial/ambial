@@ -134,6 +134,7 @@ export function TransactionsScreen({
     ...new Set(
       periodTransactions.map((row) =>
         encodeWalletKey({
+          walletId: row.walletId,
           provider: row.provider,
           account: row.account,
           currency: row.amount.currency,
@@ -157,6 +158,7 @@ export function TransactionsScreen({
           (canReviewExpense(row) || Boolean(row.expenseCategory))) ||
         (receiptFilter === "ready" && receiptReadyIds.has(row.id))) &&
       matchesWalletFilter(wallet, {
+        walletId: row.walletId,
         provider: row.provider,
         account: row.account,
         currency: row.amount.currency,
@@ -377,6 +379,7 @@ export function TransactionsScreen({
                   const row = transactions.find(
                     (item) =>
                       encodeWalletKey({
+                        walletId: item.walletId,
                         provider: item.provider,
                         account: item.account,
                         currency: item.amount.currency,

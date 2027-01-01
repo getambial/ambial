@@ -1,13 +1,11 @@
 import "server-only";
 
-import type { Money } from "@ambial/core/money";
+import type { Currency, Money } from "@ambial/core/money";
 import type {
   BankConnectorDescriptor,
-  BankConnectorId,
   OAuthInstitutionView,
   OAuthPsuType,
 } from "../../lib/bank-sync";
-import type { VerifiedConnectorCurrency } from "../../lib/currencies";
 import type { StatementProvider } from "../../lib/statement-import";
 import type { ParsedStripePayoutBatch } from "../imports/stripe/read-payouts";
 
@@ -57,7 +55,7 @@ export type DiscoveredAccount = {
   externalAccountId: string;
   externalSubId?: string | null;
   accountName: string;
-  currency: VerifiedConnectorCurrency;
+  currency: Currency;
   latestBalanceMinorUnits?: bigint | null;
   /** Effective accounting date (YYYY-MM-DD) of the balance snapshot when distinct from retrieval time. */
   latestBalanceDate?: string | null;
@@ -115,7 +113,7 @@ export type AccountSyncTarget = {
   externalAccountId: string;
   externalSubId: string | null;
   accountName: string;
-  currency: VerifiedConnectorCurrency;
+  currency: Currency;
 };
 
 export type TokenValidationResult = {
@@ -161,6 +159,11 @@ export type BaseBankConnector = {
   readonly descriptor: BankConnectorDescriptor;
   /** Optional runtime check for connectors requiring server-side app credentials (e.g. Enable Banking). */
   isConfigured?: () => boolean;
+  /**
+   * True when the provider may replace a settled transaction's reference during overlap windows
+   * so ingestion should reconcile disappeared references across fully covered calendar ranges.
+   */
+  readonly reconcilesReplacedReferences?: boolean;
 };
 
 export type TokenBankTransactionConnector = BaseBankConnector & {
@@ -170,7 +173,7 @@ export type TokenBankTransactionConnector = BaseBankConnector & {
   validateAndDiscover(
     credentials: { token: string },
     fetcher?: typeof fetch,
-    defaultCurrency?: VerifiedConnectorCurrency,
+    defaultCurrency?: Currency,
     now?: () => Date,
   ): Promise<TokenValidationResult>;
   syncAccount(
@@ -188,14 +191,14 @@ export type TokenPayoutBatchConnector = BaseBankConnector & {
   validateAndDiscover(
     credentials: { token: string },
     fetcher?: typeof fetch,
-    defaultCurrency?: VerifiedConnectorCurrency,
+    defaultCurrency?: Currency,
     now?: () => Date,
   ): Promise<TokenValidationResult>;
   syncPayoutBatches(
     credentials: { token: string },
     window: SyncDateWindow,
     fetcher?: typeof fetch,
-    defaultCurrency?: VerifiedConnectorCurrency,
+    defaultCurrency?: Currency,
     options?: { skipExistingPayoutIds?: ReadonlySet<string>; now?: () => Date },
   ): Promise<SyncedPayoutBatchesResult>;
 };
@@ -243,4 +246,4 @@ export type BankConnector =
   | TokenPayoutBatchConnector
   | OAuthBankTransactionConnector;
 
-export type BankConnectorRegistryMap = Partial<Record<BankConnectorId, BankConnector>>;
+export type BankConnectorRegistryMap = Partial<Record<string, BankConnector>>;

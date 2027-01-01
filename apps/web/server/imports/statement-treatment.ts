@@ -22,8 +22,9 @@ function isFeeFreeWalletCredit(row: Omit<MovementEvidence, "exchangeRate">): boo
 export function eligibleBankTreatments(
   provider: string,
   row: MovementEvidence,
+  syncedProviders?: readonly string[],
 ): BankTreatmentKind[] {
-  const standard = isStandardBankProvider(provider);
+  const standard = isStandardBankProvider(provider, syncedProviders);
   if ((provider !== "revolut" && !standard) || row.type === "EXCHANGE") return [];
   const movement = deserializeMoney(row.amount).minorUnits;
   if (movement === 0n) return [];
@@ -56,8 +57,12 @@ export function eligibleBankTreatments(
   return [];
 }
 
-export function isIncomingCreditMovement(provider: string, row: MovementEvidence): boolean {
-  return eligibleBankTreatments(provider, row).some(
+export function isIncomingCreditMovement(
+  provider: string,
+  row: MovementEvidence,
+  syncedProviders?: readonly string[],
+): boolean {
+  return eligibleBankTreatments(provider, row, syncedProviders).some(
     (kind) => kind === "other-income" || kind === "expense-refund" || kind === "owner-capital",
   );
 }

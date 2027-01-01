@@ -1,12 +1,21 @@
 import { createHash } from "node:crypto";
-import { createMoney, type Currency, isCurrency, type Money, parseMoney } from "@ambial/core/money";
-import { isVerifiedConnectorCurrency } from "@/lib/currencies";
+import {
+  createMoney,
+  type Currency,
+  currencyDecimals,
+  isCurrency,
+  type Money,
+  parseMoney,
+} from "@ambial/core/money";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type {
   CsvColumnMapping,
   CsvDateFormat,
+  CsvDelimiter,
+  CsvDetectedDelimiter,
   CsvHeaderInspection,
+  CsvNumberFormat,
 } from "../../../lib/statement-import";
 import type { StatementRow } from "../statement-row";
 
@@ -44,10 +53,71 @@ const monthNames: Record<string, string> = {
   dec: "12",
 };
 
-function parseRawRows(input: string): string[][] {
+const CANDIDATE_DELIMITERS: readonly CsvDetectedDelimiter[] = [",", ";", "\t"];
+const VALID_DELIMITERS = new Set<string>(["auto", ",", ";", "\t"]);
+const VALID_NUMBER_FORMATS = new Set<string>(["auto", "dot", "comma"]);
+
+const CURRENCY_COLUMN_PATTERNS = [
+  /^currency$/i,
+  /^ccy$/i,
+  /^valuta$/i,
+  /^währung$/i,
+  /^waehrung$/i,
+  /^devise$/i,
+  /^muntsoort$/i,
+];
+
+function assertValidDelimiter(delimiter: CsvDelimiter | undefined): CsvDelimiter {
+  if (delimiter === undefined) return "auto";
+  if (typeof delimiter !== "string" || !VALID_DELIMITERS.has(delimiter)) {
+    throw new Error(t("server.genericCsvDelimiterInvalid"));
+  }
+  return delimiter;
+}
+
+function assertValidNumberFormat(format: CsvNumberFormat | undefined): CsvNumberFormat {
+  if (format === undefined) return "auto";
+  if (typeof format !== "string" || !VALID_NUMBER_FORMATS.has(format)) {
+    throw new Error(t("server.genericCsvNumberFormatInvalid"));
+  }
+  return format;
+}
+
+export function detectCsvDelimiter(input: string): CsvDetectedDelimiter {
+  let best: CsvDetectedDelimiter = ",";
+  let bestCols = 0;
+
+  for (const candidate of CANDIDATE_DELIMITERS) {
+    try {
+      const sample = parse(input, {
+        bom: true,
+        delimiter: candidate,
+        skip_empty_lines: true,
+        relax_column_count: false,
+        to: 15,
+      }) as string[][];
+      const cols = sample[0]?.length ?? 0;
+      if (cols >= 2 && cols > bestCols) {
+        bestCols = cols;
+        best = candidate;
+      }
+    } catch {
+      // Candidate produced inconsistent column counts or parse errors; try next delimiter.
+    }
+  }
+  return best;
+}
+
+function resolveDelimiter(input: string, requested?: CsvDelimiter): CsvDetectedDelimiter {
+  const valid = assertValidDelimiter(requested);
+  return valid === "auto" ? detectCsvDelimiter(input) : valid;
+}
+
+function parseRawRows(input: string, delimiter: CsvDetectedDelimiter): string[][] {
   try {
     return parse(input, {
       bom: true,
+      delimiter,
       skip_empty_lines: true,
       relax_column_count: false,
     }) as string[][];
@@ -189,12 +259,18 @@ function headerCurrencyCodes(header: string): string[] {
 function currencyColumnIndices(headers: string[]): number[] {
   const indices: number[] = [];
   for (let i = 0; i < headers.length; i += 1) {
-    if (/^currency$/i.test((headers[i] ?? "").trim())) indices.push(i);
+    const trimmed = (headers[i] ?? "").trim();
+    if (CURRENCY_COLUMN_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+      indices.push(i);
+    }
   }
   return indices;
 }
 
-function detectCurrency(headers: string[], sampleRows: string[][]): Currency | undefined {
+function detectCurrencySuggestion(
+  headers: string[],
+  sampleRows: string[][],
+): { currency?: Currency; currencyColumn?: string } {
   const currencyCols = currencyColumnIndices(headers);
   if (currencyCols.length > 0) {
     const found = new Set<string>();
@@ -206,9 +282,19 @@ function detectCurrency(headers: string[], sampleRows: string[][]): Currency | u
     }
     if (found.size === 1) {
       const only = [...found][0];
-      return only && isVerifiedConnectorCurrency(only) ? only : undefined;
+      return only && isCurrency(only) ? { currency: only } : {};
     }
-    if (found.size > 1) return undefined;
+    if (found.size > 1) {
+      // Suggest per-row currencyColumn only when there is a single unambiguous currency header
+      // and every sampled currency is a supported kernel currency.
+      const allSupported = [...found].every((code) => isCurrency(code));
+      const firstCol = currencyCols[0];
+      if (currencyCols.length === 1 && firstCol !== undefined && allSupported) {
+        const colName = headers[firstCol];
+        return colName ? { currencyColumn: colName } : {};
+      }
+      return {};
+    }
   }
   const headerCurrencies = new Set<string>();
   for (const header of headers) {
@@ -218,14 +304,112 @@ function detectCurrency(headers: string[], sampleRows: string[][]): Currency | u
   }
   if (headerCurrencies.size === 1) {
     const only = [...headerCurrencies][0];
-    return only && isVerifiedConnectorCurrency(only) ? only : undefined;
+    return only && isCurrency(only) ? { currency: only } : {};
   }
-  if (headerCurrencies.size > 1) return undefined;
-  return "GBP";
+  if (headerCurrencies.size > 1) return {};
+  return { currency: "GBP" };
 }
 
-export function inspectBankCsv(input: string): CsvHeaderInspection {
-  const rows = parseRawRows(input);
+function stripMoneyDecorators(raw: string): { core: string; negative: boolean } | null {
+  let value = raw.trim();
+  if (!value) return null;
+  let negative = false;
+  if (value.startsWith("(") && value.endsWith(")")) {
+    negative = true;
+    value = value.slice(1, -1).trim();
+  }
+  // Strip known leading/trailing currency symbols (without stripping arbitrary letters).
+  value = value.replace(/^[£€$¥\s]+/, "").replace(/[£€$¥\s]+$/, "");
+  let hasLeadingSign = false;
+  if (value.startsWith("+")) {
+    hasLeadingSign = true;
+    value = value.slice(1).trim();
+  } else if (value.startsWith("-")) {
+    hasLeadingSign = true;
+    negative = !negative;
+    value = value.slice(1).trim();
+  }
+  if (value.endsWith("-")) {
+    if (hasLeadingSign) return null;
+    negative = !negative;
+    value = value.slice(0, -1).trim();
+  } else if (value.endsWith("+")) {
+    if (hasLeadingSign) return null;
+    value = value.slice(0, -1).trim();
+  }
+  // Strip currency symbol if placed between sign and digits (e.g. "-£48.50" or "-€ 1.234,56").
+  value = value.replace(/^[£€$¥\s]+/, "").replace(/[£€$¥\s]+$/, "");
+  if (!value) return null;
+  return { core: value, negative };
+}
+
+type NumberFormatEvidence = "dot" | "comma" | "ambiguous";
+
+function classifyNumericCore(core: string, currencyForRow?: Currency): NumberFormatEvidence {
+  const hasDot = core.includes(".");
+  const hasComma = core.includes(",");
+  if (hasDot && hasComma) {
+    if (/^\d{1,3}(?:,\d{3})+\.\d+$/.test(core)) return "dot";
+    if (/^\d{1,3}(?:\.\d{3})+,\d+$/.test(core)) return "comma";
+    return "ambiguous";
+  }
+  if (hasComma) {
+    if (/^\d{1,3}(?:,\d{3}){2,}$/.test(core)) return "dot";
+    const match = /^(\d+|\d{1,3}(?:[ \u00A0\u202F']\d{3})+),(\d+)$/.exec(core);
+    if (!match) return "ambiguous";
+    const whole = match[1] ?? "";
+    const frac = match[2] ?? "";
+    if (/[ \u00A0\u202F']/.test(whole)) return "comma";
+    if (frac.length !== 3) return "comma";
+    if (whole === "0" || whole.length > 3) return "comma";
+    if (currencyForRow && currencyDecimals(currencyForRow) !== 3) return "dot";
+    return "ambiguous";
+  }
+  if (hasDot) {
+    if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(core)) return "comma";
+    const match = /^(\d+|\d{1,3}(?:[ \u00A0\u202F']\d{3})+)\.(\d+)$/.exec(core);
+    if (!match) return "ambiguous";
+    const whole = match[1] ?? "";
+    const frac = match[2] ?? "";
+    if (/[ \u00A0\u202F']/.test(whole)) return "dot";
+    if (frac.length !== 3) return "dot";
+    if (whole === "0" || whole.length > 3) return "dot";
+    if (currencyForRow && currencyDecimals(currencyForRow) !== 3) return "comma";
+    return "ambiguous";
+  }
+  return "ambiguous";
+}
+
+function resolveNumberFormat(
+  samples: Array<{ raw: string; currency?: Currency }>,
+  requested: CsvNumberFormat,
+  delimiter: CsvDetectedDelimiter,
+  strictMixed: boolean,
+): "dot" | "comma" {
+  if (requested === "dot" || requested === "comma") return requested;
+  let sawDot = false;
+  let sawComma = false;
+  for (const sample of samples) {
+    const stripped = stripMoneyDecorators(sample.raw);
+    if (!stripped) continue;
+    const evidence = classifyNumericCore(stripped.core, sample.currency);
+    if (evidence === "dot") sawDot = true;
+    else if (evidence === "comma") sawComma = true;
+  }
+  if (sawDot && sawComma) {
+    if (strictMixed) {
+      throw new Error(t("server.genericCsvNumberFormatMixed"));
+    }
+    return delimiter === ";" ? "comma" : "dot";
+  }
+  if (sawComma) return "comma";
+  if (sawDot) return "dot";
+  return delimiter === ";" ? "comma" : "dot";
+}
+
+export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHeaderInspection {
+  const detectedDelimiter = resolveDelimiter(input, delimiter);
+  const rows = parseRawRows(input, detectedDelimiter);
   const headerRow = rows[0];
   if (!headerRow || headerRow.length < 2) {
     throw new Error(t("server.genericCsvHeaderMissing"));
@@ -235,7 +419,8 @@ export function inspectBankCsv(input: string): CsvHeaderInspection {
   if (nonEmptyHeaders.length < 2) {
     throw new Error(t("server.genericCsvHeaderMissing"));
   }
-  const isRevolut = revolutHeaders.every((name) => headers.includes(name));
+  const isRevolut =
+    detectedDelimiter === "," && revolutHeaders.every((name) => headers.includes(name));
   const sampleRows = rows.slice(1, 5);
 
   const dateColumn = matchHeader(headers, [
@@ -243,7 +428,12 @@ export function inspectBankCsv(input: string): CsvHeaderInspection {
     /^transaction date$/i,
     /^completed date$/i,
     /^date$/i,
-    /date/i,
+    /^buchungstag$/i,
+    /^valutadatum$/i,
+    /^boekdatum$/i,
+    /^datum$/i,
+    /^date d'op[eé]ration$/i,
+    /date|datum/i,
   ]);
   const descriptionColumn = matchHeader(headers, [
     /^counter ?party$/i,
@@ -254,42 +444,100 @@ export function inspectBankCsv(input: string): CsvHeaderInspection {
     /^memo$/i,
     /^details$/i,
     /^payee$/i,
-    /description|payee|merchant|narrative/i,
+    /^verwendungszweck$/i,
+    /^beg[uü]nstigter/i,
+    /^omschrijving$/i,
+    /^naam\s*\/\s*omschrijving$/i,
+    /^libell[eé]$/i,
+    /^tegenpartij$/i,
+    /description|payee|merchant|narrative|omschrijving|verwendungszweck|libell[eé]/i,
   ]);
-  const referenceColumn = matchHeader(headers, [/^payment reference$/i, /^reference$/i, /ref/i]);
+  const referenceColumn = matchHeader(headers, [
+    /^payment reference$/i,
+    /^reference$/i,
+    /^referenz$/i,
+    /^referentie$/i,
+    /^r[eé]f[eé]rence$/i,
+    /ref/i,
+  ]);
   const debitColumn = matchHeader(headers, [
     /^money out/i,
     /^paid out/i,
     /^debit/i,
+    /^d[eé]bit/i,
     /^outflow/i,
     /^withdrawal/i,
+    /^soll$/i,
+    /^af$/i,
   ]);
   const creditColumn = matchHeader(headers, [
     /^money in/i,
     /^paid in/i,
     /^credit/i,
+    /^cr[eé]dit/i,
     /^inflow/i,
     /^deposit/i,
+    /^haben$/i,
+    /^bij$/i,
   ]);
   const amountColumn = matchHeader(headers, [
     /^amount\s*\([A-Z]{3}\)$/i,
     /^total amount$/i,
     /^amount$/i,
     /^value$/i,
-    /amount/i,
+    /^betrag/i,
+    /^bedrag/i,
+    /^montant/i,
+    /amount|betrag|bedrag|montant/i,
   ]);
   const balanceColumn = matchHeader(headers, [
     /^balance\s*\([A-Z]{3}\)$/i,
     /^running balance$/i,
     /^balance$/i,
-    /balance/i,
+    /^saldo/i,
+    /^solde/i,
+    /^eindsaldo/i,
+    /balance|saldo|solde/i,
   ]);
 
   const useSplit = Boolean(debitColumn && creditColumn && !amountColumn);
-  const detectedCurrency = detectCurrency(headers, sampleRows);
+  const currencySuggestion = detectCurrencySuggestion(headers, sampleRows);
+
+  const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
+  const sampleDates =
+    dateColIdx >= 0 ? sampleRows.map((row) => (row[dateColIdx] ?? "").trim()).filter(Boolean) : [];
+  const allEuDotDates =
+    sampleDates.length > 0 &&
+    sampleDates.every((value) => /^\d{1,2}\.\d{1,2}\.\d{4}(?:[ T].*)?$/.test(value));
+
+  const numericColIndices = [amountColumn, debitColumn, creditColumn, balanceColumn]
+    .filter((name): name is string => Boolean(name))
+    .map((name) => headers.indexOf(name))
+    .filter((idx) => idx >= 0);
+  const numericSamples: Array<{ raw: string; currency?: Currency }> = [];
+  for (const row of sampleRows) {
+    for (const idx of numericColIndices) {
+      const raw = row[idx] ?? "";
+      if (raw.trim()) {
+        numericSamples.push({ raw, currency: currencySuggestion.currency });
+      }
+    }
+  }
+  const detectedNumberFormat = resolveNumberFormat(
+    numericSamples,
+    "auto",
+    detectedDelimiter,
+    false,
+  );
+
   const suggested: Partial<CsvColumnMapping> = {
-    ...(detectedCurrency ? { currency: detectedCurrency } : {}),
-    dateFormat: "auto",
+    ...(currencySuggestion.currency ? { currency: currencySuggestion.currency } : {}),
+    ...(currencySuggestion.currencyColumn
+      ? { currencyColumn: currencySuggestion.currencyColumn }
+      : {}),
+    delimiter: delimiter && delimiter !== "auto" ? delimiter : "auto",
+    numberFormat: detectedNumberFormat === "comma" ? "comma" : "auto",
+    dateFormat: allEuDotDates ? "eu-dot" : "auto",
     ...(dateColumn ? { dateColumn } : {}),
     ...(descriptionColumn ? { descriptionColumn } : {}),
     ...(referenceColumn && referenceColumn !== descriptionColumn ? { referenceColumn } : {}),
@@ -304,7 +552,7 @@ export function inspectBankCsv(input: string): CsvHeaderInspection {
     ...(balanceColumn ? { balanceColumn } : {}),
   };
 
-  return { isRevolut, headers, sampleRows, suggested };
+  return { isRevolut, headers, sampleRows, detectedDelimiter, suggested };
 }
 
 function validCalendarDate(year: number, month: number, day: number): string | null {
@@ -345,6 +593,14 @@ function parseDateValue(
   }
   if (format === "iso") return null;
 
+  // European dot dates: DD.MM.YYYY (e.g. "14.04.2026" or "14.04.2026 09:15:00")
+  const dotMatch = value.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[ T].*)?$/);
+  if (dotMatch) {
+    if (format === "us") return null;
+    return validCalendarDate(Number(dotMatch[3]), Number(dotMatch[2]), Number(dotMatch[1]));
+  }
+  if (format === "eu-dot") return null;
+
   // Named month: e.g. "14 Apr 2026" or "14-Apr-2026"
   const namedMatch = value.match(/^(\d{1,2})[\s-]+([A-Za-z]{3})[a-z]*[\s-]+(\d{4})$/);
   if (namedMatch?.[2]) {
@@ -368,32 +624,39 @@ function parseDateValue(
 }
 
 /**
- * Strips currency symbols, spaces, thousands separators, and accounting parentheses
+ * Strips currency symbols, spaces, thousands separators, and accounting parentheses / trailing minus
  * before delegating to `@ambial/core/money`'s exact integer `parseMoney`.
  */
-function cleanMoneyString(raw: string): string {
-  let value = raw.trim();
-  if (!value) return "";
-  let negative = false;
-  if (value.startsWith("(") && value.endsWith(")")) {
-    negative = true;
-    value = value.slice(1, -1).trim();
+function cleanMoneyString(raw: string, format: "dot" | "comma"): string | null {
+  const stripped = stripMoneyDecorators(raw);
+  if (!stripped) return null;
+  const { core, negative } = stripped;
+  let normalized: string | null = null;
+
+  if (format === "dot") {
+    if (/^\d+(?:\.\d+)?$/.test(core)) {
+      normalized = core;
+    } else if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(core)) {
+      normalized = core.replaceAll(",", "");
+    } else if (/^\d{1,3}(?:[ \u00A0\u202F']\d{3})+(?:\.\d+)?$/.test(core)) {
+      normalized = core.replace(/[ \u00A0\u202F']/g, "");
+    }
+  } else {
+    if (/^\d+(?:,\d+)?$/.test(core)) {
+      normalized = core.replace(",", ".");
+    } else if (/^\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(core)) {
+      normalized = core.replaceAll(".", "").replace(",", ".");
+    } else if (/^\d{1,3}(?:[ \u00A0\u202F']\d{3})+(?:,\d+)?$/.test(core)) {
+      normalized = core.replace(/[ \u00A0\u202F']/g, "").replace(",", ".");
+    }
   }
-  value = value.replace(/[£€$\s]/g, "");
-  if (value.startsWith("+")) value = value.slice(1);
-  if (value.startsWith("-")) {
-    negative = !negative;
-    value = value.slice(1);
-  }
-  // Remove standard English thousands commas (e.g. "1,234.56")
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(value)) {
-    value = value.replaceAll(",", "");
-  }
-  return negative ? `-${value}` : value;
+
+  if (!normalized) return null;
+  return negative ? `-${normalized}` : normalized;
 }
 
-function parseExactMoney(raw: string, currency: Currency): Money | null {
-  const cleaned = cleanMoneyString(raw);
+function parseExactMoney(raw: string, currency: Currency, format: "dot" | "comma"): Money | null {
+  const cleaned = cleanMoneyString(raw, format);
   if (!cleaned) return null;
   try {
     return parseMoney(cleaned, currency);
@@ -420,11 +683,14 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   if (!accountName || accountName.length > 80) {
     throw new Error(t("server.genericCsvAccountRequired"));
   }
-  if (!isVerifiedConnectorCurrency(mapping.currency)) {
+  const hasCurrencyColumn = Boolean(mapping.currencyColumn?.trim());
+  if (!hasCurrencyColumn && !isCurrency(mapping.currency)) {
     throw new Error(t("server.genericCsvCurrencyRequired"));
   }
+  const resolvedDelimiter = resolveDelimiter(input, mapping.delimiter);
+  const requestedNumberFormat = assertValidNumberFormat(mapping.numberFormat);
 
-  const rawRows = parseRawRows(input);
+  const rawRows = parseRawRows(input, resolvedDelimiter);
   const headerRow = rawRows[0];
   if (!headerRow) throw new Error(t("server.genericCsvHeaderMissing"));
   const headers = headerRow.map((h) => h.trim());
@@ -445,6 +711,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   const descIdx = colIndex(mapping.descriptionColumn);
   const refIdx = mapping.referenceColumn ? colIndex(mapping.referenceColumn) : -1;
   const balanceIdx = mapping.balanceColumn ? colIndex(mapping.balanceColumn) : -1;
+  const mappedCurrencyIdx = hasCurrencyColumn ? colIndex(mapping.currencyColumn) : -1;
   const currencyCols = currencyColumnIndices(headers);
 
   let amountIdx = -1;
@@ -457,7 +724,8 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     creditIdx = colIndex(mapping.creditColumn);
   }
 
-  // Reject explicit currency mismatches between mapped amount/balance headers and selected currency.
+  // Collect explicit currency tokens in mapped numeric column headers.
+  const mappedHeaderCurrencyCodes = new Set<string>();
   for (const colName of [
     mapping.amountColumn,
     mapping.debitColumn,
@@ -465,28 +733,44 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     mapping.balanceColumn,
   ]) {
     if (!colName) continue;
-    const headerCodes = headerCurrencyCodes(colName);
-    if (headerCodes.some((code) => code !== mapping.currency)) {
+    for (const code of headerCurrencyCodes(colName)) {
+      mappedHeaderCurrencyCodes.add(code);
+    }
+  }
+  if (!hasCurrencyColumn) {
+    if ([...mappedHeaderCurrencyCodes].some((code) => code !== mapping.currency)) {
       throw new Error(t("server.genericCsvCurrencyRequired"));
     }
   }
 
-  const resolvedSlash = resolveSlashFormat(
-    dataRows.map((row) => row[dateIdx] ?? ""),
-    mapping.dateFormat,
-  );
-
-  const occurrenceCounts = new Map<string, number>();
-  const zero = createMoney(0n, mapping.currency);
-  const parsed: StatementRow[] = [];
-
+  // Resolve per-row currency first so number format detection and money parsing respect exact currency decimals.
+  const rowCurrencies: Currency[] = [];
   for (let i = 0; i < dataRows.length; i += 1) {
     const raw = dataRows[i];
     if (!raw) continue;
     const csvLine = i + 2;
+    let rowCurrency: Currency;
+    if (mappedCurrencyIdx >= 0) {
+      const code = (raw[mappedCurrencyIdx] ?? "").trim().toUpperCase();
+      if (!code || !isCurrency(code)) {
+        throw new Error(
+          t("server.genericCsvFieldInvalid", {
+            rowNumber: csvLine,
+            field: mapping.currencyColumn ?? "Currency",
+          }),
+        );
+      }
+      rowCurrency = code;
+      if ([...mappedHeaderCurrencyCodes].some((headerCode) => headerCode !== rowCurrency)) {
+        throw new Error(t("server.genericCsvCurrencyRequired"));
+      }
+    } else {
+      rowCurrency = mapping.currency;
+    }
     for (const idx of currencyCols) {
-      const rowCurrency = (raw[idx] ?? "").trim().toUpperCase();
-      if (rowCurrency && rowCurrency !== mapping.currency) {
+      if (idx === mappedCurrencyIdx) continue;
+      const otherCurrency = (raw[idx] ?? "").trim().toUpperCase();
+      if (otherCurrency && otherCurrency !== rowCurrency) {
         throw new Error(
           t("server.genericCsvFieldInvalid", {
             rowNumber: csvLine,
@@ -495,6 +779,44 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
         );
       }
     }
+    rowCurrencies[i] = rowCurrency;
+  }
+
+  const numericSamples: Array<{ raw: string; currency: Currency }> = [];
+  for (let i = 0; i < dataRows.length; i += 1) {
+    const raw = dataRows[i];
+    const rowCurrency = rowCurrencies[i];
+    if (!raw || !rowCurrency) continue;
+    const indices =
+      mapping.amountMode === "signed" ? [amountIdx, balanceIdx] : [debitIdx, creditIdx, balanceIdx];
+    for (const idx of indices) {
+      if (idx < 0) continue;
+      const cell = raw[idx] ?? "";
+      if (cell.trim()) numericSamples.push({ raw: cell, currency: rowCurrency });
+    }
+  }
+  const resolvedNumberFormat = resolveNumberFormat(
+    numericSamples,
+    requestedNumberFormat,
+    resolvedDelimiter,
+    true,
+  );
+
+  const resolvedSlash = resolveSlashFormat(
+    dataRows.map((row) => row[dateIdx] ?? ""),
+    mapping.dateFormat,
+  );
+
+  const occurrenceCounts = new Map<string, number>();
+  const parsed: StatementRow[] = [];
+
+  for (let i = 0; i < dataRows.length; i += 1) {
+    const raw = dataRows[i];
+    const rowCurrency = rowCurrencies[i];
+    if (!raw || !rowCurrency) continue;
+    const csvLine = i + 2;
+    const zero = createMoney(0n, rowCurrency);
+
     const completedDate = parseDateValue(raw[dateIdx] ?? "", mapping.dateFormat, resolvedSlash);
     if (!completedDate) {
       throw new Error(
@@ -515,7 +837,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
 
     let amount: Money;
     if (mapping.amountMode === "signed") {
-      const value = parseExactMoney(raw[amountIdx] ?? "", mapping.currency);
+      const value = parseExactMoney(raw[amountIdx] ?? "", rowCurrency, resolvedNumberFormat);
       if (!value) {
         throw new Error(
           t("server.genericCsvFieldInvalid", {
@@ -528,8 +850,10 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     } else {
       const rawDebit = (raw[debitIdx] ?? "").trim();
       const rawCredit = (raw[creditIdx] ?? "").trim();
-      const debit = rawDebit ? parseExactMoney(rawDebit, mapping.currency) : null;
-      const credit = rawCredit ? parseExactMoney(rawCredit, mapping.currency) : null;
+      const debit = rawDebit ? parseExactMoney(rawDebit, rowCurrency, resolvedNumberFormat) : null;
+      const credit = rawCredit
+        ? parseExactMoney(rawCredit, rowCurrency, resolvedNumberFormat)
+        : null;
       if (rawDebit && !debit) {
         throw new Error(
           t("server.genericCsvFieldInvalid", {
@@ -567,7 +891,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
           }),
         );
       }
-      amount = createMoney(creditMinor - debitMinor, mapping.currency);
+      amount = createMoney(creditMinor - debitMinor, rowCurrency);
     }
 
     let balance: Money = zero;
@@ -575,7 +899,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     if (balanceIdx >= 0) {
       const rawBal = (raw[balanceIdx] ?? "").trim();
       if (rawBal) {
-        const parsedBal = parseExactMoney(rawBal, mapping.currency);
+        const parsedBal = parseExactMoney(rawBal, rowCurrency, resolvedNumberFormat);
         if (!parsedBal) {
           throw new Error(
             t("server.genericCsvFieldInvalid", {
@@ -603,8 +927,9 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
       amount.minorUnits.toString(),
       balanceMissing ? null : balance.minorUnits.toString(),
     ]);
-    const occurrence = occurrenceCounts.get(baseKey) ?? 0;
-    occurrenceCounts.set(baseKey, occurrence + 1);
+    const occurrenceKey = JSON.stringify([rowCurrency, baseKey]);
+    const occurrence = occurrenceCounts.get(occurrenceKey) ?? 0;
+    occurrenceCounts.set(occurrenceKey, occurrence + 1);
     const transactionId = `csv_${createHash("sha256")
       .update(JSON.stringify([baseKey, occurrence]))
       .digest("hex")
@@ -630,20 +955,51 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
 
   // Normalise ordering to newest-first (matching Revolut's rowNumber convention so all
   // wallet balance, bank statement, and balance sheet SQL queries work uniformly).
+  // When a CSV contains multiple currencies via `currencyColumn`, check running balance
+  // continuity independently per currency so unlike currencies are never combined.
   const hasAllBalances = balanceIdx >= 0 && parsed.every((row) => !row.balanceMissing);
   let chronological: boolean;
   if (hasAllBalances && parsed.length > 1) {
-    const validOldestFirst = checkDirection(parsed, true);
-    const validNewestFirst = checkDirection(parsed, false);
-    if (!validOldestFirst && !validNewestFirst) {
-      throw new Error(
-        t("server.genericCsvBalanceMismatch", {
-          account: accountName,
-          currency: mapping.currency,
-        }),
-      );
+    const byCurrency = new Map<Currency, StatementRow[]>();
+    for (const row of parsed) {
+      const list = byCurrency.get(row.amount.currency) ?? [];
+      list.push(row);
+      byCurrency.set(row.amount.currency, list);
     }
-    chronological = validOldestFirst && !validNewestFirst;
+    let sawOnlyOldestFirst = false;
+    let sawOnlyNewestFirst = false;
+    for (const [currency, currencyRows] of byCurrency) {
+      if (currencyRows.length <= 1) continue;
+      const validOldestFirst = checkDirection(currencyRows, true);
+      const validNewestFirst = checkDirection(currencyRows, false);
+      if (!validOldestFirst && !validNewestFirst) {
+        throw new Error(
+          t("server.genericCsvBalanceMismatch", {
+            account: accountName,
+            currency,
+          }),
+        );
+      }
+      if (validOldestFirst && !validNewestFirst) sawOnlyOldestFirst = true;
+      if (validNewestFirst && !validOldestFirst) sawOnlyNewestFirst = true;
+      if (sawOnlyOldestFirst && sawOnlyNewestFirst) {
+        throw new Error(
+          t("server.genericCsvBalanceMismatch", {
+            account: accountName,
+            currency,
+          }),
+        );
+      }
+    }
+    if (sawOnlyOldestFirst) {
+      chronological = true;
+    } else if (sawOnlyNewestFirst) {
+      chronological = false;
+    } else {
+      const first = parsed[0]?.completedDate ?? "";
+      const last = parsed.at(-1)?.completedDate ?? "";
+      chronological = first < last;
+    }
   } else {
     const first = parsed[0]?.completedDate ?? "";
     const last = parsed.at(-1)?.completedDate ?? "";

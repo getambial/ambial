@@ -112,6 +112,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
     expect(await store.listTransactions(user, otherCompanyId)).toEqual([]);
     expect(await store.listWallets(user, companyId)).toEqual([
       {
+        walletId: expect.any(String),
         provider: "revolut",
         account: "GBP wallet",
         currency: "GBP",
@@ -323,6 +324,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
     await store.confirm(user, projectionCompany, input, preview.fileHash);
     expect(await store.listWallets(user, projectionCompany)).toEqual([
       {
+        walletId: expect.any(String),
         provider: "revolut",
         account: "GBP wallet",
         currency: "GBP",

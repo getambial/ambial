@@ -15,11 +15,15 @@ import {
   TextField,
 } from "@/components/ui";
 import { t } from "@/i18n";
+import { formatCurrencyLabel, nativeCurrencies } from "@/lib/currencies";
 import type {
   CsvAmountMode,
   CsvColumnMapping,
   CsvDateFormat,
+  CsvDelimiter,
+  CsvDetectedDelimiter,
   CsvHeaderInspection,
+  CsvNumberFormat,
 } from "@/lib/statement-import";
 
 function defaultAccountName(fileName: string): string {
@@ -33,6 +37,12 @@ function defaultAccountName(fileName: string): string {
   return stem.slice(0, 1).toUpperCase() + stem.slice(1);
 }
 
+function delimiterDisplayName(delimiter: CsvDetectedDelimiter): string {
+  if (delimiter === ";") return t("banking.csvDelimiterSemicolon");
+  if (delimiter === "\t") return t("banking.csvDelimiterTab");
+  return t("banking.csvDelimiterComma");
+}
+
 export function initialCsvMapping(
   fileName: string,
   inspection: CsvHeaderInspection,
@@ -42,6 +52,9 @@ export function initialCsvMapping(
   return {
     accountName: defaultAccountName(fileName),
     currency: s.currency ?? defaultCurrency,
+    currencyColumn: s.currencyColumn ?? "",
+    delimiter: s.delimiter ?? "auto",
+    numberFormat: s.numberFormat ?? "auto",
     dateColumn: s.dateColumn ?? "",
     dateFormat: s.dateFormat ?? "auto",
     descriptionColumn: s.descriptionColumn ?? "",
@@ -68,6 +81,7 @@ export function CsvColumnMapper({
   mapping,
   pending,
   onChange,
+  onDelimiterChange,
   onPreview,
 }: {
   idPrefix: string;
@@ -75,8 +89,11 @@ export function CsvColumnMapper({
   mapping: CsvColumnMapping;
   pending: boolean;
   onChange: <K extends keyof CsvColumnMapping>(key: K, value: CsvColumnMapping[K]) => void;
+  onDelimiterChange?: (delimiter: CsvDelimiter) => void;
   onPreview: () => void;
 }) {
+  const hasCurrencyColumn = Boolean(mapping.currencyColumn);
+
   return (
     <Panel className="grid gap-5 p-5">
       <div>
@@ -99,11 +116,59 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-currency`}
             value={mapping.currency}
+            disabled={hasCurrencyColumn}
             onChange={(event) => onChange("currency", event.currentTarget.value as Currency)}
           >
-            <option value="GBP">GBP</option>
-            <option value="EUR">EUR</option>
-            <option value="USD">USD</option>
+            {nativeCurrencies.map((code) => (
+              <option key={code} value={code}>
+                {formatCurrencyLabel(code)}
+              </option>
+            ))}
+          </NativeSelect>
+          {hasCurrencyColumn ? (
+            <p className="text-caption text-muted-foreground">
+              {t("banking.currencyFromColumnHelp")}
+            </p>
+          ) : null}
+        </div>
+        <div className="grid gap-1.5">
+          <label htmlFor={`${idPrefix}-delimiter`} className="text-body font-medium">
+            {t("banking.csvDelimiter")}
+          </label>
+          <NativeSelect
+            id={`${idPrefix}-delimiter`}
+            value={mapping.delimiter ?? "auto"}
+            disabled={pending}
+            onChange={(event) => {
+              const next = event.currentTarget.value as CsvDelimiter;
+              if (onDelimiterChange) onDelimiterChange(next);
+              else onChange("delimiter", next);
+            }}
+          >
+            <option value="auto">
+              {t("banking.csvDelimiterAuto", {
+                delimiter: delimiterDisplayName(inspection.detectedDelimiter),
+              })}
+            </option>
+            <option value=",">{t("banking.csvDelimiterComma")}</option>
+            <option value=";">{t("banking.csvDelimiterSemicolon")}</option>
+            <option value={"\t"}>{t("banking.csvDelimiterTab")}</option>
+          </NativeSelect>
+        </div>
+        <div className="grid gap-1.5">
+          <label htmlFor={`${idPrefix}-number-format`} className="text-body font-medium">
+            {t("banking.csvNumberFormat")}
+          </label>
+          <NativeSelect
+            id={`${idPrefix}-number-format`}
+            value={mapping.numberFormat ?? "auto"}
+            onChange={(event) =>
+              onChange("numberFormat", event.currentTarget.value as CsvNumberFormat)
+            }
+          >
+            <option value="auto">{t("banking.csvNumberFormatAuto")}</option>
+            <option value="dot">{t("banking.csvNumberFormatDot")}</option>
+            <option value="comma">{t("banking.csvNumberFormatComma")}</option>
           </NativeSelect>
         </div>
         <div className="grid gap-1.5">
@@ -134,6 +199,7 @@ export function CsvColumnMapper({
           >
             <option value="auto">{t("banking.dateFormatAuto")}</option>
             <option value="uk">{t("banking.dateFormatUk")}</option>
+            <option value="eu-dot">{t("banking.dateFormatEuDot")}</option>
             <option value="iso">{t("banking.dateFormatIso")}</option>
             <option value="us">{t("banking.dateFormatUs")}</option>
           </NativeSelect>
@@ -241,7 +307,24 @@ export function CsvColumnMapper({
             </div>
           </>
         )}
-        <div className="grid gap-1.5 sm:col-span-2">
+        <div className="grid gap-1.5">
+          <label htmlFor={`${idPrefix}-currency-col`} className="text-body font-medium">
+            {t("banking.currencyColumnOptional")}
+          </label>
+          <NativeSelect
+            id={`${idPrefix}-currency-col`}
+            value={mapping.currencyColumn ?? ""}
+            onChange={(event) => onChange("currencyColumn", event.currentTarget.value)}
+          >
+            <option value="">{t("banking.notMapped")}</option>
+            {inspection.headers.map((header) => (
+              <option key={header} value={header}>
+                {header}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+        <div className="grid gap-1.5">
           <label htmlFor={`${idPrefix}-balance`} className="text-body font-medium">
             {t("banking.balanceColumnOptional")}
           </label>

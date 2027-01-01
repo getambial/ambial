@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { type Currency, parseMoney, serializeMoney } from "@ambial/core/money";
-import { isVerifiedConnectorCurrency } from "@/lib/currencies";
+import { type Currency, serializeMoney } from "@ambial/core/money";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
+import { parseStripeCsvDecimal, parseStripeCurrency } from "../../bank-sync/currency-adapter";
 
 export type ParsedStripePayoutBatch = {
   payoutId: string;
@@ -194,11 +194,10 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
       );
     }
 
-    const rawCurrency = (row.currency ?? "").trim().toUpperCase();
-    if (!isVerifiedConnectorCurrency(rawCurrency)) {
+    const currency = parseStripeCurrency(row.currency);
+    if (!currency) {
       throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "currency" }));
     }
-    const currency: Currency = rawCurrency;
 
     const payoutDate = parseCalendarDate(
       effectiveDateColumn ? (row[effectiveDateColumn] ?? "") : "",
@@ -215,22 +214,16 @@ export function readStripePayoutReconciliation(input: string): ParsedStripePayou
     const createdDate =
       (createdDateColumn ? parseCalendarDate(row[createdDateColumn] ?? "") : null) ?? payoutDate;
 
-    let gross: ReturnType<typeof parseMoney>;
-    let fee: ReturnType<typeof parseMoney>;
-    let net: ReturnType<typeof parseMoney>;
-    try {
-      gross = parseMoney((row.gross ?? "").trim(), currency);
-    } catch {
+    const gross = parseStripeCsvDecimal(row.gross ?? "", currency);
+    if (!gross) {
       throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "gross" }));
     }
-    try {
-      fee = parseMoney((row.fee ?? "").trim(), currency);
-    } catch {
+    const fee = parseStripeCsvDecimal(row.fee ?? "", currency);
+    if (!fee) {
       throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "fee" }));
     }
-    try {
-      net = parseMoney((row.net ?? "").trim(), currency);
-    } catch {
+    const net = parseStripeCsvDecimal(row.net ?? "", currency);
+    if (!net) {
       throw new Error(t("server.stripeFieldInvalid", { rowNumber, field: "net" }));
     }
 

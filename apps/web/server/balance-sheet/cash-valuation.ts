@@ -6,7 +6,7 @@ import {
 } from "@ambial/core/reporting";
 import { type ReportingCurrency, isEcbBackedCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
-import { isSyncedBankProvider } from "../../lib/statement-import";
+import { isSyncedBankProvider, syncedBankProviders } from "../../lib/statement-import";
 import { balanceObservationCoversWallet, syncedWalletId, walletId } from "./evidence";
 import type { BankRow, SyncedWalletBalanceRow } from "./queries";
 
@@ -18,10 +18,11 @@ export async function cashValuation(
   readRates: (from: string, to: string) => Promise<readonly ValuationRateInput[]>,
   reportingCurrency: ReportingCurrency = "GBP",
   syncedBalances: readonly SyncedWalletBalanceRow[] = [],
+  syncedProviders: readonly string[] = syncedBankProviders,
 ): Promise<CashValuation> {
   const syncedByWallet = new Map<string, SyncedWalletBalanceRow>();
   for (const row of syncedBalances) {
-    if (!isSyncedBankProvider(row.provider)) continue;
+    if (!isSyncedBankProvider(row.provider, syncedProviders)) continue;
     if (row.observed_date && row.observed_date > asOf) continue;
     syncedByWallet.set(syncedWalletId(row), row);
   }
@@ -36,7 +37,7 @@ export async function cashValuation(
   const wallets = [...grouped].map(([id, history]): CashValuation["wallets"][number] => {
     const latest = history.at(-1);
     if (!latest) throw new Error("Wallet evidence unavailable.");
-    const candidateSynced = isSyncedBankProvider(latest.provider)
+    const candidateSynced = isSyncedBankProvider(latest.provider, syncedProviders)
       ? syncedByWallet.get(id)
       : undefined;
     // Reject missing or stale API balance observations that predate ANY imported movement in the wallet.
@@ -93,7 +94,7 @@ export async function cashValuation(
     return {
       id,
       provider: latest.provider,
-      account: latest.account,
+      account: latest.wallet_name ?? latest.account,
       amount: issue === "missing-balance" || issue === "ambiguous-balance" ? null : amount,
       observedDate: issue === "missing-balance" ? null : date,
       converted: null,
