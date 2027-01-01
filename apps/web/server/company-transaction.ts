@@ -1,16 +1,28 @@
 import "server-only";
 
 import type { Pool, PoolClient } from "pg";
-import { type CompanyRole, parsePersistedCompanyRole } from "../lib/company-capabilities";
+import {
+  type CompanyPermission,
+  type CompanyRole,
+  hasCompanyPermission,
+  parsePersistedCompanyRole,
+} from "../lib/company-capabilities";
 
-export function companyTransaction(
+/**
+ * Authoritative write transaction helper. Every mutation must declare the required
+ * `CompanyPermission`; membership and role are verified inside the transaction with
+ * `FOR SHARE` before any business logic executes.
+ */
+export function companyWrite(
   database: Pool,
   unavailable: () => Error,
+  forbidden: () => Error,
   translateError: (error: unknown) => unknown = (error) => error,
 ) {
-  return async function scoped<T>(
+  return async function write<T>(
     userId: string,
     companyId: string,
+    permission: CompanyPermission,
     run: (client: PoolClient, role: CompanyRole) => Promise<T>,
   ): Promise<T> {
     const client = await database.connect();
@@ -24,6 +36,7 @@ export function companyTransaction(
       const member = membership.rows[0];
       if (!member) throw unavailable();
       const role = parsePersistedCompanyRole(member.role);
+      if (!hasCompanyPermission(role, permission)) throw forbidden();
       const result = await run(client, role);
       await client.query("COMMIT");
       return result;

@@ -49,6 +49,7 @@ function expense(id: string, currency: "GBP" | "EUR" = "GBP"): ImportedStatement
     expenseDescription: "October campaign",
     expenseAmount: { currency, minorUnits: "12001" },
     reviewable: true,
+    expenseApprovalGeneration: 1,
     expenseCategoryRevision: 2,
   };
 }
@@ -128,6 +129,7 @@ it("excludes current category from options and gates single category change on c
         category: "marketing",
         categoryName: "Marketing",
         categoryRevision: 2,
+        approvalGeneration: 1,
       },
     ],
   });
@@ -206,7 +208,7 @@ it("blocks stale category changes until reload and disables no-op bulk selection
   ui.unmount();
 });
 
-it("freezes the reviewed rows and target category if props refresh mid-confirmation", async () => {
+it("freezes the target category if parent selection changes mid-confirmation, and invalidates when underlying rows refresh", async () => {
   change.mockResolvedValue({ success: true });
   const original = expense("one");
   const props = {
@@ -224,19 +226,9 @@ it("freezes the reviewed rows and target category if props refresh mid-confirmat
     />,
   );
   fireEvent.click(screen.getByRole("checkbox"));
+  // Parent target category prop changes while underlying row stays identical -> frozen "Hosting" submits.
   ui.rerender(
-    <CategoryChangeDialog
-      {...props}
-      rows={[
-        {
-          ...original,
-          expenseCategory: "other",
-          expenseCategoryName: "Other",
-          expenseCategoryRevision: 3,
-        },
-      ]}
-      category={{ id: "other", name: "Other" }}
-    />,
+    <CategoryChangeDialog {...props} rows={[original]} category={{ id: "other", name: "Other" }} />,
   );
   fireEvent.click(screen.getByRole("button", { name: "Change category" }));
   await vi.waitFor(() => expect(change).toHaveBeenCalled());
@@ -249,7 +241,38 @@ it("freezes the reviewed rows and target category if props refresh mid-confirmat
         category: "marketing",
         categoryName: "Marketing",
         categoryRevision: 2,
+        approvalGeneration: 1,
       },
     ],
   });
+
+  // When an underlying row refreshes to a newer revision mid-confirmation -> dialog invalidates and blocks.
+  change.mockReset();
+  ui.unmount();
+  const staleUi = render(
+    <CategoryChangeDialog
+      {...props}
+      rows={[original]}
+      category={{ id: "hosting", name: "Hosting" }}
+    />,
+  );
+  fireEvent.click(screen.getByRole("checkbox"));
+  staleUi.rerender(
+    <CategoryChangeDialog
+      {...props}
+      rows={[
+        {
+          ...original,
+          expenseCategory: "other",
+          expenseCategoryName: "Other",
+          expenseCategoryRevision: 3,
+        },
+      ]}
+      category={{ id: "hosting", name: "Hosting" }}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "Change category" })).toBeNull();
+  expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  expect((screen.getByRole("checkbox") as HTMLInputElement).disabled).toBe(true);
+  expect(change).not.toHaveBeenCalled();
 });

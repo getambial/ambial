@@ -257,6 +257,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     // 1. Unregistered company cannot record VAT on manual expense, personal expense, or invoice draft.
     await expect(
       expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txAfter.id,
         evidenceHash: txAfter.evidenceHash,
         category: cat.id,
@@ -290,6 +291,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
 
     await expect(
       expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txBefore.id,
         evidenceHash: txBefore.evidenceHash,
         category: cat.id,
@@ -423,6 +425,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
 
     // 1. Approve £120 expense with 20% VAT (£100 net + £20 VAT).
     await expenses.recordExpense(owner, company.id, {
+      approvalId: randomUUID(),
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
       category: cat.id,
@@ -434,6 +437,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     await treatments.reverseExpense(owner, company.id, {
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
+      approvalGeneration: 1,
       reason: "Entered with wrong VAT rate",
     });
 
@@ -442,6 +446,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       vatSettings: { registered: false, effectiveFrom: null },
     });
     await expenses.recordExpense(owner, company.id, {
+      approvalId: randomUUID(),
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
       category: cat.id,
@@ -648,8 +653,14 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       ]);
       const preview = await upgradeStatements.preview(upgradeUser, legacyCompanyId, csv);
       await upgradeStatements.confirm(upgradeUser, legacyCompanyId, csv, preview.fileHash);
-      const tx = (await upgradeStatements.listTransactions(upgradeUser, legacyCompanyId))[0];
-      if (!tx) throw new Error("Expected imported transaction");
+      const txRow = (
+        await upgradeDb.query<{ id: string; evidence_hash: string }>(
+          "SELECT id, evidence_hash FROM statement_transaction WHERE company_id = $1 LIMIT 1",
+          [legacyCompanyId],
+        )
+      ).rows[0];
+      if (!txRow) throw new Error("Expected imported transaction");
+      const tx = { id: txRow.id, evidenceHash: txRow.evidence_hash };
 
       // Simulate a pre-0036 VAT-bearing expense that was reversed before 0036/0039 columns existed.
       const approvedAt = new Date("2026-04-10T12:00:00.000Z");
@@ -727,6 +738,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
         vatSettings: { registered: false, effectiveFrom: null },
       });
       await upgradeExpenses.recordExpense(upgradeUser, legacyCompanyId, {
+        approvalId: randomUUID(),
         transactionId: tx.id,
         evidenceHash: tx.evidenceHash,
         category: cat.id,
@@ -777,11 +789,18 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     await loans.recordDirectorLoan(owner, company.id, {
       transactionId: advTx.id,
       evidenceHash: advTx.evidenceHash,
+      approvalId: randomUUID(),
+    });
+    const repayPreview = await loans.previewDirectorLoanRepayment(owner, company.id, {
+      transactionId: repayTx.id,
+      evidenceHash: repayTx.evidenceHash,
     });
     await loans.recordDirectorLoanRepayment(owner, company.id, {
       transactionId: repayTx.id,
       evidenceHash: repayTx.evidenceHash,
       expectedBefore: { currency: "GBP", minorUnits: "50000" },
+      partyId: repayPreview.partyId,
+      previewToken: repayPreview.previewToken,
     });
 
     // Clear profile to simulate legacy unconfirmed company with a fully repaid (zero-balance) loan.
@@ -813,6 +832,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       currency: "GBP",
       amount: "500.00",
       asOfDate: "2026-01-01",
+      operationId: randomUUID(),
     });
     await database.query(
       "UPDATE company SET country_code = NULL, business_type = NULL WHERE id = $1",
@@ -825,7 +845,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       reason: "profile-unconfirmed",
     });
     await expect(
-      openings.deleteOpeningBalance(owner, legacy.id, savedOpening.id),
+      openings.deleteOpeningBalance(owner, legacy.id, savedOpening.id, savedOpening.revision),
     ).rejects.toMatchObject({ code: "validation" });
     const openingReport = await loans.loadDirectorLoanReport(owner, legacy.id, "2026-06-30");
     expect(openingReport.totals[0]?.owed.minorUnits).toBe("50000");

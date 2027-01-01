@@ -237,6 +237,7 @@ describe.skipIf(!databaseUrl)(
       if (!nlTx || !nlCat) throw new Error("Expected NL transaction and category");
 
       await expenses.recordExpense(owner, nlBv.id, {
+        approvalId: randomUUID(),
         transactionId: nlTx.id,
         evidenceHash: nlTx.evidenceHash,
         category: nlCat.id,
@@ -329,6 +330,7 @@ describe.skipIf(!databaseUrl)(
       await loans.recordDirectorLoan(owner, loanOnly.id, {
         transactionId: loanIn.id,
         evidenceHash: loanIn.evidenceHash,
+        approvalId: randomUUID(),
       });
       await expect(
         treatments.recordTreatment(owner, loanOnly.id, {
@@ -349,6 +351,7 @@ describe.skipIf(!databaseUrl)(
         loans.recordDirectorLoan(owner, divOnly.id, {
           transactionId: divIn.id,
           evidenceHash: divIn.evidenceHash,
+          approvalId: randomUUID(),
         }),
       ).rejects.toMatchObject({ code: "validation" });
 
@@ -400,10 +403,16 @@ describe.skipIf(!databaseUrl)(
         (t) => t.transactionId === "asym-in",
       );
       if (!lTx) throw new Error("Expected legacy loan tx");
+      const legacyPartyId = (
+        await database.query<{ id: string }>(
+          "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+          [legacyLoanCo.id],
+        )
+      ).rows[0]?.id;
       await database.query(
-        `INSERT INTO director_loan_advance (company_id, transaction_id, evidence_hash, currency, minor_units, lender_user_id, approved_by)
-         VALUES ($1, $2, $3, 'EUR', 50000, $4, $4)`,
-        [legacyLoanCo.id, lTx.id, lTx.evidenceHash, owner],
+        `INSERT INTO director_loan_advance (company_id, transaction_id, evidence_hash, currency, minor_units, lender_user_id, party_id, approved_by)
+         VALUES ($1, $2, $3, 'EUR', 50000, $4, $5, $4)`,
+        [legacyLoanCo.id, lTx.id, lTx.evidenceHash, owner, legacyPartyId],
       );
       await expect(
         settings.saveCompanySettings(owner, legacyLoanCo.id, {
@@ -526,6 +535,7 @@ describe.skipIf(!databaseUrl)(
       const revCat = (await settings.loadCategories(owner, coRev.id)).items[0];
       if (!revTx || !revCat) throw new Error("Expected reversal fixture");
       await expenses.recordExpense(owner, coRev.id, {
+        approvalId: randomUUID(),
         transactionId: revTx.id,
         evidenceHash: revTx.evidenceHash,
         category: revCat.id,
@@ -535,6 +545,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, coRev.id, {
         transactionId: revTx.id,
         evidenceHash: revTx.evidenceHash,
+        approvalGeneration: 1,
         reason: "Reversing VAT expense",
       });
       await settings.saveCompanySettings(owner, coRev.id, {
@@ -803,6 +814,7 @@ describe.skipIf(!databaseUrl)(
       // 1) Approve -> reverse -> reactivate WITHOUT VAT (no category change history branch)
       const txStd = byId("tx-std");
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
         category: cat.id,
@@ -812,6 +824,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, company.id, {
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
+        approvalGeneration: 1,
         reason: "Check snapshot preservation on reversal",
       });
       const storedReversal = await database.query(
@@ -829,6 +842,7 @@ describe.skipIf(!databaseUrl)(
       });
       // Reapprove txStd WITHOUT VAT -> all 9 VAT snapshot columns become NULL cleanly!
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
         category: cat.id,
@@ -847,6 +861,7 @@ describe.skipIf(!databaseUrl)(
       // 2) Approve -> change category -> reverse -> reactivate WITH VAT (category change history branch)
       const txReactChg = byId("tx-react-chg");
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
         category: cat.id,
@@ -863,15 +878,19 @@ describe.skipIf(!databaseUrl)(
             category: cat.id,
             categoryName: cat.name,
             categoryRevision: 0,
+            approvalGeneration: 1,
           },
         ],
       });
       await treatments.reverseExpense(owner, company.id, {
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
+        approvalGeneration: 1,
         reason: "Reapprove with VAT after category change",
       });
+      const reactivateApprovalId = randomUUID();
       await expenses.recordExpense(owner, company.id, {
+        approvalId: reactivateApprovalId,
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
         category: cat2.id,
@@ -880,6 +899,7 @@ describe.skipIf(!databaseUrl)(
       });
       // Identical retry of the reapproval after category-change reactivation MUST succeed idempotently!
       const retriedReactChg = await expenses.recordExpense(owner, company.id, {
+        approvalId: reactivateApprovalId,
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
         category: cat2.id,
@@ -891,6 +911,7 @@ describe.skipIf(!databaseUrl)(
       // Conflicting category retry must still reject with conflict
       await expect(
         expenses.recordExpense(owner, company.id, {
+          approvalId: reactivateApprovalId,
           transactionId: txReactChg.id,
           evidenceHash: txReactChg.evidenceHash,
           category: cat.id,
@@ -913,6 +934,7 @@ describe.skipIf(!databaseUrl)(
       // 3) Reverse-charge purchase + personal expense (standard 20%) + same-ID renamed + same-ID non-recoverable
       const txRc = byId("tx-rc");
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txRc.id,
         evidenceHash: txRc.evidenceHash,
         category: cat.id,
@@ -1084,38 +1106,44 @@ describe.skipIf(!databaseUrl)(
       expect(vatReturn.entries.filter((e) => e.rateId === "uk-std-17-5")).toHaveLength(4);
 
       // 5) DB CHECK constraints & immutability triggers verified by exact constraint name across all 3 tables
+      const ownerPartyId = (
+        await database.query<{ id: string }>(
+          "SELECT id FROM company_party WHERE company_id = $1 LIMIT 1",
+          [company.id],
+        )
+      ).rows[0]?.id;
       await expect(
         database.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units
-           ) VALUES ($1,$2,$3,$4,'h','Vendor','2026-04-12','GBP',1200,$5,'Test','uk-std-20',1000,200,0)`,
-          [randomUUID(), company.id, owner, randomUUID(), cat.id],
+           ) VALUES ($1,$2,$3,$3,$4,$5,'h','Vendor','2026-04-12','GBP',1200,$6,'Test','uk-std-20',1000,200,0)`,
+          [randomUUID(), company.id, owner, ownerPartyId, randomUUID(), cat.id],
         ),
       ).rejects.toMatchObject({ constraint: "personal_expense_vat_fields_all_or_none" });
 
       await expect(
         database.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
              vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,'h','Vendor','2026-04-12','GBP',1000,$5,'Test','uk-exempt',1000,0,0,'EXEMPT','Exempt','20','exempt',false)`,
-          [randomUUID(), company.id, owner, randomUUID(), cat.id],
+           ) VALUES ($1,$2,$3,$3,$4,$5,'h','Vendor','2026-04-12','GBP',1000,$6,'Test','uk-exempt',1000,0,0,'EXEMPT','Exempt','20','exempt',false)`,
+          [randomUUID(), company.id, owner, ownerPartyId, randomUUID(), cat.id],
         ),
       ).rejects.toMatchObject({ constraint: "personal_expense_vat_zero_treatment_percentage" });
 
       await expect(
         database.query(
           `INSERT INTO personal_expense (
-             id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+             id, company_id, paid_by, recorded_by, party_id, approval_id, approval_hash, supplier, expense_date,
              currency, minor_units, category, purpose,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
              vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,'h','Vendor','2026-04-12','GBP',1000,$5,'Test','uk-exempt',800,200,0,'EXEMPT','Exempt','0','exempt',false)`,
-          [randomUUID(), company.id, owner, randomUUID(), cat.id],
+           ) VALUES ($1,$2,$3,$3,$4,$5,'h','Vendor','2026-04-12','GBP',1000,$6,'Test','uk-exempt',800,200,0,'EXEMPT','Exempt','0','exempt',false)`,
+          [randomUUID(), company.id, owner, ownerPartyId, randomUUID(), cat.id],
         ),
       ).rejects.toMatchObject({ constraint: "personal_expense_vat_treatment_amounts_check" });
 
@@ -1141,6 +1169,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, company.id, {
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
+        approvalGeneration: 2,
         reason: "Prepare inactive row for statement_expense constraint check",
       });
       await expect(
@@ -1176,6 +1205,7 @@ describe.skipIf(!databaseUrl)(
       ).rejects.toThrow(/immutable reversal/i);
       // Nor can an older reversal authorise deactivating a subsequent approval without a fresh reversal
       await expenses.recordExpense(owner, company.id, {
+        approvalId: randomUUID(),
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
         category: cat.id,
@@ -1205,10 +1235,6 @@ describe.skipIf(!databaseUrl)(
       try {
         await admin.query(`CREATE SCHEMA ${roleSchema}`);
         await migrate(roleDb);
-        // Temporarily widen the pre-PR4 owner-only check in this isolated test schema to verify viewer enforcement.
-        await roleDb.query(
-          "ALTER TABLE company_member DROP CONSTRAINT IF EXISTS company_member_role_check",
-        );
         const roleOwner = randomUUID();
         const roleViewer = randomUUID();
         await roleDb.query(
@@ -1267,6 +1293,7 @@ describe.skipIf(!databaseUrl)(
           roleLoans.recordDirectorLoan(roleViewer, co.id, {
             transactionId: txIn.id,
             evidenceHash: txIn.evidenceHash,
+            approvalId: randomUUID(),
           }),
         ).rejects.toMatchObject({ code: "validation" });
       } finally {
@@ -1344,8 +1371,14 @@ describe.skipIf(!databaseUrl)(
         const cleanStmts = statementStore(cleanDb);
         const prePrev = await cleanStmts.preview(u, ltdId, preCsv);
         await cleanStmts.confirm(u, ltdId, preCsv, prePrev.fileHash);
-        const preTx = (await cleanStmts.listTransactions(u, ltdId))[0];
-        if (!preTx) throw new Error("Expected pre-0039 tx");
+        const preTxRow = (
+          await cleanDb.query<{ id: string; evidence_hash: string }>(
+            "SELECT id, evidence_hash FROM statement_transaction WHERE company_id = $1 LIMIT 1",
+            [ltdId],
+          )
+        ).rows[0];
+        if (!preTxRow) throw new Error("Expected pre-0039 tx");
+        const preTx = { id: preTxRow.id, evidenceHash: preTxRow.evidence_hash };
         await cleanDb.query(
           `INSERT INTO statement_expense (
              company_id, transaction_id, category, evidence_hash, currency, minor_units,
@@ -1366,6 +1399,7 @@ describe.skipIf(!databaseUrl)(
 
         // Legacy reversed expense with sub-millisecond drift aligns on 0039 and reapproves cleanly!
         const reapprovedLegacy = await expenseStore(cleanDb).recordExpense(u, ltdId, {
+          approvalId: randomUUID(),
           transactionId: preTx.id,
           evidenceHash: preTx.evidenceHash,
           category: "office",

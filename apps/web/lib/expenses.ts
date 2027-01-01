@@ -3,6 +3,7 @@ import type { SerializedMoney } from "@ambial/core/money";
 export const MAX_EXPENSE_DESCRIPTION_LENGTH = 1000;
 
 export type RecordExpenseInput = {
+  approvalId: string;
   transactionId: string;
   evidenceHash: string;
   category: string;
@@ -28,6 +29,7 @@ export type ChangeExpenseCategoriesInput = {
     category: string;
     categoryName: string;
     categoryRevision: number;
+    approvalGeneration: number;
   }[];
 };
 

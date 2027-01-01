@@ -10,6 +10,7 @@ export type PaymentCandidate = {
 };
 
 export type MatchPaymentInput = {
+  approvalId: string;
   transactionId: string;
   evidenceHash: string;
   invoiceId: string;

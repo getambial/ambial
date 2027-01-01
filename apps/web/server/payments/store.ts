@@ -8,11 +8,12 @@ import type { Pool } from "pg";
 import type { MatchPaymentInput, PaymentCandidate } from "../../lib/payments";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 
 import { StoreError } from "@/server/store-error";
+import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export class PaymentMatchError extends StoreError {}
@@ -55,10 +56,10 @@ function referenceMatches(reference: string, number: string) {
 }
 
 export function paymentStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new PaymentMatchError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new PaymentMatchError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new PaymentMatchError("validation", t("server.insufficientPermission"));
+  const readOnly = companyReadOnly(database, unavailable);
+  const write = companyWrite(database, unavailable, forbidden);
 
   return {
     async listPaymentCandidates(
@@ -66,7 +67,7 @@ export function paymentStore(database: Pool) {
       companyId: string,
       transactionId: string,
     ): Promise<PaymentCandidate[]> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const transaction = await client.query<PaymentTransaction>(
           "SELECT evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = $2",
           [companyId, transactionId],
@@ -119,7 +120,41 @@ export function paymentStore(database: Pool) {
     },
 
     async matchPayment(userId: string, companyId: string, input: MatchPaymentInput): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
+        const approvalId = normalizeTrimmedIdempotencyKey(
+          input?.approvalId,
+          MAX_NEW_RECEIPT_KEY_LENGTH,
+        );
+        if (!approvalId) {
+          throw new PaymentMatchError("validation", t("server.paymentMatchApprovalRequired"));
+        }
+        const confirmation = JSON.stringify({
+          transactionId: input.transactionId,
+          evidenceHash: input.evidenceHash,
+          invoiceId: input.invoiceId,
+          invoiceVersion: input.invoiceVersion,
+        });
+        const receipt = await client.query(
+          `INSERT INTO invoice_payment_match_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT DO NOTHING
+           RETURNING approval_id`,
+          [companyId, userId, approvalId, confirmation],
+        );
+        const alreadyClaimed = !receipt.rowCount;
+        let priorMatchId: string | null = null;
+        if (alreadyClaimed) {
+          const prior = await client.query<{ matches: boolean; match_id: string | null }>(
+            `SELECT confirmation = $4::jsonb AS matches, match_id
+             FROM invoice_payment_match_approval
+             WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+            [companyId, userId, approvalId, confirmation],
+          );
+          if (!prior.rows[0]?.matches) {
+            throw new PaymentMatchError("conflict", t("server.transactionAlreadyInvoicePayment"));
+          }
+          priorMatchId = prior.rows[0].match_id;
+        }
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<PaymentTransaction>(
           "SELECT evidence, evidence_hash, provider FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -129,6 +164,27 @@ export function paymentStore(database: Pool) {
         if (!row) throw new PaymentMatchError("not-found", t("server.transactionUnavailable"));
         if (row.evidence_hash !== input.evidenceHash)
           throw new PaymentMatchError("conflict", t("server.transactionEvidenceChanged"));
+        const matches = await client.query<MatchRow & { id: string }>(
+          "SELECT id, invoice_id, invoice_version, evidence_hash FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
+          [companyId, input.transactionId],
+        );
+        const saved = matches.rows[0];
+        if (alreadyClaimed) {
+          if (
+            !saved ||
+            !priorMatchId ||
+            saved.id !== priorMatchId ||
+            saved.invoice_id !== input.invoiceId ||
+            saved.invoice_version !== input.invoiceVersion ||
+            saved.evidence_hash !== input.evidenceHash
+          ) {
+            throw new PaymentMatchError(
+              "conflict",
+              t("server.paymentMatchApprovalAlreadyReversed"),
+            );
+          }
+          return;
+        }
         const conflict = await findActiveClassification(
           client,
           companyId,
@@ -164,18 +220,7 @@ export function paymentStore(database: Pool) {
         }
         if (invoice.version !== input.invoiceVersion)
           throw new PaymentMatchError("conflict", t("server.invoicePaymentVersionChanged"));
-        const matches = await client.query<MatchRow>(
-          "SELECT invoice_id, invoice_version, evidence_hash FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
-          [companyId, input.transactionId],
-        );
-        const saved = matches.rows[0];
         if (saved) {
-          if (
-            saved.invoice_id === input.invoiceId &&
-            saved.invoice_version === input.invoiceVersion &&
-            saved.evidence_hash === input.evidenceHash
-          )
-            return;
           throw new PaymentMatchError("conflict", t("server.transactionAlreadyInvoicePayment"));
         }
         const paid = await client.query(
@@ -190,8 +235,8 @@ export function paymentStore(database: Pool) {
         );
         if (!eligible(row) || !canMatch(invoice, row))
           throw new PaymentMatchError("validation", t("server.invoicePaymentIneligible"));
-        await client.query(
-          "INSERT INTO invoice_payment_match (company_id, transaction_id, invoice_id, evidence_hash, invoice_version, approved_by) VALUES ($1, $2, $3, $4, $5, $6)",
+        const insertedMatch = await client.query<{ id: string }>(
+          "INSERT INTO invoice_payment_match (company_id, transaction_id, invoice_id, evidence_hash, invoice_version, approved_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
           [
             companyId,
             input.transactionId,
@@ -201,19 +246,29 @@ export function paymentStore(database: Pool) {
             userId,
           ],
         );
+        await client.query(
+          `UPDATE invoice_payment_match_approval
+           SET match_id = $4
+           WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+          [companyId, userId, approvalId, insertedMatch.rows[0]?.id ?? null],
+        );
       });
     },
 
     async reversePaymentMatch(
       userId: string,
       companyId: string,
-      input: { transactionId: string; evidenceHash: string; reason: string },
+      input: { transactionId: string; evidenceHash: string; matchId: string; reason: string },
     ): Promise<void> {
       const reason = typeof input.reason === "string" ? input.reason.trim() : "";
       if (!reason || reason.length > MAX_REVERSAL_REASON_LENGTH) {
         throw new PaymentMatchError("validation", t("server.reversalReasonRequired"));
       }
-      return scoped(userId, companyId, async (client) => {
+      const requestedMatchId = typeof input.matchId === "string" ? input.matchId.trim() : "";
+      if (!requestedMatchId) {
+        throw new PaymentMatchError("validation", t("server.paymentMatchReversalIdRequired"));
+      }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const lockDate = await readCompanyLockDate(client, companyId);
         const txResult = await client.query<{ evidence_hash: string; completed_date: string }>(
           "SELECT evidence_hash, completed_date::text FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -224,11 +279,6 @@ export function paymentStore(database: Pool) {
         if (tx.evidence_hash !== input.evidenceHash) {
           throw new PaymentMatchError("conflict", t("server.transactionEvidenceChanged"));
         }
-        assertDatesAfterLock(
-          lockDate,
-          tx.completed_date,
-          (message) => new PaymentMatchError("conflict", message),
-        );
 
         const activeResult = await client.query<{ id: string; invoice_id: string }>(
           `SELECT id, invoice_id
@@ -238,9 +288,24 @@ export function paymentStore(database: Pool) {
           [companyId, input.transactionId],
         );
         const match = activeResult.rows[0];
-        if (!match) {
+        if (!match || match.id !== requestedMatchId) {
+          const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
+            `SELECT reversed_by, reason
+             FROM invoice_payment_match_reversal
+             WHERE company_id = $1 AND match_id = $2 AND transaction_id = $3`,
+            [companyId, requestedMatchId, input.transactionId],
+          );
+          const existing = priorReversal.rows[0];
+          if (existing && existing.reversed_by === userId && existing.reason === reason) {
+            return;
+          }
           throw new PaymentMatchError("conflict", t("server.paymentMatchNotActive"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          tx.completed_date,
+          (message) => new PaymentMatchError("conflict", message),
+        );
 
         await client.query(
           "UPDATE invoice_payment_match SET active = false WHERE company_id = $1 AND id = $2",

@@ -2,15 +2,12 @@ import { createHash } from "node:crypto";
 import { deserializeMoney, serializeMoney } from "@ambial/core/money";
 import { t } from "@/i18n/server";
 import type { RecordPersonalExpenseInput } from "../../lib/personal-expenses";
+import { validateIdempotencyKey } from "../idempotency-key";
 import { PersonalExpenseError } from "./error";
 
 export function personalExpenseDetails(input: RecordPersonalExpenseInput) {
-  if (
-    !input ||
-    typeof input.approvalId !== "string" ||
-    !input.approvalId.trim() ||
-    input.approvalId.length > 128
-  )
+  const approvalId = validateIdempotencyKey(input?.approvalId, 128);
+  if (!approvalId)
     throw new PersonalExpenseError("validation", t("personalStore.approvalRequired"));
   if (
     typeof input.supplier !== "string" ||
@@ -62,6 +59,14 @@ export function personalExpenseDetails(input: RecordPersonalExpenseInput) {
         : (() => {
             throw new PersonalExpenseError("validation", t("server.vatRateInvalid"));
           })();
+  const partyId =
+    input.partyId === undefined
+      ? undefined
+      : typeof input.partyId === "string" && input.partyId.trim()
+        ? input.partyId.trim()
+        : (() => {
+            throw new PersonalExpenseError("validation", t("server.partyUnavailable"));
+          })();
   const details = {
     supplier: input.supplier.trim(),
     date: input.date,
@@ -71,7 +76,8 @@ export function personalExpenseDetails(input: RecordPersonalExpenseInput) {
     purpose: input.purpose.trim(),
     receiptId: input.receiptId,
     ...(vatRateId ? { vatRateId } : {}),
+    ...(partyId ? { partyId } : {}),
   };
   const hash = createHash("sha256").update(JSON.stringify(details)).digest("hex");
-  return { details, hash };
+  return { approvalId, details, hash };
 }

@@ -21,6 +21,7 @@ import { rich } from "@/i18n/rich";
 import { canRecordVatOn, isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PersonalExpense, RecordPersonalExpenseInput } from "@/lib/personal-expenses";
 import type { Receipt } from "@/lib/receipts";
@@ -44,6 +45,10 @@ export function PersonalExpenseDialog({
   const id = useId();
   const shell = useOptionalShell();
   const lockDate = shell?.company.lockDate ?? null;
+  const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
+  const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
+  const partiesLoaded = Boolean(shell?.partiesLoaded);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
   const extractedCurrency = extracted?.total
@@ -56,7 +61,10 @@ export function PersonalExpenseDialog({
   const hasPrefill = Boolean(
     extracted?.supplier || (extracted?.date && extracted.date <= today) || extractedAmount,
   );
-  const [proposal, setProposal] = useState<RecordPersonalExpenseInput | null>(null);
+  const [proposal, setProposal] = useState<{
+    input: RecordPersonalExpenseInput;
+    partyName: string | null;
+  } | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [attempted, setAttempted] = useState(false);
@@ -69,7 +77,12 @@ export function PersonalExpenseDialog({
     category: "",
     vatRateId: "",
     purpose: "",
+    partyId: defaultParty?.id ?? "",
   });
+  const selectedParty = directorParties.find((party) => party.id === fields.partyId) ?? null;
+  const selectedPartyInvalid = Boolean(fields.partyId) && !selectedParty;
+  const showPartyPicker =
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
   const dateVatEligible = shell
     ? canRecordVatOn(shell.company, fields.date, shell.capabilities.role)
     : false;
@@ -89,7 +102,12 @@ export function PersonalExpenseDialog({
     event.preventDefault();
     setError("");
     const category = categories.find((item) => item.id === fields.category);
-    if (!category || !fields.supplier.trim() || !fields.purpose.trim()) {
+    if (
+      !category ||
+      !fields.supplier.trim() ||
+      !fields.purpose.trim() ||
+      ((partiesLoaded || directorParties.length > 0) && !selectedParty)
+    ) {
       setError(t("personal.validation"));
       return;
     }
@@ -114,15 +132,19 @@ export function PersonalExpenseDialog({
       const amount = parseMoney(fields.amount.trim(), currency);
       if (amount.minorUnits <= 0n) throw new Error();
       setProposal({
-        approvalId: crypto.randomUUID(),
-        supplier: fields.supplier.trim(),
-        date: fields.date,
-        amount: serializeMoney(amount),
-        category: category.id,
-        categoryName: category.name,
-        purpose: fields.purpose.trim(),
-        receiptId: receipt?.id ?? null,
-        ...(dateVatEligible && fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
+        partyName: selectedParty?.displayName ?? null,
+        input: {
+          approvalId: crypto.randomUUID(),
+          supplier: fields.supplier.trim(),
+          date: fields.date,
+          amount: serializeMoney(amount),
+          category: category.id,
+          categoryName: category.name,
+          purpose: fields.purpose.trim(),
+          receiptId: receipt?.id ?? null,
+          ...(selectedParty ? { partyId: selectedParty.id } : {}),
+          ...(dateVatEligible && fields.vatRateId ? { vatRateId: fields.vatRateId } : {}),
+        },
       });
       setConfirmed(false);
     } catch {
@@ -130,12 +152,22 @@ export function PersonalExpenseDialog({
     }
   }
 
+  const proposalParty = proposal?.input.partyId
+    ? (directorParties.find((party) => party.id === proposal.input.partyId) ?? null)
+    : selectedParty;
+  const proposalPartyInvalid = Boolean(proposal?.input.partyId) && !proposalParty;
+  const proposalLocked = Boolean(
+    proposal && lockDate && isDateLocked(proposal.input.date, lockDate),
+  );
+  const proposalBlocked = proposalPartyInvalid || proposalLocked;
+  const proposalPartyName = proposalParty?.displayName ?? proposal?.partyName ?? null;
+
   async function record() {
-    if (!proposal || !confirmed || pending) return;
+    if (!proposal || !confirmed || pending || proposalBlocked) return;
     setPending(true);
     setError("");
     try {
-      const result = await recordPersonalExpenseAction(companyId, proposal);
+      const result = await recordPersonalExpenseAction(companyId, proposal.input);
       if ("error" in result) setError(result.error);
       else onRecorded(result.data);
     } catch {
@@ -158,27 +190,48 @@ export function PersonalExpenseDialog({
         {receipt && <ReceiptPreview companyId={companyId} receipt={receipt} />}
         {proposal ? (
           <>
+            {proposalPartyInvalid && (
+              <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+            )}
+            {proposalLocked && lockDate && (
+              <Feedback
+                tone="warning"
+                title={t("personal.dateLocked", { date: formatDate(lockDate) })}
+              />
+            )}
             <p>
-              {rich("personal.effect", {
-                amount: <MoneyAmount value={deserializeMoney(proposal.amount)} />,
-                category: proposal.categoryName,
-                companyName,
-              })}
+              {proposalPartyName
+                ? rich("personal.effectForParty", {
+                    amount: <MoneyAmount value={deserializeMoney(proposal.input.amount)} />,
+                    category: proposal.input.categoryName,
+                    companyName,
+                    partyName: proposalPartyName,
+                  })
+                : rich("personal.effect", {
+                    amount: <MoneyAmount value={deserializeMoney(proposal.input.amount)} />,
+                    category: proposal.input.categoryName,
+                    companyName,
+                  })}
             </p>
             <SummaryList
               items={[
                 { label: t("personal.company"), value: companyName },
-                { label: t("personal.supplier"), value: proposal.supplier },
-                { label: t("personal.date"), value: formatDate(proposal.date) },
-                { label: t("personal.purpose"), value: proposal.purpose },
-                { label: t("personal.paidBy"), value: t("personal.personalFunds") },
-                ...(proposal.vatRateId
+                { label: t("personal.supplier"), value: proposal.input.supplier },
+                { label: t("personal.date"), value: formatDate(proposal.input.date) },
+                { label: t("personal.purpose"), value: proposal.input.purpose },
+                {
+                  label: t("personal.paidBy"),
+                  value: proposalPartyName
+                    ? t("personal.paidByParty", { partyName: proposalPartyName })
+                    : t("personal.personalFunds"),
+                },
+                ...(proposal.input.vatRateId
                   ? [
                       {
                         label: t("personal.vatRate"),
                         value:
-                          vatRates.find((rate) => rate.id === proposal.vatRateId)?.name ??
-                          proposal.vatRateId,
+                          vatRates.find((rate) => rate.id === proposal.input.vatRateId)?.name ??
+                          proposal.input.vatRateId,
                       },
                     ]
                   : []),
@@ -188,7 +241,7 @@ export function PersonalExpenseDialog({
                 },
               ]}
             />
-            {!proposal.vatRateId && (
+            {!proposal.input.vatRateId && (
               <p className="text-caption text-muted-foreground">{t("personal.noVat")}</p>
             )}
             <label htmlFor={`${id}-confirm`} className="flex items-start gap-2 text-body">
@@ -197,10 +250,15 @@ export function PersonalExpenseDialog({
                 type="checkbox"
                 className="mt-1 accent-foreground"
                 checked={confirmed}
-                disabled={pending}
+                disabled={pending || proposalBlocked}
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
-              {t("personal.consent", { companyName })}
+              {proposalPartyName
+                ? t("personal.consentForParty", {
+                    companyName,
+                    partyName: proposalPartyName,
+                  })
+                : t("personal.consent", { companyName })}
             </label>
             {error && (
               <Feedback tone="danger" title={t("personal.failed")}>
@@ -218,13 +276,23 @@ export function PersonalExpenseDialog({
                   {t("personal.edit")}
                 </Button>
               )}
-              <Button variant="primary" loading={pending} disabled={!confirmed} onClick={record}>
+              <Button
+                variant="primary"
+                loading={pending}
+                disabled={!confirmed || proposalBlocked}
+                onClick={record}
+              >
                 {t("personal.record")}
               </Button>
             </div>
           </>
         ) : (
           <form onSubmit={review} className="grid gap-4">
+            {noEligibleParties && (
+              <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
+                <p>{t("transactions.noEligibleDirectorsHelp")}</p>
+              </Feedback>
+            )}
             {hasPrefill && extracted && (
               <p className="rounded-md border border-border bg-subtle/60 px-3 py-2 text-caption text-muted-foreground">
                 {extracted.source === "pdf-text"
@@ -241,6 +309,27 @@ export function PersonalExpenseDialog({
               required
               onChange={(event) => setFields({ ...fields, supplier: event.currentTarget.value })}
             />
+            {selectedPartyInvalid && directorParties.length > 0 && (
+              <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+            )}
+            {showPartyPicker && (
+              <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-party`}>
+                {t("personal.paidBy")}
+                <NativeSelect
+                  id={`${id}-party`}
+                  value={fields.partyId}
+                  required
+                  onChange={(event) => setFields({ ...fields, partyId: event.currentTarget.value })}
+                >
+                  <option value="">{t("personal.choosePaidBy")}</option>
+                  {directorParties.map((party) => (
+                    <option key={party.id} value={party.id}>
+                      {party.displayName}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
             <TextField
               id={`${id}-date`}
               type="date"

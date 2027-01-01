@@ -6,6 +6,7 @@ import type { PoolClient } from "pg";
 import type { CompanyRole } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { RecordExpensesInput } from "../../lib/expenses";
+import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import {
@@ -15,16 +16,18 @@ import {
   insertExpense,
   validateExpenseDetails,
 } from "./approval";
+import { claimBatchExpenseApproval } from "./batch-approval";
 
 export async function recordExpenses(
   client: PoolClient,
   userId: string,
   companyId: string,
   input: RecordExpensesInput,
-  role: CompanyRole = "owner",
+  role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
-  if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())
+  const rawApprovalId = validateIdempotencyKey(input?.approvalId);
+  if (!rawApprovalId)
     throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
   const expenseDescription = validateExpenseDetails(input);
   if (
@@ -43,7 +46,7 @@ export async function recordExpenses(
   )
     throw new ExpenseStoreError("validation", t("server.expenseTransactionsRequired"));
   const transactions = [...input.transactions].sort((a, b) =>
-    a.transactionId.localeCompare(b.transactionId),
+    compareCodeUnits(a.transactionId, b.transactionId),
   );
   const vatRateId = input.vatRateId?.trim() || undefined;
   const confirmation = JSON.stringify({
@@ -56,18 +59,20 @@ export async function recordExpenses(
     expenseDescription,
     ...(vatRateId ? { vatRateId } : {}),
   });
-  const receipt = await client.query(
-    "INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id",
-    [companyId, userId, input.approvalId, confirmation],
+  const claim = await claimBatchExpenseApproval(
+    client,
+    companyId,
+    userId,
+    rawApprovalId,
+    confirmation,
+    "raw",
   );
-  if (!receipt.rowCount) {
-    const previous = await client.query<{ matches: boolean }>(
-      "SELECT confirmation = $4::jsonb AS matches FROM statement_expense_batch_approval WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3",
-      [companyId, userId, input.approvalId, confirmation],
-    );
-    if (!previous.rows[0]?.matches)
-      throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
-    return;
+  if (claim === "replay") return;
+  if (claim === "invalid") {
+    throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  }
+  if (claim === "conflict") {
+    throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
   }
   const lockDate = await readCompanyLockDate(client, companyId);
   const transactionIds = transactions.map((transaction) => transaction.transactionId);

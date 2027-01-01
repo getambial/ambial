@@ -12,6 +12,7 @@ import { Button, DetailPanel, Dialog, Feedback, SummaryList } from "@/components
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import type { CategorySuggestion } from "@/lib/category-suggestions";
 import { canRecordVatOn, isActionAllowed } from "@/lib/company-capabilities";
+import { isDateLocked } from "@/lib/period-locks";
 import type { ExpenseCategoryChoice, RecordExpensesInput } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { ImportedStatementRow } from "@/lib/statement-import";
@@ -82,8 +83,17 @@ export function BulkExpenseReview({
     });
   }
 
+  const lockDate = company.lockDate ?? null;
+  const liveRowIds = new Set(rows.map((row) => row.id));
+  const reviewInvalidated = Boolean(
+    review &&
+      (review.rows.some((row) => isDateLocked(row.completedDate, lockDate)) ||
+        review.rows.length !== rows.length ||
+        review.rows.some((row) => !liveRowIds.has(row.id))),
+  );
+
   async function record() {
-    if (!review || !confirmed || pending) return;
+    if (!review || !confirmed || pending || reviewInvalidated) return;
     setPending(true);
     setError("");
     try {
@@ -190,11 +200,14 @@ export function BulkExpenseReview({
                 ))}
               </ul>
             </details>
+            {reviewInvalidated && (
+              <Feedback tone="warning" title={t("transactions.selectionStale")} />
+            )}
             <label className="flex items-start gap-2 text-body">
               <input
                 type="checkbox"
                 checked={confirmed}
-                disabled={pending}
+                disabled={pending || reviewInvalidated}
                 className="mt-1 accent-foreground"
                 onChange={(e) => setConfirmed(e.currentTarget.checked)}
               />
@@ -221,7 +234,7 @@ export function BulkExpenseReview({
               <Button
                 variant="primary"
                 loading={pending}
-                disabled={!confirmed || pending}
+                disabled={!confirmed || pending || reviewInvalidated}
                 onClick={record}
               >
                 {t("transactions.recordExpenses", { count: review.rows.length })}

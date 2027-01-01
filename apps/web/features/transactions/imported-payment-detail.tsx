@@ -23,9 +23,10 @@ import {
   TextField,
 } from "@/components/ui";
 import { useShell } from "@/features/shell/shell-context";
-import { isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
+import { hasCompanyPermission, isActionAllowed, isActionVisible } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { statementSourceAttribution } from "@/lib/provider-label";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PaymentCandidate } from "@/lib/payments";
@@ -38,6 +39,8 @@ import {
   BankTreatmentDialog,
   ReversalHistorySection,
   ReverseClassificationDialog,
+  type ReverseClassificationTarget,
+  sameReverseTarget,
   treatmentLabel,
 } from "./bank-treatment-dialog";
 import { DirectorLoanDialog } from "./director-loan-dialog";
@@ -78,9 +81,22 @@ export function ImportedPaymentDetail({
 }) {
   const router = useRouter();
   const id = useId();
-  const { company, capabilities } = useShell();
+  const { company, capabilities, parties, currentUserId } = useShell();
+  const directorParties = eligibleDirectorLoanParties(parties);
+  const defaultDirector = defaultCounterpartyForActor(parties, currentUserId);
+  const personalFundsLabel =
+    directorParties.length === 0 ||
+    (directorParties.length === 1 &&
+      Boolean(defaultDirector && currentUserId && defaultDirector.linkedUserId === currentUserId))
+      ? t("transactions.myPersonalFunds")
+      : t("transactions.directorPersonalFunds");
+  const isActorLinkedSoleDirector =
+    directorParties.length === 0 ||
+    (directorParties.length === 1 &&
+      Boolean(defaultDirector && currentUserId && defaultDirector.linkedUserId === currentUserId));
   const defaultSource = row.type === "CARD_REFUND" || row.type === "REFUND" ? "expense-refund" : "";
   const [source, setSource] = useState(defaultSource);
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const canRecordLoan = isActionAllowed(capabilities.directorLoans.create);
   const showPersonalFundsOption = isActionVisible(capabilities.directorLoans.create);
   const canRecordOwnerCapital = isActionAllowed(capabilities.ownerEquity.create);
@@ -91,7 +107,7 @@ export function ImportedPaymentDetail({
   const [treatmentConfirmation, setTreatmentConfirmation] = useState<
     "expense-refund" | "other-income" | "owner-capital" | null
   >(null);
-  const [reversing, setReversing] = useState(false);
+  const [reverseTarget, setReverseTarget] = useState<ReverseClassificationTarget | null>(null);
   const [confirmation, setConfirmation] = useState<PaymentCandidate | null>(null);
   const [localMatch, setMatched] = useState<ImportedStatementRow["matchedInvoice"]>(null);
   const matched = row.matchedInvoice ?? localMatch;
@@ -101,12 +117,49 @@ export function ImportedPaymentDetail({
   const matchedStripe = row.matchedStripePayout ?? null;
   const activeTreatment = row.treatment ?? null;
   const needsTreatment = !matched && !directorLoan && !activeTreatment && !matchedStripe;
-  const canRefund = Boolean(row.eligibleTreatments?.includes("expense-refund"));
-  const canOtherIncome = Boolean(row.eligibleTreatments?.includes("other-income"));
+  const canRefund = Boolean(canWriteBooks && row.eligibleTreatments?.includes("expense-refund"));
+  const canOtherIncome = Boolean(canWriteBooks && row.eligibleTreatments?.includes("other-income"));
   const canOwnerCapital = Boolean(
     canRecordOwnerCapital && row.eligibleTreatments?.includes("owner-capital"),
   );
-  const canStripePayout = Boolean(row.paymentEligible || canOtherIncome);
+  const canStripePayout = Boolean(canWriteBooks && (row.paymentEligible || canOtherIncome));
+  const liveReverseTarget: ReverseClassificationTarget | null = matchedStripe
+    ? {
+        transactionId: row.id,
+        evidenceHash: row.evidenceHash,
+        completedDate: row.completedDate,
+        description: row.description,
+        row,
+        mode: { kind: "stripe-payout", matchId: matchedStripe.matchId },
+      }
+    : matched?.matchId
+      ? {
+          transactionId: row.id,
+          evidenceHash: row.evidenceHash,
+          completedDate: row.completedDate,
+          description: row.description,
+          row,
+          mode: { kind: "invoice-payment", matchId: matched.matchId },
+        }
+      : directorLoan && row.directorLoanId
+        ? {
+            transactionId: row.id,
+            evidenceHash: row.evidenceHash,
+            completedDate: row.completedDate,
+            description: row.description,
+            row,
+            mode: { kind: "director-loan", recordId: row.directorLoanId },
+          }
+        : activeTreatment
+          ? {
+              transactionId: row.id,
+              evidenceHash: row.evidenceHash,
+              completedDate: row.completedDate,
+              description: row.description,
+              row,
+              mode: { kind: "treatment", treatmentId: activeTreatment.id },
+            }
+          : null;
   const selectedRefundCategory = categories.find((item) => item.id === refundCategoryId);
   const [stripeState, setStripeState] = useState<StripeCandidatesState>({ status: "loading" });
   const [stripeBatchId, setStripeBatchId] = useState("");
@@ -227,8 +280,8 @@ export function ImportedPaymentDetail({
           </div>
         }
         footer={
-          locked ? undefined : activeTreatment || matchedStripe || matched || directorLoan ? (
-            <Button variant="ghost" size="sm" onClick={() => setReversing(true)}>
+          locked || !canWriteBooks ? undefined : liveReverseTarget ? (
+            <Button variant="ghost" size="sm" onClick={() => setReverseTarget(liveReverseTarget)}>
               {t("transactions.reverseClassification")}
             </Button>
           ) : needsTreatment && source === "personal" && canRecordLoan ? (
@@ -273,7 +326,7 @@ export function ImportedPaymentDetail({
             </ButtonLink>
           </Feedback>
         ) : null}
-        {!locked && needsTreatment && (
+        {!locked && canWriteBooks && needsTreatment && (
           <div className="grid gap-2">
             <label htmlFor={`${id}-source`} className="text-body font-medium">
               {t("transactions.whereDidThisMoneyComeFrom")}
@@ -288,7 +341,7 @@ export function ImportedPaymentDetail({
                 <>
                   <option value="customer">{t("transactions.aCustomer")}</option>
                   {showPersonalFundsOption && (
-                    <option value="personal">{t("transactions.myPersonalFunds")}</option>
+                    <option value="personal">{personalFundsLabel}</option>
                   )}
                 </>
               )}
@@ -434,13 +487,18 @@ export function ImportedPaymentDetail({
             )}
           </DetailSection>
         ) : !locked && source === "personal" ? (
-          <DetailSection title={t("transactions.myPersonalFunds")}>
+          <DetailSection title={personalFundsLabel}>
             {canRecordLoan ? (
               <p>
-                {rich("transactions.recordPersonalFundsDetail", {
-                  companyName,
-                  amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
-                })}
+                {isActorLinkedSoleDirector
+                  ? rich("transactions.recordPersonalFundsDetail", {
+                      companyName,
+                      amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
+                    })
+                  : rich("transactions.recordDirectorFundsDetail", {
+                      companyName,
+                      amount: <MoneyAmount value={deserializeMoney(row.amount)} />,
+                    })}
               </p>
             ) : capabilities.directorLoans.create.status === "disabled" &&
               capabilities.directorLoans.create.reason === "insufficient-permission" ? (
@@ -568,7 +626,7 @@ export function ImportedPaymentDetail({
           </p>
         </DetailSection>
       </DetailPanel>
-      {confirmation && !matched && !directorLoan && (
+      {canWriteBooks && !locked && confirmation && !matched && !directorLoan && (
         <PaymentMatchDialog
           companyId={companyId}
           companyName={companyName}
@@ -589,7 +647,7 @@ export function ImportedPaymentDetail({
           }}
         />
       )}
-      {treatmentConfirmation ? (
+      {canWriteBooks && !locked && treatmentConfirmation ? (
         <BankTreatmentDialog
           companyId={companyId}
           companyName={companyName}
@@ -610,7 +668,7 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {stripeConfirmation ? (
+      {canWriteBooks && !locked && stripeConfirmation ? (
         <StripePayoutMatchDialog
           companyId={companyId}
           companyName={companyName}
@@ -630,23 +688,15 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {reversing && (activeTreatment || matchedStripe || matched || directorLoan) ? (
+      {canWriteBooks && !locked && reverseTarget ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
-          row={row}
-          mode={
-            matchedStripe
-              ? { kind: "stripe-payout", matchId: matchedStripe.matchId }
-              : matched
-                ? { kind: "invoice-payment" }
-                : directorLoan
-                  ? { kind: "director-loan" }
-                  : { kind: "treatment", treatmentId: activeTreatment?.id ?? "" }
-          }
-          onClose={() => setReversing(false)}
+          target={reverseTarget}
+          stale={!sameReverseTarget(reverseTarget, liveReverseTarget)}
+          onClose={() => setReverseTarget(null)}
           onReversed={() => {
-            setReversing(false);
+            setReverseTarget(null);
             setMatched(null);
             setLocalLoan(false);
             router.refresh();
@@ -654,24 +704,29 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {loanConfirmation && canRecordLoan && !matched && !directorLoan && (
-        <DirectorLoanDialog
-          companyId={companyId}
-          companyName={companyName}
-          row={row}
-          onClose={() => setLoanConfirmation(false)}
-          onRecorded={() => {
-            setLocalLoan(true);
-            setLoanConfirmation(false);
-            router.refresh();
-            onCompleted?.();
-          }}
-          onStale={() => {
-            setLoanConfirmation(false);
-            router.refresh();
-          }}
-        />
-      )}
+      {canWriteBooks &&
+        !locked &&
+        loanConfirmation &&
+        canRecordLoan &&
+        !matched &&
+        !directorLoan && (
+          <DirectorLoanDialog
+            companyId={companyId}
+            companyName={companyName}
+            row={row}
+            onClose={() => setLoanConfirmation(false)}
+            onRecorded={() => {
+              setLocalLoan(true);
+              setLoanConfirmation(false);
+              router.refresh();
+              onCompleted?.();
+            }}
+            onStale={() => {
+              setLoanConfirmation(false);
+              router.refresh();
+            }}
+          />
+        )}
     </>
   );
 }

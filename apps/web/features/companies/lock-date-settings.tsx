@@ -15,6 +15,7 @@ import {
 } from "@/components/ui";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { hasCompanyPermission } from "@/lib/company-capabilities";
 import {
   CALENDAR_YEAR_END,
   endOfLastFinancialQuarter,
@@ -48,6 +49,9 @@ function formatHistoryEntry(event: PeriodLockEvent): string {
 export function LockDateSettings({ initial }: { initial: PeriodLockSummary }) {
   const router = useRouter();
   const shell = useOptionalShell();
+  const canManageLock = shell
+    ? hasCompanyPermission(shell.capabilities.role, "periodLock.manage")
+    : true;
   const dateId = useId();
   const today = new Date().toISOString().slice(0, 10);
   const fye = shell?.company.financialYearEnd ?? CALENDAR_YEAR_END;
@@ -79,79 +83,87 @@ export function LockDateSettings({ initial }: { initial: PeriodLockSummary }) {
 
           {notice ? <Feedback tone="success" title={notice} /> : null}
 
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="grid gap-1.5">
-              <label htmlFor={dateId} className="text-body font-medium">
-                {t("company.lockDateLabel")}
-              </label>
-              <Input
-                id={dateId}
-                type="date"
-                value={draftDate}
-                onChange={(event) => {
-                  setDraftDate(event.currentTarget.value);
-                  setNotice("");
-                }}
-              />
-            </div>
+          {canManageLock ? (
+            <>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="grid gap-1.5">
+                  <label htmlFor={dateId} className="text-body font-medium">
+                    {t("company.lockDateLabel")}
+                  </label>
+                  <Input
+                    id={dateId}
+                    type="date"
+                    value={draftDate}
+                    onChange={(event) => {
+                      setDraftDate(event.currentTarget.value);
+                      setNotice("");
+                    }}
+                  />
+                </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                leadingIcon={<Lock />}
-                disabled={!draftDate || unchanged}
-                onClick={() => setDialogTarget({ lockDate: draftDate })}
-              >
-                {summary.lockDate
-                  ? t("company.lockDateUpdateAction")
-                  : t("company.lockDateSetAction")}
-              </Button>
-              {summary.lockDate ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leadingIcon={<Lock />}
+                    disabled={!draftDate || unchanged}
+                    onClick={() => setDialogTarget({ lockDate: draftDate })}
+                  >
+                    {summary.lockDate
+                      ? t("company.lockDateUpdateAction")
+                      : t("company.lockDateSetAction")}
+                  </Button>
+                  {summary.lockDate ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      leadingIcon={<LockOpen />}
+                      onClick={() => setDialogTarget({ lockDate: null })}
+                    >
+                      {t("company.lockDateUnlockAction")}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  variant="ghost"
                   size="sm"
-                  leadingIcon={<LockOpen />}
-                  onClick={() => setDialogTarget({ lockDate: null })}
+                  variant="ghost"
+                  onClick={() => {
+                    setDraftDate(lastMonthEnd);
+                    setNotice("");
+                  }}
                 >
-                  {t("company.lockDateUnlockAction")}
+                  {t("company.lockDateEndOfLastMonth")} ({formatDate(lastMonthEnd)})
                 </Button>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setDraftDate(lastMonthEnd);
-                setNotice("");
-              }}
-            >
-              {t("company.lockDateEndOfLastMonth")} ({formatDate(lastMonthEnd)})
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setDraftDate(lastQuarterEnd);
-                setNotice("");
-              }}
-            >
-              {t("company.lockDateEndOfLastQuarter")} ({formatDate(lastQuarterEnd)})
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setDraftDate(lastYearEnd);
-                setNotice("");
-              }}
-            >
-              {t("company.lockDateEndOfLastYear")} ({formatDate(lastYearEnd)})
-            </Button>
-          </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setDraftDate(lastQuarterEnd);
+                    setNotice("");
+                  }}
+                >
+                  {t("company.lockDateEndOfLastQuarter")} ({formatDate(lastQuarterEnd)})
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setDraftDate(lastYearEnd);
+                    setNotice("");
+                  }}
+                >
+                  {t("company.lockDateEndOfLastYear")} ({formatDate(lastYearEnd)})
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p className="text-caption text-muted-foreground">
+              {t("company.lockDateReadOnlyNotice")}
+            </p>
+          )}
 
           {summary.history.length > 0 ? (
             <details className="group border-t border-border pt-3">
@@ -186,7 +198,7 @@ export function LockDateSettings({ initial }: { initial: PeriodLockSummary }) {
         </CardBody>
       </Card>
 
-      {dialogTarget ? (
+      {canManageLock && dialogTarget ? (
         <LockPeriodDialog
           currentLockDate={summary.lockDate}
           targetLockDate={dialogTarget.lockDate}

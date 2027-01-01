@@ -99,6 +99,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
     const issued = await invoice(companyId);
     const transaction = await payment(companyId, { reference: `Payment for ${issued.number}.` });
     const input: MatchPaymentInput = {
+      approvalId: randomUUID(),
       invoiceId: issued.id,
       invoiceVersion: issued.version,
       transactionId: transaction.id,
@@ -165,22 +166,26 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
     });
     const later = await payment(companyId, { currency: "EUR", amount: "0.01", date: "2026-11-02" });
     const sterling = await payment(companyId, { currency: "GBP", amount: "45.00" });
-    const record = (receipt: typeof earlier) =>
+    const earlierApprovalId = randomUUID();
+    const record = (receipt: typeof earlier, approvalId = randomUUID()) =>
       loans.recordDirectorLoan(user, companyId, {
         transactionId: receipt.id,
         evidenceHash: receipt.evidenceHash,
+        approvalId,
       });
     expect(await loans.listDirectorLoanBalances(user, companyId, "2026-11-30")).toEqual([]);
     await expect(
       loans.recordDirectorLoan(user, companyId, {
         transactionId: earlier.id,
         evidenceHash: "stale",
+        approvalId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "conflict" });
     await expect(
       loans.recordDirectorLoan(user, otherCompany, {
         transactionId: earlier.id,
         evidenceHash: earlier.evidenceHash,
+        approvalId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "not-found" });
     await expect(
@@ -189,7 +194,12 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
     await expect(record(await payment(companyId, { type: "EXCHANGE" }))).rejects.toMatchObject({
       code: "validation",
     });
-    await Promise.all([record(earlier), record(earlier), record(later), record(sterling)]);
+    await Promise.all([
+      record(earlier, earlierApprovalId),
+      record(earlier, earlierApprovalId),
+      record(later),
+      record(sterling),
+    ]);
     expect(await loans.listDirectorLoanBalances(user, companyId, "2026-10-31")).toEqual([
       { currency: "EUR", minorUnits: "9007199254740999" },
     ]);
@@ -215,6 +225,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
       loans.recordDirectorLoan(outsider, companyId, {
         transactionId: earlier.id,
         evidenceHash: earlier.evidenceHash,
+        approvalId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "conflict" });
   });
@@ -225,7 +236,11 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
       businessType: "uk-ltd",
     });
     const loans = directorLoanStore(database);
-    const loan = { transactionId: transaction.id, evidenceHash: transaction.evidenceHash };
+    const loan = {
+      transactionId: transaction.id,
+      evidenceHash: transaction.evidenceHash,
+      approvalId: randomUUID(),
+    };
     const results = await Promise.allSettled([
       payments.matchPayment(user, companyId, input),
       loans.recordDirectorLoan(user, companyId, loan),
@@ -413,6 +428,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
       { invoiceId: issued.id, amount: { minorUnits: "900719925474099301" } },
     ]);
     await payments.matchPayment(user, companyId, {
+      approvalId: randomUUID(),
       invoiceId: issued.id,
       invoiceVersion: issued.version,
       transactionId: transaction.id,
@@ -428,6 +444,7 @@ describe.skipIf(!databaseUrl)("Persistent invoice payment matching", () => {
       payments.matchPayment(user, companyId, input),
       payments.matchPayment(user, companyId, {
         ...input,
+        approvalId: randomUUID(),
         invoiceId: second.id,
         invoiceVersion: second.version,
       }),

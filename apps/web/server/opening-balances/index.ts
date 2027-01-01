@@ -18,6 +18,16 @@ export function saveOpeningBalance(
   return openingBalanceStore(getDatabase()).saveOpeningBalance(userId, companyId, input);
 }
 
-export function deleteOpeningBalance(userId: string, companyId: string, id: string) {
-  return openingBalanceStore(getDatabase()).deleteOpeningBalance(userId, companyId, id);
+export function deleteOpeningBalance(
+  userId: string,
+  companyId: string,
+  id: string,
+  expectedRevision: number,
+) {
+  return openingBalanceStore(getDatabase()).deleteOpeningBalance(
+    userId,
+    companyId,
+    id,
+    expectedRevision,
+  );
 }

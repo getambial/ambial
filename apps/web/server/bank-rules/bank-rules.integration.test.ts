@@ -449,9 +449,11 @@ describe.skipIf(!databaseUrl)("Bank rules persistence, batch apply, and auto-app
     await treatments.reverseExpense(owner, companyId, {
       transactionId: txAws.id,
       evidenceHash: txAws.evidenceHash,
+      approvalGeneration: txAws.expenseApprovalGeneration ?? 1,
       reason: "Actually hardware purchase",
     });
     await expenses.recordExpense(owner, companyId, {
+      approvalId: randomUUID(),
       transactionId: txAws.id,
       evidenceHash: txAws.evidenceHash,
       category: officeCatId,

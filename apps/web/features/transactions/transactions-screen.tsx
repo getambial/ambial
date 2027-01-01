@@ -20,7 +20,11 @@ import { CompanyPage } from "@/features/shell/company-page";
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { type BankRule, planBankRuleMatches } from "@/lib/bank-rules";
-import { isActionAllowed, isFeatureAccessible } from "@/lib/company-capabilities";
+import {
+  hasCompanyPermission,
+  isActionAllowed,
+  isFeatureAccessible,
+} from "@/lib/company-capabilities";
 import {
   buildMerchantCategoryHistory,
   suggestCategoryForTransaction,
@@ -75,6 +79,7 @@ export function TransactionsScreen({
   );
   const { company, capabilities } = useShell();
   const companyName = company.name;
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const canRecordPersonalExpense = isActionAllowed(capabilities.personalExpenses.create);
   const showPersonalExpenses =
     isFeatureAccessible(capabilities.personalExpenses.view) || personalExpenses.length > 0;
@@ -224,26 +229,30 @@ export function TransactionsScreen({
       <PageHeader
         title={t("transactions.transactions")}
         actions={
-          <>
-            {canRecordPersonalExpense && (
-              <Button
-                size="sm"
-                variant="secondary"
-                leadingIcon={<Plus />}
-                onClick={() => setRecording(true)}
-              >
-                {t("transactions.recordPersonalExpense")}
-              </Button>
-            )}
-            <ButtonLink
-              href={`${base}/bank-accounts/import`}
-              size="sm"
-              variant="primary"
-              leadingIcon={<Upload />}
-            >
-              {t("transactions.importStatement")}
-            </ButtonLink>
-          </>
+          canRecordPersonalExpense || canWriteBooks ? (
+            <>
+              {canRecordPersonalExpense && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  leadingIcon={<Plus />}
+                  onClick={() => setRecording(true)}
+                >
+                  {t("transactions.recordPersonalExpense")}
+                </Button>
+              )}
+              {canWriteBooks && (
+                <ButtonLink
+                  href={`${base}/bank-accounts/import`}
+                  size="sm"
+                  variant="primary"
+                  leadingIcon={<Upload />}
+                >
+                  {t("transactions.importStatement")}
+                </ButtonLink>
+              )}
+            </>
+          ) : undefined
         }
       />
       {period ? (
@@ -320,7 +329,7 @@ export function TransactionsScreen({
           />
         ) : (
           <>
-            {view === "review" && batchMatchRows.length > 0 ? (
+            {canWriteBooks && view === "review" && batchMatchRows.length > 0 ? (
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-subtle/60 px-4 py-3">
                 <div className="min-w-0">
                   <div className="text-body font-medium text-foreground">
@@ -473,16 +482,22 @@ export function TransactionsScreen({
               <EmptyState
                 className="rounded-lg border border-border"
                 title={t("transactions.noTransactionsImported")}
-                description={t("transactions.importStatementHelp")}
+                description={
+                  canWriteBooks
+                    ? t("transactions.importStatementHelp")
+                    : t("transactions.importStatementHelpViewer")
+                }
                 icon={<Upload />}
                 action={
-                  <ButtonLink
-                    href={`${base}/bank-accounts/import`}
-                    variant="primary"
-                    leadingIcon={<Upload />}
-                  >
-                    {t("transactions.importStatement")}
-                  </ButtonLink>
+                  canWriteBooks ? (
+                    <ButtonLink
+                      href={`${base}/bank-accounts/import`}
+                      variant="primary"
+                      leadingIcon={<Upload />}
+                    >
+                      {t("transactions.importStatement")}
+                    </ButtonLink>
+                  ) : undefined
                 }
               />
             ) : period !== null &&
@@ -533,7 +548,7 @@ export function TransactionsScreen({
           </>
         )}
       </div>
-      {recording && (
+      {canRecordPersonalExpense && recording && (
         <PersonalExpenseDialog
           companyId={companyId}
           companyName={companyName}
@@ -546,7 +561,7 @@ export function TransactionsScreen({
           }}
         />
       )}
-      {ruleDialog ? (
+      {canWriteBooks && ruleDialog ? (
         <BankRuleDialog
           companyId={companyId}
           rule={ruleDialog.mode === "edit" ? ruleDialog.rule : null}
@@ -567,7 +582,7 @@ export function TransactionsScreen({
           }}
         />
       ) : null}
-      {batchReviewOpen && batchMatchRows.length > 0 ? (
+      {canWriteBooks && batchReviewOpen && batchMatchRows.length > 0 ? (
         <BankRuleBatchDialog
           companyId={companyId}
           matches={batchMatchRows}

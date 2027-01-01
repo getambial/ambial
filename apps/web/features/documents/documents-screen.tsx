@@ -28,7 +28,7 @@ import { PersonalExpenseDialog } from "@/features/personal-expenses/personal-exp
 import { CompanyPage } from "@/features/shell/company-page";
 import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
-import { isActionAllowed } from "@/lib/company-capabilities";
+import { hasCompanyPermission, isActionAllowed } from "@/lib/company-capabilities";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
 import type { PersonalExpense } from "@/lib/personal-expenses";
@@ -65,6 +65,7 @@ export function DocumentsScreen({
 }) {
   const { companyId, companyName } = useCompany();
   const { capabilities } = useShell();
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const canRecordPersonalExpense = isActionAllowed(capabilities.personalExpenses.create);
   const router = useRouter();
   const pathname = usePathname();
@@ -209,13 +210,13 @@ export function DocumentsScreen({
       <section
         aria-label={t("documents.receiptUploads")}
         onDragEnter={(event) => {
-          if (event.dataTransfer.types.includes("Files")) {
+          if (canWriteBooks && event.dataTransfer.types.includes("Files")) {
             event.preventDefault();
             setDragging(true);
           }
         }}
         onDragOver={(event) => {
-          if (event.dataTransfer.types.includes("Files")) {
+          if (canWriteBooks && event.dataTransfer.types.includes("Files")) {
             event.preventDefault();
             setDragging(true);
           }
@@ -228,7 +229,9 @@ export function DocumentsScreen({
         onDrop={(event) => {
           event.preventDefault();
           setDragging(false);
-          void upload(Array.from(event.dataTransfer.files));
+          if (canWriteBooks) {
+            void upload(Array.from(event.dataTransfer.files));
+          }
         }}
         className={cn(
           "rounded-lg transition-colors",
@@ -238,28 +241,32 @@ export function DocumentsScreen({
         <PageHeader
           title={t("documents.documents")}
           actions={
-            <Button
-              size="sm"
-              variant="primary"
-              loading={busy}
-              leadingIcon={<Upload />}
-              onClick={() => inputRef.current?.click()}
-            >
-              {t("documents.uploadReceipts")}
-            </Button>
+            canWriteBooks ? (
+              <Button
+                size="sm"
+                variant="primary"
+                loading={busy}
+                leadingIcon={<Upload />}
+                onClick={() => inputRef.current?.click()}
+              >
+                {t("documents.uploadReceipts")}
+              </Button>
+            ) : undefined
           }
         />
-        <input
-          ref={inputRef}
-          className="sr-only"
-          tabIndex={-1}
-          aria-label={t("documents.receiptFiles")}
-          type="file"
-          accept="application/pdf,image/jpeg,image/png"
-          multiple
-          disabled={busy}
-          onChange={(event) => void upload(Array.from(event.currentTarget.files ?? []))}
-        />
+        {canWriteBooks && (
+          <input
+            ref={inputRef}
+            className="sr-only"
+            tabIndex={-1}
+            aria-label={t("documents.receiptFiles")}
+            type="file"
+            accept="application/pdf,image/jpeg,image/png"
+            multiple
+            disabled={busy}
+            onChange={(event) => void upload(Array.from(event.currentTarget.files ?? []))}
+          />
+        )}
         {dragging && (
           <div
             role="status"
@@ -271,7 +278,7 @@ export function DocumentsScreen({
         )}
         {notice && <Feedback tone="success" title={notice} className="mb-4" />}
         {error && <Feedback tone="danger" title={error} className="mb-4" />}
-        {matchPlan.matches.length > 0 && (
+        {canWriteBooks && matchPlan.matches.length > 0 && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-subtle/60 px-4 py-3">
             <div className="flex min-w-0 items-start gap-2.5">
               <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -344,14 +351,16 @@ export function DocumentsScreen({
                 description={
                   merged.length
                     ? t("documents.tryADifferentSearchOrLinkStatus")
-                    : t("documents.dropPdfJpgOrPngFilesHereOr")
+                    : canWriteBooks
+                      ? t("documents.dropPdfJpgOrPngFilesHereOr")
+                      : t("documents.noReceiptsUploadedViewer")
                 }
                 action={
                   merged.length ? (
                     <ButtonLink href={href({ q: undefined, filter: undefined })} scroll={false}>
                       {t("documents.clearFilters")}
                     </ButtonLink>
-                  ) : (
+                  ) : canWriteBooks ? (
                     <Button
                       variant="primary"
                       disabled={busy}
@@ -360,7 +369,7 @@ export function DocumentsScreen({
                     >
                       {t("documents.uploadReceipts")}
                     </Button>
-                  )
+                  ) : undefined
                 }
               />
             ) : (
@@ -479,7 +488,7 @@ export function DocumentsScreen({
             </div>
           )}
         </div>
-        {selected && (dialog === "link" || dialog === "unlink") && (
+        {canWriteBooks && selected && (dialog === "link" || dialog === "unlink") && (
           <ReceiptLinkDialog
             key={`${selected.id}:${dialog}`}
             receipt={selected}
@@ -492,7 +501,7 @@ export function DocumentsScreen({
             onChanged={changed}
           />
         )}
-        {dialog === "batch" && (
+        {canWriteBooks && dialog === "batch" && (
           <ReceiptBatchMatchDialog
             companyId={companyId}
             companyName={companyName}
@@ -513,7 +522,9 @@ export function DocumentsScreen({
             }}
           />
         )}
-        {selected &&
+        {canWriteBooks &&
+          canRecordPersonalExpense &&
+          selected &&
           !selected.transactionId &&
           !selected.personalExpenseId &&
           dialog === "personal" && (

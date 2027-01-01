@@ -5,6 +5,10 @@ export default {
   selectABusinessType: "Select a business type",
   supportedBusinessHint: "Currently supported countries: {countries}.",
   companyName: "Company name",
+  settingsReadOnlyNotice: "You can view company settings, but only owners can edit them.",
+  lockDateReadOnlyNotice: "Only owners and accountants can change the period lock date.",
+  lockDateOpeningBalanceHint:
+    "This date is on or before your lock date ({date}). Unlock the period below to change this opening balance.",
   companyNameHint: "Use the name you want to see in your books.",
   createCompany: "Create company",
   logoUnsupportedFormat: "Choose a PNG or JPEG image.",
@@ -25,6 +29,7 @@ export default {
   noStatementsImported: "No statements imported",
   statementImportHint:
     "Connect a bank feed or import a statement CSV to see your bank transactions.",
+  statementImportHintViewer: "Bank transactions imported by your team will appear here.",
   viewTransactions: "View transactions",
   importStatement: "Import statement",
   moneyAvailable: "Money available",
@@ -154,9 +159,20 @@ export default {
   openingRemoved: "Opening balance removed.",
   openingSaveFailed: "The opening balance could not be saved. Please try again.",
   directorLoanOpening: "Director’s loan opening balance",
+  directorLoanOpeningParty: "Director",
+  chooseDirector: "Choose a director",
   directorLoanOpeningHint:
-    "Positive if the company owed you money on the opening date. Negative if you owed the company.",
+    "Positive if the company owed the director money on the opening date. Negative if the director owed the company.",
   asAtOpeningDate: "As at {date}",
+  openingBalanceStaleWarning:
+    "This opening balance changed elsewhere. Load the latest saved balance before saving.",
+  loadLatestOpeningBalance: "Load latest balance",
+  openingSaveUncertain:
+    "The opening balance result could not be confirmed. Retry saving to check its status.",
+  noEligibleDirectorsOpeningHelp:
+    "This company has no active director or owner counterparty configured, so a director’s loan opening balance cannot be saved yet.",
+  selectedDirectorNoLongerActive:
+    "The selected director is no longer active. Choose an active director before saving.",
   lockDateTitle: "Lock date",
   lockDateHelp:
     "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",

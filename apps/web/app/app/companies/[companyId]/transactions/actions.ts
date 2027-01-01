@@ -181,7 +181,7 @@ export async function matchPaymentAction(
 
 export async function recordDirectorLoanAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string },
+  input: { transactionId: string; evidenceHash: string; approvalId: string; partyId?: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };
@@ -201,7 +201,7 @@ export async function recordDirectorLoanAction(
 
 export async function recordDirectorLoansAction(
   companyId: string,
-  items: { transactionId: string; evidenceHash: string }[],
+  items: { transactionId: string; evidenceHash: string; approvalId: string; partyId?: string }[],
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };
@@ -364,7 +364,7 @@ export async function reverseStripePayoutMatchAction(
 
 export async function reversePaymentMatchAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string },
+  input: { transactionId: string; evidenceHash: string; matchId: string; reason: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.paymentSessionEnded") };
@@ -383,7 +383,7 @@ export async function reversePaymentMatchAction(
 
 export async function reverseDirectorLoanAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string },
+  input: { transactionId: string; evidenceHash: string; reason: string; recordId: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };
@@ -401,7 +401,7 @@ export async function reverseDirectorLoanAction(
 
 export async function reverseDirectorLoanRepaymentAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string },
+  input: { transactionId: string; evidenceHash: string; reason: string; recordId: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.loanSessionEnded") };

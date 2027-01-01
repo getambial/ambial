@@ -29,7 +29,9 @@ import {
   SearchField,
   TextField,
 } from "@/components/ui";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { hasCompanyPermission, isActionAllowed } from "@/lib/company-capabilities";
 import {
   type BankConnectionStatus,
   type BankConnectionView,
@@ -98,6 +100,11 @@ export function ConnectedFeeds({
 }) {
   const router = useRouter();
   const id = useId();
+  const shell = useOptionalShell();
+  const canManageConnections = shell ? isActionAllowed(shell.capabilities.settings.edit) : true;
+  const canSyncFeeds = shell
+    ? hasCompanyPermission(shell.capabilities.role, "bookkeeping.write")
+    : true;
   const availableConnectors = connectors.filter((c) => c.available);
   const [connectOpen, setConnectOpen] = useState(false);
   const [selectedConnectorId, setSelectedConnectorId] = useState<BankConnectorId>(
@@ -415,25 +422,27 @@ export function ConnectedFeeds({
               {t("banking.connectedFeedsHelp")}
             </p>
           </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            leadingIcon={<Link2 />}
-            disabled={availableConnectors.length === 0}
-            onClick={() => {
-              setConnectError("");
-              setToken("");
-              if (
-                availableConnectors[0] &&
-                !availableConnectors.some((c) => c.id === selectedConnectorId)
-              ) {
-                setSelectedConnectorId(availableConnectors[0].id);
-              }
-              setConnectOpen(true);
-            }}
-          >
-            {t("banking.connectFeed")}
-          </Button>
+          {canManageConnections && (
+            <Button
+              size="sm"
+              variant="secondary"
+              leadingIcon={<Link2 />}
+              disabled={availableConnectors.length === 0}
+              onClick={() => {
+                setConnectError("");
+                setToken("");
+                if (
+                  availableConnectors[0] &&
+                  !availableConnectors.some((c) => c.id === selectedConnectorId)
+                ) {
+                  setSelectedConnectorId(availableConnectors[0].id);
+                }
+                setConnectOpen(true);
+              }}
+            >
+              {t("banking.connectFeed")}
+            </Button>
+          )}
         </CardHeader>
         <CardBody className="grid gap-4">
           {notice ? <Feedback tone={notice.tone} title={notice.text} /> : null}
@@ -507,58 +516,69 @@ export function ConnectedFeeds({
                             : ""}
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {conn.authKind === "token" ? (
-                          <Button
-                            size="xs"
-                            variant={needsAttention ? "primary" : "ghost"}
-                            leadingIcon={<KeyRound />}
-                            disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
-                            onClick={() => {
-                              setReconnectError("");
-                              setReconnectToken("");
-                              setReconnectTarget(conn);
-                            }}
-                          >
-                            {t("banking.reconnectFeed")}
-                          </Button>
-                        ) : (
-                          <Button
-                            size="xs"
-                            variant={needsAttention ? "primary" : "ghost"}
-                            leadingIcon={<ExternalLink />}
-                            loading={isRenewing}
-                            disabled={
-                              !connectorConfigured || Boolean(syncingId) || Boolean(renewingOAuthId)
-                            }
-                            onClick={() => void handleOAuthRenew(conn.id)}
-                          >
-                            {isRenewing ? t("banking.renewingAccess") : t("banking.renewAccess")}
-                          </Button>
-                        )}
-                        <Button
-                          size="xs"
-                          variant="secondary"
-                          leadingIcon={<RefreshCw />}
-                          loading={isSyncing}
-                          disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
-                          onClick={() => void handleSync(conn.id)}
-                        >
-                          {isSyncing ? t("banking.syncing") : t("banking.syncNow")}
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          leadingIcon={<Unlink />}
-                          disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
-                          onClick={() => {
-                            setDisconnectError("");
-                            setDisconnectTarget(conn);
-                          }}
-                        >
-                          {t("banking.disconnectFeed")}
-                        </Button>
-                      </div>
+                      {(canManageConnections || canSyncFeeds) && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canManageConnections &&
+                            (conn.authKind === "token" ? (
+                              <Button
+                                size="xs"
+                                variant={needsAttention ? "primary" : "ghost"}
+                                leadingIcon={<KeyRound />}
+                                disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
+                                onClick={() => {
+                                  setReconnectError("");
+                                  setReconnectToken("");
+                                  setReconnectTarget(conn);
+                                }}
+                              >
+                                {t("banking.reconnectFeed")}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant={needsAttention ? "primary" : "ghost"}
+                                leadingIcon={<ExternalLink />}
+                                loading={isRenewing}
+                                disabled={
+                                  !connectorConfigured ||
+                                  Boolean(syncingId) ||
+                                  Boolean(renewingOAuthId)
+                                }
+                                onClick={() => void handleOAuthRenew(conn.id)}
+                              >
+                                {isRenewing
+                                  ? t("banking.renewingAccess")
+                                  : t("banking.renewAccess")}
+                              </Button>
+                            ))}
+                          {canSyncFeeds && (
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              leadingIcon={<RefreshCw />}
+                              loading={isSyncing}
+                              disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
+                              onClick={() => void handleSync(conn.id)}
+                            >
+                              {isSyncing ? t("banking.syncing") : t("banking.syncNow")}
+                            </Button>
+                          )}
+                          {canManageConnections && (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              leadingIcon={<Unlink />}
+                              disabled={Boolean(syncingId) || Boolean(renewingOAuthId)}
+                              onClick={() => {
+                                setDisconnectError("");
+                                setDisconnectTarget(conn);
+                              }}
+                            >
+                              {t("banking.disconnectFeed")}
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {conn.lastError ? (
@@ -598,28 +618,30 @@ export function ConnectedFeeds({
                                     ? t("banking.feedAccountSyncEnabled")
                                     : t("banking.feedAccountSyncPaused")}
                                 </Badge>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  loading={isToggling}
-                                  disabled={Boolean(togglingAccountId) || Boolean(syncingId)}
-                                  aria-label={
-                                    acc.syncEnabled
-                                      ? t("banking.feedAccountPauseAction", {
-                                          account: `${acc.accountName} (${acc.currency})`,
-                                        })
-                                      : t("banking.feedAccountResumeAction", {
-                                          account: `${acc.accountName} (${acc.currency})`,
-                                        })
-                                  }
-                                  onClick={() =>
-                                    void handleToggleAccount(conn.id, acc.id, !acc.syncEnabled)
-                                  }
-                                >
-                                  {acc.syncEnabled
-                                    ? t("banking.feedAccountPauseLabel")
-                                    : t("banking.feedAccountResumeLabel")}
-                                </Button>
+                                {canManageConnections && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    loading={isToggling}
+                                    disabled={Boolean(togglingAccountId) || Boolean(syncingId)}
+                                    aria-label={
+                                      acc.syncEnabled
+                                        ? t("banking.feedAccountPauseAction", {
+                                            account: `${acc.accountName} (${acc.currency})`,
+                                          })
+                                        : t("banking.feedAccountResumeAction", {
+                                            account: `${acc.accountName} (${acc.currency})`,
+                                          })
+                                    }
+                                    onClick={() =>
+                                      void handleToggleAccount(conn.id, acc.id, !acc.syncEnabled)
+                                    }
+                                  >
+                                    {acc.syncEnabled
+                                      ? t("banking.feedAccountPauseLabel")
+                                      : t("banking.feedAccountResumeLabel")}
+                                  </Button>
+                                )}
                               </div>
                             </li>
                           );
@@ -674,7 +696,7 @@ export function ConnectedFeeds({
         </CardBody>
       </Card>
 
-      {connectOpen ? (
+      {canManageConnections && connectOpen ? (
         <Dialog title={t("banking.connectFeedTitle")} onClose={closeConnectDialog}>
           <form onSubmit={submitConnect} className="grid gap-4 p-6">
             <div className="grid gap-1.5">
@@ -912,7 +934,7 @@ export function ConnectedFeeds({
         </Dialog>
       ) : null}
 
-      {reconnectTarget ? (
+      {canManageConnections && reconnectTarget ? (
         <Dialog
           title={t("banking.reconnectFeedTitle", { name: reconnectTarget.displayName })}
           onClose={closeReconnectDialog}
@@ -958,7 +980,7 @@ export function ConnectedFeeds({
         </Dialog>
       ) : null}
 
-      {disconnectTarget ? (
+      {canManageConnections && disconnectTarget ? (
         <Dialog
           title={t("banking.disconnectConfirmTitle", { name: disconnectTarget.displayName })}
           onClose={closeDisconnectDialog}

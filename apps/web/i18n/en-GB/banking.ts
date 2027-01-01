@@ -11,6 +11,11 @@ export default {
   theStatementBalanceComesFromTheLatestImported:
     "The statement balance comes from the latest imported transaction with a recorded balance. Imported transactions need review before they change your books.",
   noBankAccountsYet: "No bank accounts yet",
+  noBankAccountsViewer: "Bank accounts imported by your team will appear here.",
+  importPermissionTitle: "Import access required",
+  importPermissionDescription:
+    "Your role in this company is read-only. Ask an owner, accountant or bookkeeper to import bank statements or Stripe payouts.",
+  backToBankAccounts: "Back to bank accounts",
   importARevolutBusinessCsvToSeeIts:
     "Import a Revolut Business CSV or any bank statement CSV to see its wallets and transactions here.",
   importedWallets: "Imported wallets",
@@ -163,6 +168,8 @@ export default {
     "The authorised bank accounts did not match this existing feed. Connect it as a new feed instead.",
   oauthErrorAuthFailed:
     "Your bank rejected the Open Banking session. Check account permissions and try again.",
+  oauthErrorInsufficientPermission:
+    "You do not have permission to connect or renew bank feeds for this company.",
   oauthErrorUnsupportedAccounts:
     "No supported GBP, EUR or USD accounts were authorised on that bank.",
   oauthErrorConfig:

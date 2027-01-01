@@ -27,7 +27,7 @@ import { useOptionalShell } from "@/features/shell/shell-context";
 import { type BusinessProfile, isBusinessProfile } from "@/lib/business-profile";
 import {
   getCompanyCapabilities,
-  isActionAllowed,
+  hasCompanyPermission,
   resolvePackEntity,
 } from "@/lib/company-capabilities";
 import type { CategoryList, CompanySettingsInput } from "@/lib/categories";
@@ -73,6 +73,9 @@ export function CompanySettings({
 }) {
   const id = useId();
   const shell = useOptionalShell();
+  const canManageSettings = shell
+    ? hasCompanyPermission(shell.capabilities.role, "settings.manage")
+    : true;
   const [draft, setDraft] = useState<BillingParty>(
     seller ?? {
       name: companyName,
@@ -173,7 +176,7 @@ export function CompanySettings({
   );
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || processingLogo) return;
+    if (!canManageSettings || pending || processingLogo) return;
     setError("");
     setSaved(false);
     setPending(true);
@@ -241,33 +244,41 @@ export function CompanySettings({
       <div className="max-w-[820px]">
         <header className="sticky top-0 z-10 -mx-1 flex min-h-14 items-center justify-between gap-4 border-b border-border/60 bg-card/95 px-1 py-2 backdrop-blur-xs">
           <h1>{t("company.companySettings")}</h1>
-          <div className="flex items-center gap-2">
-            {dirty && (
+          {canManageSettings ? (
+            <div className="flex items-center gap-2">
+              {dirty && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={processingLogo || pending}
+                  onClick={resetChanges}
+                >
+                  {t("company.cancel")}
+                </Button>
+              )}
               <Button
-                type="button"
                 size="sm"
-                variant="ghost"
-                disabled={processingLogo || pending}
-                onClick={resetChanges}
+                variant="primary"
+                type="submit"
+                form={id}
+                loading={pending}
+                disabled={processingLogo || !dirty}
               >
-                {t("company.cancel")}
+                {pending ? t("company.saving") : t("company.save")}
               </Button>
-            )}
-            <Button
-              size="sm"
-              variant="primary"
-              type="submit"
-              form={id}
-              loading={pending}
-              disabled={processingLogo || !dirty}
-            >
-              {pending ? t("company.saving") : t("company.save")}
-            </Button>
-          </div>
+            </div>
+          ) : null}
         </header>
+        {!canManageSettings && (
+          <Feedback tone="info" title={t("company.settingsReadOnlyNotice")} className="mt-4" />
+        )}
         {error && <Feedback tone="danger" title={error} className="mt-4" />}
         <form id={id} onSubmit={submit} className="pt-5">
-          <fieldset disabled={pending} className="m-0 grid min-w-0 gap-4 border-0 p-0">
+          <fieldset
+            disabled={pending || !canManageSettings}
+            className="m-0 grid min-w-0 gap-4 border-0 p-0"
+          >
             <Card>
               <CardHeader>
                 <CardTitle>{t("company.companyDetails")}</CardTitle>
@@ -500,7 +511,7 @@ export function CompanySettings({
         {openingBalances && (
           <OpeningBalancesSettings
             data={openingBalances}
-            supportsDirectorLoan={isActionAllowed(savedCapabilities.directorLoans.create)}
+            supportsDirectorLoan={savedCapabilities.directorLoans.report.status === "active"}
           />
         )}
         {periodLock && <LockDateSettings initial={periodLock} />}

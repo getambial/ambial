@@ -4,7 +4,6 @@ import "server-only";
 import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Currency } from "@ambial/core/money";
 import type { Pool } from "pg";
-import { hasCompanyPermission } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type {
   ApprovedExpense,
@@ -14,8 +13,9 @@ import type {
   RecordExpensesInput,
 } from "../../lib/expenses";
 import type { SerializedStatementRow } from "../../lib/statement-import";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
+import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -24,7 +24,7 @@ import { statementExpenseAmount } from "../imports/expense-amount";
 import {
   activeExpenseCategory,
   ExpenseStoreError,
-  insertExpense,
+  insertExpenseRecord,
   validateExpenseDetails,
 } from "./approval";
 import { recordExpenses } from "./record-expenses";
@@ -66,25 +66,58 @@ function validDate(value: string) {
   );
 }
 export function expenseStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
-  const scoped = companyTransaction(
-    database,
-    () => new ExpenseStoreError("not-found", t("server.companyUnavailable")),
-  );
-  const readOnly = companyReadOnly(
-    database,
-    () => new ExpenseStoreError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new ExpenseStoreError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new ExpenseStoreError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
+  const readOnly = companyReadOnly(database, unavailable);
   return {
     async recordExpense(
       userId: string,
       companyId: string,
       input: RecordExpenseInput,
     ): Promise<ApprovedExpense> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
+      return write(userId, companyId, "bookkeeping.write", async (client, role) => {
+        const approvalId = normalizeTrimmedIdempotencyKey(
+          input?.approvalId,
+          MAX_NEW_RECEIPT_KEY_LENGTH,
+        );
+        if (!approvalId) {
+          throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
         }
         const expenseDescription = validateExpenseDetails(input);
+        const requestedVatRateId = input.vatRateId?.trim() || null;
+        const confirmation = JSON.stringify({
+          transactionId: input.transactionId,
+          evidenceHash: input.evidenceHash,
+          category: input.category,
+          categoryName: input.categoryName,
+          expenseDescription,
+          vatRateId: requestedVatRateId,
+        });
+        const receipt = await client.query(
+          `INSERT INTO statement_expense_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, $4::jsonb)
+           ON CONFLICT DO NOTHING
+           RETURNING approval_id`,
+          [companyId, userId, approvalId, confirmation],
+        );
+        const alreadyClaimed = !receipt.rowCount;
+        let priorGeneration: number | null = null;
+        if (alreadyClaimed) {
+          const prior = await client.query<{
+            matches: boolean;
+            approval_generation: number | null;
+          }>(
+            `SELECT confirmation = $4::jsonb AS matches, approval_generation
+             FROM statement_expense_approval
+             WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+            [companyId, userId, approvalId, confirmation],
+          );
+          if (!prior.rows[0]?.matches) {
+            throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
+          }
+          priorGeneration = prior.rows[0].approval_generation;
+        }
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<{
           evidence: SerializedStatementRow;
@@ -98,21 +131,21 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
         if (!row) throw new ExpenseStoreError("not-found", t("server.transactionUnavailable"));
         if (row.evidence_hash !== input.evidenceHash)
           throw new ExpenseStoreError("conflict", t("server.transactionEvidenceChanged"));
-        const existing = await client.query<ExpenseRow & { original_category: string }>(
-          "SELECT e.transaction_id, e.description, e.expense_description, e.expense_date::text, e.category, e.original_category, c.name AS category_name, e.currency, e.minor_units, e.evidence_hash, e.vat_rate_id FROM current_statement_expense e LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category WHERE e.transaction_id = $1 AND e.company_id = $2",
+        const existing = await client.query<
+          ExpenseRow & { original_category: string; approval_generation: number }
+        >(
+          "SELECT e.transaction_id, e.description, e.expense_description, e.expense_date::text, e.category, e.original_category, e.approval_generation, c.name AS category_name, e.currency, e.minor_units, e.evidence_hash, e.vat_rate_id FROM current_statement_expense e LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category WHERE e.transaction_id = $1 AND e.company_id = $2",
           [input.transactionId, companyId],
         );
         const saved = existing.rows[0];
-        if (saved) {
-          const requestedVatRateId = input.vatRateId?.trim() || null;
-          if (
-            saved.original_category !== input.category ||
-            saved.evidence_hash !== input.evidenceHash ||
-            saved.expense_description !== expenseDescription ||
-            (saved.vat_rate_id ?? null) !== requestedVatRateId
-          )
-            throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
+        if (alreadyClaimed) {
+          if (!saved || priorGeneration === null || saved.approval_generation !== priorGeneration) {
+            throw new ExpenseStoreError("conflict", t("server.expenseApprovalAlreadyReversed"));
+          }
           return approved(saved);
+        }
+        if (saved) {
+          throw new ExpenseStoreError("conflict", t("server.transactionDetailsConflict"));
         }
         assertDatesAfterLock(
           lockDate,
@@ -133,7 +166,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
               : t("server.treatmentAlreadyClassified"),
           );
         const categoryName = await activeExpenseCategory(client, companyId, input);
-        return insertExpense(
+        const recorded = await insertExpenseRecord(
           client,
           userId,
           companyId,
@@ -145,6 +178,13 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
           role,
           registry,
         );
+        await client.query(
+          `UPDATE statement_expense_approval
+           SET approval_generation = $4
+           WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+          [companyId, userId, approvalId, recorded.approvalGeneration],
+        );
+        return recorded.expense;
       });
     },
     async recordExpenses(
@@ -152,24 +192,18 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       companyId: string,
       input: RecordExpensesInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
-        }
-        return recordExpenses(client, userId, companyId, input, role, registry);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client, role) =>
+        recordExpenses(client, userId, companyId, input, role, registry),
+      );
     },
     async changeExpenseCategories(
       userId: string,
       companyId: string,
       input: ChangeExpenseCategoriesInput,
     ): Promise<void> {
-      return scoped(userId, companyId, (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new ExpenseStoreError("validation", t("server.insufficientPermission"));
-        }
-        return changeExpenseCategories(client, userId, companyId, input);
-      });
+      return write(userId, companyId, "bookkeeping.write", (client) =>
+        changeExpenseCategories(client, userId, companyId, input),
+      );
     },
     async countPendingReview(userId: string, companyId: string): Promise<number> {
       return readOnly(userId, companyId, async (client) => {
@@ -224,7 +258,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       companyId: string,
       period: { from: string; to: string },
     ): Promise<ExpenseReport> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         if (!validDate(period.from) || !validDate(period.to) || period.from > period.to)
           throw new ExpenseStoreError("validation", t("server.dateRangeInvalid"));
         const rows = await client.query<{

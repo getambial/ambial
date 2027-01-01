@@ -65,6 +65,7 @@ function reviewed(
   categoryName = category === "office" ? "Office" : "Software",
 ) {
   return {
+    approvalId: `review-${transaction.id}`,
     transactionId: transaction.id,
     evidenceHash: transaction.evidenceHash,
     category,
@@ -199,6 +200,7 @@ describe.skipIf(!databaseUrl)("Approved statement expenses", () => {
         repaymentEligible: false,
         expenseCategory: "software",
         expenseCategoryName: "Software",
+        expenseApprovalGeneration: 1,
         expenseCategoryRevision: 0,
         expenseCategoryHistory: [],
         expenseDescription: "Supplier hosting",
@@ -343,6 +345,7 @@ describe.skipIf(!databaseUrl)("Approved statement expenses", () => {
               reviewable: false,
               expenseCategory: "software",
               expenseCategoryName: "Software",
+              expenseApprovalGeneration: 1,
               expenseCategoryRevision: 0,
               expenseCategoryHistory: [],
               expenseDescription: "Monthly account fee",

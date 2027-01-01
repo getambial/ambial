@@ -1,5 +1,5 @@
 import { isBusinessProfile } from "@/lib/business-profile";
-import { canRecordVatOn, type CompanyRole, hasCompanyPermission } from "@/lib/company-capabilities";
+import { canRecordVatOn, type CompanyRole } from "@/lib/company-capabilities";
 import { validateSellerLogo } from "@/lib/company-logo";
 import {
   validateAndNormalizePartyAddress,
@@ -35,7 +35,7 @@ import {
 import { isValidDateRange } from "../lib/date-range";
 import type { ReportPeriod } from "../lib/reports";
 import type { Pool, PoolClient } from "pg";
-import { companyTransaction } from "./company-transaction";
+import { companyReadOnly, companyWrite } from "./company-transaction";
 import { assertDatesAfterLock, readCompanyLockDate } from "./period-locks/store";
 import type {
   InvoiceCreditNoteInfo,
@@ -171,7 +171,7 @@ async function assertCompanyInvoiceTaxRates(
   client: Pick<PoolClient, "query">,
   companyId: string,
   draft: InvoiceTerms,
-  role: CompanyRole = "owner",
+  role: CompanyRole,
   companyContext?: CompanyVatContext | null,
 ) {
   const taxedLines = (draft.sections ?? [])
@@ -241,10 +241,10 @@ export async function persistSeller(
 }
 
 export function invoiceStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new InvoiceStoreError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new InvoiceStoreError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new InvoiceStoreError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
+  const readOnly = companyReadOnly(database, unavailable);
 
   async function locked(client: PoolClient, companyId: string, id: string): Promise<InvoiceRow> {
     const result = await client.query<InvoiceRow>(
@@ -262,7 +262,7 @@ export function invoiceStore(database: Pool) {
       companyId: string,
       period: ReportPeriod,
     ): Promise<SerializedMoney[]> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const { rows } = await client.query<{ currency: Currency; minor_units: string }>(
           `WITH sales AS (
              SELECT i.currency, i.net_minor_units AS minor_units
@@ -284,7 +284,7 @@ export function invoiceStore(database: Pool) {
       });
     },
     async loadSeller(userId: string, companyId: string): Promise<BillingParty | null> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const result = await client.query<{ details: BillingParty }>(
           "SELECT details FROM company_billing WHERE company_id = $1",
           [companyId],
@@ -293,7 +293,7 @@ export function invoiceStore(database: Pool) {
       });
     },
     async loadEditorDefaults(userId: string, companyId: string): Promise<InvoiceEditorDefaults> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const customers = await client.query<{ details: BillingCustomer }>(
           "SELECT details FROM billing_customer WHERE company_id = $1 ORDER BY details->>'name', id",
           [companyId],
@@ -309,14 +309,14 @@ export function invoiceStore(database: Pool) {
       });
     },
     async listInvoices(userId: string, companyId: string): Promise<InvoiceSummary[]> {
-      return scoped(userId, companyId, (client) => invoiceSummaries(client, companyId));
+      return readOnly(userId, companyId, (client) => invoiceSummaries(client, companyId));
     },
     async loadInvoice(
       userId: string,
       companyId: string,
       id: string,
     ): Promise<InvoiceRecord | null> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const result = await client.query<
           InvoiceRow & {
             payment: Invoice["payment"] | null;
@@ -342,10 +342,7 @@ export function invoiceStore(database: Pool) {
       terms: InvoiceTerms,
       draftId: string = randomUUID(),
     ): Promise<InvoiceRecord> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "invoices.write")) {
-          throw new InvoiceStoreError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "invoices.write", async (client, role) => {
         const draft = validated(() => {
           validateSellerLogo(terms.seller);
           return validateInvoiceTerms(terms);
@@ -396,10 +393,7 @@ export function invoiceStore(database: Pool) {
       version: number,
       terms: InvoiceTerms,
     ): Promise<InvoiceRecord> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "invoices.write")) {
-          throw new InvoiceStoreError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "invoices.write", async (client, role) => {
         // Lock hierarchy: company FOR SHARE -> invoice FOR UPDATE.
         const companyContext = await readCompanyVatContext(client, companyId);
         const row = await locked(client, companyId, id);
@@ -437,10 +431,7 @@ export function invoiceStore(database: Pool) {
       version: number,
       expected: InvoiceTerms,
     ): Promise<InvoiceRecord> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "invoices.write")) {
-          throw new InvoiceStoreError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "invoices.write", async (client, role) => {
         const lockDate = await readCompanyLockDate(client, companyId);
         const companyContext = await readCompanyVatContext(client, companyId);
         const row = await locked(client, companyId, id);
@@ -501,7 +492,7 @@ export function invoiceStore(database: Pool) {
       if (!trimmed || trimmed.length > MAX_REVERSAL_REASON_LENGTH) {
         throw new InvoiceStoreError("validation", t("server.invoiceVoidReasonRequired"));
       }
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "invoices.write", async (client) => {
         const lockDate = await readCompanyLockDate(client, companyId);
         const row = await locked(client, companyId, id);
         if (!row.number || !row.terms.issuedAt) {
@@ -569,7 +560,7 @@ export function invoiceStore(database: Pool) {
       if (!isValidDateRange({ from: issueDate, to: issueDate }, "9999-12-31")) {
         throw new InvoiceStoreError("validation", t("server.creditNoteDateInvalid"));
       }
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "invoices.write", async (client) => {
         const lockDate = await readCompanyLockDate(client, companyId);
         const row = await locked(client, companyId, invoiceId);
         if (!row.number || !row.terms.issuedAt) {
@@ -669,7 +660,7 @@ export function invoiceStore(database: Pool) {
       companyId: string,
       customer: BillingCustomer,
     ): Promise<BillingCustomer> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "invoices.write", async (client) => {
         const details = validated(() =>
           validateAndNormalizePartyAddress(validateBillingCustomer(customer)),
         );
@@ -685,7 +676,7 @@ export function invoiceStore(database: Pool) {
       companyId: string,
       seller: BillingParty,
     ): Promise<BillingParty> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "settings.manage", async (client) => {
         return persistSeller(client, companyId, seller);
       });
     },

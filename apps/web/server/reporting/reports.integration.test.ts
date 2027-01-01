@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { ReportPeriod } from "../../lib/reports";
 import { balanceSheetTestFixture } from "../balance-sheet/testFixture";
@@ -54,6 +55,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
         category: "subscriptions",
         categoryName: "Subscriptions",
         categoryRevision: 0,
+        approvalGeneration: 1,
       })),
     });
     const after = await profitAndLoss(companyId);
@@ -100,6 +102,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     await loans.recordDirectorLoan(user, companyId, {
       transactionId: advance.id,
       evidenceHash: advance.evidenceHash,
+      approvalId: randomUUID(),
     });
     await expenses.recordExpense(
       user,
@@ -124,6 +127,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     ]);
     if (!receipt) throw new Error("Synthetic receipt unavailable.");
     await payments.matchPayment(user, companyId, {
+      approvalId: randomUUID(),
       invoiceId: first.id,
       invoiceVersion: first.version,
       transactionId: receipt.id,

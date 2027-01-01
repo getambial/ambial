@@ -37,8 +37,12 @@ export default {
   amountInvalid: "Enter a positive amount matching the selected currency’s decimal places.",
   company: "Company",
   paidBy: "Paid by",
+  choosePaidBy: "Choose who paid",
   personalFunds: "You, from personal funds",
+  paidByParty: "{partyName}, from personal funds",
   effect: "Record {amount} in {category} for {companyName}. The company will owe you {amount}.",
+  effectForParty:
+    "Record {amount} in {category} for {companyName}. The company will owe {partyName} {amount}.",
   noVat: "No VAT will be reclaimed.",
   vatRate: "VAT rate",
   chooseVatRate: "No VAT rate recorded",
@@ -46,6 +50,8 @@ export default {
     "VAT does not apply because this expense is dated before your VAT registration date ({date}).",
   consent:
     "I paid this cost personally for {companyName} and approve the expense and amount owed to me.",
+  consentForParty:
+    "I confirm {partyName} paid this cost personally for {companyName} and approve the expense and amount owed to {partyName}.",
   uncertain:
     "The result could not be confirmed. Retry this confirmation to check whether the expense was recorded.",
   failed: "The expense could not be recorded.",
@@ -68,7 +74,7 @@ export default {
   linkTitle: "Link receipt to this expense?",
   link: "Link receipt",
   linkEffect:
-    "Attach this receipt to the recorded personal expense. The expense amount and what the company owes you stay the same.",
+    "Attach this receipt to the recorded personal expense. The expense amount and what the company owes {payer} stay the same.",
   linkFailed: "The receipt link could not be confirmed. Retry this confirmation.",
   uploadFailed: "The receipt could not be uploaded. Try again.",
   alreadyLinked: "This receipt is already linked. Open it in Documents to review its link.",

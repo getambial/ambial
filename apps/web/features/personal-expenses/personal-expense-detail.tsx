@@ -18,6 +18,7 @@ import {
 import { uploadReceipt } from "@/features/documents/receipt-client";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
 import type { PersonalExpense } from "@/lib/personal-expenses";
@@ -38,6 +39,9 @@ export function PersonalExpenseDetail({
 }) {
   const router = useRouter();
   const shell = useOptionalShell();
+  const canWriteBooks = shell
+    ? hasCompanyPermission(shell.capabilities.role, "bookkeeping.write")
+    : true;
   const lockDate = shell?.company.lockDate ?? null;
   const locked = isDateLocked(expense.date, lockDate);
   const id = useId();
@@ -91,7 +95,7 @@ export function PersonalExpenseDetail({
           </Badge>
         }
         footer={
-          expense.reversal || locked ? undefined : (
+          !canWriteBooks || expense.reversal || locked ? undefined : (
             <Button size="sm" onClick={() => setReversing(true)}>
               {t("personal.reverse")}
             </Button>
@@ -151,92 +155,98 @@ export function PersonalExpenseDetail({
                     >
                       {receipt.fileName}
                     </ButtonLink>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      aria-label={t("personal.unlinkFile", { fileName: receipt.fileName })}
-                      onClick={() => setCandidate({ receipt, mode: "unlink" })}
-                    >
-                      {t("documents.unlinkReceipt")}
-                    </Button>
+                    {canWriteBooks ? (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        aria-label={t("personal.unlinkFile", { fileName: receipt.fileName })}
+                        onClick={() => setCandidate({ receipt, mode: "unlink" })}
+                      >
+                        {t("documents.unlinkReceipt")}
+                      </Button>
+                    ) : null}
                   </li>
                 ))}
               </ul>
             ) : (
               <p className="text-caption text-muted-foreground">{t("personal.noReceipt")}</p>
             )}
-            <input
-              ref={input}
-              type="file"
-              className="sr-only"
-              aria-label={t("personal.upload")}
-              accept="application/pdf,image/jpeg,image/png"
-              disabled={pending}
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
-                if (file) void upload(file);
-              }}
-            />
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                loading={pending}
-                disabled={pending}
-                onClick={() => input.current?.click()}
-              >
-                {t("personal.upload")}
-              </Button>
-              <Button size="sm" disabled={pending} onClick={() => setChoosing(!choosing)}>
-                {t("personal.chooseDocument")}
-              </Button>
-            </div>
-            {choosing && (
-              <div className="grid gap-3">
-                <SearchField
-                  label={t("personal.searchReceipts")}
-                  placeholder={t("personal.searchPlaceholder")}
-                  value={query}
+            {canWriteBooks ? (
+              <>
+                <input
+                  ref={input}
+                  type="file"
+                  className="sr-only"
+                  aria-label={t("personal.upload")}
+                  accept="application/pdf,image/jpeg,image/png"
+                  disabled={pending}
                   onChange={(event) => {
-                    setQuery(event.currentTarget.value);
-                    setReceiptId("");
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (file) void upload(file);
                   }}
                 />
-                <label htmlFor={id} className="text-caption font-medium">
-                  {t("personal.unmatchedReceipt")}
-                </label>
-                <NativeSelect
-                  id={id}
-                  value={receiptId}
-                  onChange={(event) => setReceiptId(event.currentTarget.value)}
-                >
-                  <option value="">{t("personal.chooseReceipt")}</option>
-                  {available.map((receipt) => (
-                    <option key={receipt.id} value={receipt.id}>
-                      {receipt.fileName}
-                    </option>
-                  ))}
-                </NativeSelect>
-                {!available.length && (
-                  <p className="text-caption text-muted-foreground">
-                    {t("personal.noneAvailable")}
-                  </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    loading={pending}
+                    disabled={pending}
+                    onClick={() => input.current?.click()}
+                  >
+                    {t("personal.upload")}
+                  </Button>
+                  <Button size="sm" disabled={pending} onClick={() => setChoosing(!choosing)}>
+                    {t("personal.chooseDocument")}
+                  </Button>
+                </div>
+                {choosing && (
+                  <div className="grid gap-3">
+                    <SearchField
+                      label={t("personal.searchReceipts")}
+                      placeholder={t("personal.searchPlaceholder")}
+                      value={query}
+                      onChange={(event) => {
+                        setQuery(event.currentTarget.value);
+                        setReceiptId("");
+                      }}
+                    />
+                    <label htmlFor={id} className="text-caption font-medium">
+                      {t("personal.unmatchedReceipt")}
+                    </label>
+                    <NativeSelect
+                      id={id}
+                      value={receiptId}
+                      onChange={(event) => setReceiptId(event.currentTarget.value)}
+                    >
+                      <option value="">{t("personal.chooseReceipt")}</option>
+                      {available.map((receipt) => (
+                        <option key={receipt.id} value={receipt.id}>
+                          {receipt.fileName}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                    {!available.length && (
+                      <p className="text-caption text-muted-foreground">
+                        {t("personal.noneAvailable")}
+                      </p>
+                    )}
+                    <Button
+                      size="sm"
+                      disabled={!selected}
+                      onClick={() => {
+                        if (selected) setCandidate({ receipt: selected, mode: "link" });
+                      }}
+                    >
+                      {t("personal.reviewLink")}
+                    </Button>
+                  </div>
                 )}
-                <Button
-                  size="sm"
-                  disabled={!selected}
-                  onClick={() => {
-                    if (selected) setCandidate({ receipt: selected, mode: "link" });
-                  }}
-                >
-                  {t("personal.reviewLink")}
-                </Button>
-              </div>
-            )}
+              </>
+            ) : null}
           </DetailSection>
         )}
       </DetailPanel>
-      {reversing && !expense.reversal && (
+      {canWriteBooks && !locked && reversing && !expense.reversal && (
         <ReverseExpenseDialog
           expense={expense}
           onClose={() => setReversing(false)}
@@ -246,7 +256,7 @@ export function PersonalExpenseDetail({
           }}
         />
       )}
-      {candidate && !expense.reversal && (
+      {canWriteBooks && candidate && !expense.reversal && (
         <PersonalReceiptDialog
           companyId={companyId}
           expense={expense}

@@ -217,24 +217,58 @@ export function BankTreatmentDialog({
   );
 }
 
+export type ReverseClassificationMode =
+  | { kind: "expense"; approvalGeneration: number }
+  | { kind: "treatment"; treatmentId: string }
+  | { kind: "stripe-payout"; matchId: string }
+  | { kind: "invoice-payment"; matchId: string }
+  | { kind: "director-loan"; recordId: string }
+  | { kind: "loan-repayment"; recordId: string };
+
+export type ReverseClassificationTarget = {
+  transactionId: string;
+  evidenceHash: string;
+  completedDate: string;
+  description: string;
+  row: ImportedStatementRow;
+  mode: ReverseClassificationMode;
+};
+
+export function sameReverseTarget(
+  a: ReverseClassificationTarget | null,
+  b: ReverseClassificationTarget | null,
+): boolean {
+  if (!a || !b) return false;
+  if (a.transactionId !== b.transactionId || a.evidenceHash !== b.evidenceHash) return false;
+  if (a.mode.kind !== b.mode.kind) return false;
+  switch (a.mode.kind) {
+    case "expense":
+      return b.mode.kind === "expense" && a.mode.approvalGeneration === b.mode.approvalGeneration;
+    case "treatment":
+      return b.mode.kind === "treatment" && a.mode.treatmentId === b.mode.treatmentId;
+    case "stripe-payout":
+      return b.mode.kind === "stripe-payout" && a.mode.matchId === b.mode.matchId;
+    case "invoice-payment":
+      return b.mode.kind === "invoice-payment" && a.mode.matchId === b.mode.matchId;
+    case "director-loan":
+      return b.mode.kind === "director-loan" && a.mode.recordId === b.mode.recordId;
+    case "loan-repayment":
+      return b.mode.kind === "loan-repayment" && a.mode.recordId === b.mode.recordId;
+  }
+}
+
 export function ReverseClassificationDialog({
   companyId,
   companyName,
-  row,
-  mode,
+  target,
+  stale = false,
   onClose,
   onReversed,
 }: {
   companyId: string;
   companyName: string;
-  row: ImportedStatementRow;
-  mode:
-    | { kind: "expense" }
-    | { kind: "treatment"; treatmentId: string }
-    | { kind: "stripe-payout"; matchId: string }
-    | { kind: "invoice-payment" }
-    | { kind: "director-loan" }
-    | { kind: "loan-repayment" };
+  target: ReverseClassificationTarget;
+  stale?: boolean;
   onClose: () => void;
   onReversed: () => void;
 }) {
@@ -245,26 +279,36 @@ export function ReverseClassificationDialog({
   const trimmed = reason.trim();
 
   async function submit() {
-    if (pending || !trimmed) return;
+    if (pending || stale || !trimmed) return;
     setPending(true);
     setError(null);
     try {
       const base = {
-        transactionId: row.id,
-        evidenceHash: row.evidenceHash,
+        transactionId: target.transactionId,
+        evidenceHash: target.evidenceHash,
         reason: trimmed,
       };
+      const { mode } = target;
       const result =
         mode.kind === "expense"
-          ? await reverseBankExpenseAction(companyId, base)
+          ? await reverseBankExpenseAction(companyId, {
+              ...base,
+              approvalGeneration: mode.approvalGeneration,
+            })
           : mode.kind === "stripe-payout"
             ? await reverseStripePayoutMatchAction(companyId, { ...base, matchId: mode.matchId })
             : mode.kind === "invoice-payment"
-              ? await reversePaymentMatchAction(companyId, base)
+              ? await reversePaymentMatchAction(companyId, { ...base, matchId: mode.matchId })
               : mode.kind === "director-loan"
-                ? await reverseDirectorLoanAction(companyId, base)
+                ? await reverseDirectorLoanAction(companyId, {
+                    ...base,
+                    recordId: mode.recordId,
+                  })
                 : mode.kind === "loan-repayment"
-                  ? await reverseDirectorLoanRepaymentAction(companyId, base)
+                  ? await reverseDirectorLoanRepaymentAction(companyId, {
+                      ...base,
+                      recordId: mode.recordId,
+                    })
                   : await reverseBankTreatmentAction(companyId, {
                       ...base,
                       treatmentId: mode.treatmentId,
@@ -292,11 +336,15 @@ export function ReverseClassificationDialog({
         </p>
         <SummaryList
           items={[
-            { label: t("transactions.date"), value: formatDate(row.completedDate) },
-            { label: t("transactions.bankDescription"), value: row.description },
-            { label: t("transactions.amount"), value: <MoneyAmount value={magnitude(row)} /> },
+            { label: t("transactions.date"), value: formatDate(target.completedDate) },
+            { label: t("transactions.bankDescription"), value: target.description },
+            {
+              label: t("transactions.amount"),
+              value: <MoneyAmount value={magnitude(target.row)} />,
+            },
           ]}
         />
+        {stale ? <Feedback tone="warning" title={t("transactions.reversalTargetChanged")} /> : null}
         <div className="grid gap-1.5">
           <label htmlFor={id} className="text-body font-medium">
             {t("transactions.reversalReason")}
@@ -307,7 +355,7 @@ export function ReverseClassificationDialog({
             maxLength={MAX_REVERSAL_REASON_LENGTH}
             placeholder={t("transactions.reversalReasonPlaceholder")}
             value={reason}
-            disabled={pending}
+            disabled={pending || stale}
             onChange={(event) => setReason(event.currentTarget.value)}
           />
         </div>
@@ -320,15 +368,17 @@ export function ReverseClassificationDialog({
           <Button onClick={onClose} disabled={pending}>
             {t("transactions.keepReviewing")}
           </Button>
-          <Button
-            variant="danger"
-            leadingIcon={<RotateCcw />}
-            loading={pending}
-            disabled={!trimmed}
-            onClick={submit}
-          >
-            {t("transactions.confirmReversal")}
-          </Button>
+          {!stale ? (
+            <Button
+              variant="danger"
+              leadingIcon={<RotateCcw />}
+              loading={pending}
+              disabled={!trimmed}
+              onClick={submit}
+            >
+              {t("transactions.confirmReversal")}
+            </Button>
+          ) : null}
         </div>
       </div>
     </Dialog>

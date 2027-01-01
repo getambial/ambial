@@ -29,6 +29,7 @@ export function PaymentMatchDialog({
   onMatched: () => void;
 }) {
   const id = useId();
+  const [approvalId] = useState(() => crypto.randomUUID());
   const [confirmed, setConfirmed] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -40,6 +41,7 @@ export function PaymentMatchDialog({
     setError("");
     try {
       const result = await matchPaymentAction(companyId, {
+        approvalId,
         transactionId: row.id,
         evidenceHash: row.evidenceHash,
         invoiceId: invoice.invoiceId,

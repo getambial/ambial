@@ -18,7 +18,7 @@ import { type CompanyRole, hasCompanyPermission } from "../../lib/company-capabi
 import { isDateLocked } from "../../lib/period-locks";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
 import { getCountryVatRate } from "../../lib/vat";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import {
   activeExpenseCategory,
   ExpenseStoreError,
@@ -26,6 +26,8 @@ import {
   insertExpense,
   validateExpenseDetails,
 } from "../expenses/approval";
+import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
+import { claimBatchExpenseApproval } from "../expenses/batch-approval";
 import { findActiveClassification } from "../imports/classification-guard";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -211,7 +213,9 @@ export async function applyAutoApproveBankRules(
   };
   const lockDate = company.books_locked_through;
 
-  const ordered = [...params.insertedTransactions].sort((a, b) => a.id.localeCompare(b.id));
+  const ordered = [...params.insertedTransactions].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
   let autoApprovedCount = 0;
 
   for (const tx of ordered) {
@@ -276,14 +280,10 @@ export async function applyAutoApproveBankRules(
 }
 
 export function bankRuleStore(database: Pool) {
-  const scoped = companyTransaction(
-    database,
-    () => new BankRuleError("not-found", t("server.companyUnavailable")),
-  );
-  const readOnly = companyReadOnly(
-    database,
-    () => new BankRuleError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new BankRuleError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new BankRuleError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
+  const readOnly = companyReadOnly(database, unavailable);
 
   return {
     async listBankRules(userId: string, companyId: string): Promise<BankRule[]> {
@@ -300,10 +300,7 @@ export function bankRuleStore(database: Pool) {
         throw new BankRuleError("validation", normalized.error);
       }
       const data = normalized.value;
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankRuleError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         await verifyRuleTarget(client, companyId, data.categoryId, data.vatRateId);
         const posRes = await client.query<{ next_pos: number }>(
@@ -360,10 +357,7 @@ export function bankRuleStore(database: Pool) {
         throw new BankRuleError("validation", normalized.error);
       }
       const data = normalized.value;
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankRuleError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const existing = await client.query<{ id: string }>(
           "SELECT id FROM bank_rule WHERE company_id = $1 AND id = $2 FOR UPDATE",
@@ -411,10 +405,7 @@ export function bankRuleStore(database: Pool) {
       if (typeof ruleId !== "string" || !ruleId.trim()) {
         throw new BankRuleError("not-found", t("server.bankRuleUnavailable"));
       }
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankRuleError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const deleted = await client.query(
           "DELETE FROM bank_rule WHERE company_id = $1 AND id = $2",
@@ -438,10 +429,7 @@ export function bankRuleStore(database: Pool) {
       ) {
         throw new BankRuleError("validation", t("server.bankRuleOrderInvalid"));
       }
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "bookkeeping.write")) {
-          throw new BankRuleError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const existing = await client.query<{ id: string }>(
           "SELECT id FROM bank_rule WHERE company_id = $1 FOR UPDATE",
@@ -474,7 +462,8 @@ export function bankRuleStore(database: Pool) {
       companyId: string,
       input: ApplyBankRuleBatchInput,
     ): Promise<{ recordedCount: number }> {
-      if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim()) {
+      const rawApprovalId = validateIdempotencyKey(input?.approvalId);
+      if (!rawApprovalId) {
         throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
       }
       if (
@@ -522,7 +511,7 @@ export function bankRuleStore(database: Pool) {
               expenseDescription: item.expenseDescription,
             }),
           }))
-          .sort((a, b) => a.transactionId.localeCompare(b.transactionId));
+          .sort((a, b) => compareCodeUnits(a.transactionId, b.transactionId));
       } catch (error) {
         if (error instanceof ExpenseStoreError) {
           throw new BankRuleError(error.code, error.message);
@@ -537,28 +526,23 @@ export function bankRuleStore(database: Pool) {
       const confirmation = JSON.stringify({ kind: "bank-rule-batch", items });
 
       try {
-        return await scoped(userId, companyId, async (client, role) => {
-          if (!hasCompanyPermission(role, "bookkeeping.write")) {
-            throw new BankRuleError("validation", t("server.insufficientPermission"));
-          }
-          const receipt = await client.query(
-            `INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation)
-             VALUES ($1, $2, $3, $4::jsonb)
-             ON CONFLICT DO NOTHING
-             RETURNING approval_id`,
-            [companyId, userId, input.approvalId.trim(), confirmation],
+        return await write(userId, companyId, "bookkeeping.write", async (client, role) => {
+          const claim = await claimBatchExpenseApproval(
+            client,
+            companyId,
+            userId,
+            rawApprovalId,
+            confirmation,
+            "canonical",
           );
-          if (!receipt.rowCount) {
-            const previous = await client.query<{ matches: boolean }>(
-              `SELECT confirmation = $4::jsonb AS matches
-               FROM statement_expense_batch_approval
-               WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
-              [companyId, userId, input.approvalId.trim(), confirmation],
-            );
-            if (!previous.rows[0]?.matches) {
-              throw new BankRuleError("conflict", t("server.expenseApprovalConflict"));
-            }
+          if (claim === "replay") {
             return { recordedCount: items.length };
+          }
+          if (claim === "invalid") {
+            throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
+          }
+          if (claim === "conflict") {
+            throw new BankRuleError("conflict", t("server.expenseApprovalConflict"));
           }
 
           const lockDate = await readCompanyLockDate(client, companyId);

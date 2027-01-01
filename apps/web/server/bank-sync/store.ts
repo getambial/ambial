@@ -21,8 +21,9 @@ import {
   type OAuthPsuType,
   type StartOAuthFeedInput,
 } from "../../lib/bank-sync";
+import { hasCompanyPermission, parsePersistedCompanyRole } from "../../lib/company-capabilities";
 import { type VerifiedConnectorCurrency, isVerifiedConnectorCurrency } from "../../lib/currencies";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { BankSyncCryptoError, decryptCredentials, encryptCredentials } from "./crypto";
 import { ingestBankTransactions, ingestStripePayoutBatches } from "./ingest";
 import { getBankConnector } from "./registry";
@@ -521,14 +522,16 @@ export type BankSyncStoreOptions = {
 };
 
 export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}) {
-  const scoped = companyTransaction(
-    database,
-    () => new BankSyncError("not-found", t("server.companyUnavailable")),
-  );
-  const readOnly = companyReadOnly(
-    database,
-    () => new BankSyncError("not-found", t("server.companyUnavailable")),
-  );
+  const unavailable = () => new BankSyncError("not-found", t("server.companyUnavailable"));
+  const forbidden = (companyId?: string) =>
+    new BankSyncError(
+      "validation",
+      t("server.insufficientPermission"),
+      companyId,
+      "insufficient_permission",
+    );
+  const write = companyWrite(database, unavailable, () => forbidden());
+  const readOnly = companyReadOnly(database, unavailable);
   const fetcher = options.fetcher ?? fetch;
   const now = options.now ?? (() => new Date());
 
@@ -541,7 +544,10 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
     leaseToken?: string,
   ): Promise<BankSyncResultView> {
     // 1) Read connection, company reporting currency and accounts inside a short membership-checked transaction.
-    const loaded = await readOnly(actorUserId, companyId, async (client) => {
+    const loaded = await readOnly(actorUserId, companyId, async (client, role) => {
+      if (!hasCompanyPermission(role, "bookkeeping.write")) {
+        throw forbidden(companyId);
+      }
       const companyRes = await client.query<{ reporting_currency: string }>(
         "SELECT reporting_currency FROM company WHERE id = $1",
         [companyId],
@@ -676,7 +682,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         }
 
         // 3) Commit ingested rows, monotonic cursors, unresolved boundaries and audit run under company FOR UPDATE.
-        return await scoped(actorUserId, companyId, async (client) => {
+        return await write(actorUserId, companyId, "bookkeeping.write", async (client, role) => {
           await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
           const connCheck = await client.query<{
             id: string;
@@ -746,6 +752,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             const counts = await ingestBankTransactions(client, {
               companyId,
               actorUserId,
+              actorRole: role,
               provider: connector.statementProvider,
               accountName: item.account.account_name,
               currency: item.account.currency,
@@ -986,7 +993,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             budgetExhausted: false,
           };
 
-      return await scoped(actorUserId, companyId, async (client) => {
+      return await write(actorUserId, companyId, "bookkeeping.write", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const connCheck = await client.query<{
           id: string;
@@ -1184,6 +1191,10 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         };
       });
     } catch (error) {
+      // Never swallow permission denials (rethrow for callers and so scheduled sync pauses to needs-reauth).
+      if (error instanceof BankSyncError && error.reason === "insufficient_permission") {
+        throw error;
+      }
       // Rethrow membership/connection not-found on scheduled runs so syncDueConnections can mark needs-reauth safely.
       if (
         triggerKind === "scheduled" &&
@@ -1201,7 +1212,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       const finishedAt = now();
 
       try {
-        await scoped(actorUserId, companyId, async (client) => {
+        await write(actorUserId, companyId, "bookkeeping.write", async (client) => {
           await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
           const check = await client.query<{
             status: BankConnectionStatus;
@@ -1296,8 +1307,15 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
             ],
           );
         });
-      } catch {
-        // Best-effort audit record.
+      } catch (auditError) {
+        if (
+          auditError instanceof BankSyncError &&
+          (auditError.reason === "insufficient_permission" ||
+            (triggerKind === "scheduled" && auditError.code === "not-found"))
+        ) {
+          throw auditError;
+        }
+        // Best-effort audit record for transient database errors.
       }
 
       return {
@@ -1343,8 +1361,11 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           : DEFAULT_INITIAL_SYNC_DAYS;
       const requestedLabel = typeof input.displayName === "string" ? input.displayName.trim() : "";
 
-      // Verify membership and read reporting currency BEFORE any outbound HTTP call.
-      const reportingCurrency = await readOnly(userId, companyId, async (client) => {
+      // Verify membership, settings.manage permission, and reporting currency BEFORE any outbound HTTP call.
+      const reportingCurrency = await readOnly(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw forbidden(companyId);
+        }
         const res = await client.query<{ reporting_currency: string }>(
           "SELECT reporting_currency FROM company WHERE id = $1",
           [companyId],
@@ -1385,7 +1406,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       );
       const nextSyncAt = new Date(createdAt.getTime() + DEFAULT_SYNC_INTERVAL_MINUTES * 60_000);
 
-      await scoped(userId, companyId, async (client) => {
+      await write(userId, companyId, "settings.manage", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         await client.query(
           `INSERT INTO bank_connection (
@@ -1456,7 +1477,10 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         throw new BankSyncError("validation", "Enter a valid API access token.");
       }
 
-      const existing = await readOnly(userId, companyId, async (client) => {
+      const existing = await readOnly(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw forbidden(companyId);
+        }
         const companyRes = await client.query<{ reporting_currency: string }>(
           "SELECT reporting_currency FROM company WHERE id = $1",
           [companyId],
@@ -1581,7 +1605,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
       const capturedRevision = existing.conn.credentials_revision;
 
-      await scoped(userId, companyId, async (client) => {
+      await write(userId, companyId, "settings.manage", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const live = await client.query<{ id: string; credentials_revision: number }>(
           `SELECT id, credentials_revision
@@ -1677,8 +1701,12 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       if (!isOAuthCountryCode(cc)) {
         throw new BankSyncError("validation", "Choose a valid two-letter country code.");
       }
-      // Verify membership before any outbound HTTP call.
-      await readOnly(userId, companyId, async () => undefined);
+      // Verify membership and settings.manage permission before any outbound HTTP call.
+      await readOnly(userId, companyId, async (_client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw forbidden(companyId);
+        }
+      });
       const connector = getBankConnector(connectorId, options.registry);
       if (connector.authKind !== "oauth") {
         throw new BankSyncError(
@@ -1729,7 +1757,11 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           ? input.displayName.trim().slice(0, 120)
           : null;
 
-      await readOnly(userId, companyId, async () => undefined);
+      await readOnly(userId, companyId, async (_client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw forbidden(companyId);
+        }
+      });
       const connector = getBankConnector(input.connectorId, options.registry);
       if (connector.authKind !== "oauth") {
         throw new BankSyncError(
@@ -1767,7 +1799,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
       const createdAt = now();
       const expiresAt = new Date(createdAt.getTime() + OAUTH_STATE_TTL_MINUTES * 60_000);
-      await scoped(userId, companyId, async (client) => {
+      await write(userId, companyId, "settings.manage", async (client) => {
         await client.query("DELETE FROM bank_oauth_state WHERE expires_at <= $1", [createdAt]);
         await client.query(
           `INSERT INTO bank_oauth_state (
@@ -1800,7 +1832,10 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       companyId: string,
       connectionId: string,
     ): Promise<{ authUrl: string }> {
-      const existing = await readOnly(userId, companyId, async (client) => {
+      const existing = await readOnly(userId, companyId, async (client, role) => {
+        if (!hasCompanyPermission(role, "settings.manage")) {
+          throw forbidden(companyId);
+        }
         const res = await client.query<{
           id: string;
           connector_id: BankConnectorId;
@@ -1865,7 +1900,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
 
       const createdAt = now();
       const expiresAt = new Date(createdAt.getTime() + OAUTH_STATE_TTL_MINUTES * 60_000);
-      await scoped(userId, companyId, async (client) => {
+      await write(userId, companyId, "settings.manage", async (client) => {
         const live = await client.query<{ id: string; credentials_revision: number }>(
           `SELECT id, credentials_revision FROM bank_connection
            WHERE company_id = $1 AND id = $2 AND status <> 'disconnected'`,
@@ -1993,6 +2028,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
         await claimClient.query("BEGIN");
         const stateRes = await claimClient.query<{
           company_id: string;
+          member_role: string;
           connection_id: string | null;
           expected_credentials_revision: number | null;
           institution_id: string;
@@ -2012,12 +2048,20 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
              AND s.expires_at > $4
              AND m.company_id = s.company_id
              AND m.user_id = s.user_id
-           RETURNING s.company_id, s.connection_id, s.expected_credentials_revision,
-                     s.institution_id, s.country_code, s.psu_type, s.display_name,
-                     s.initial_sync_days, s.maximum_consent_validity_seconds`,
+           RETURNING s.company_id, m.role AS member_role, s.connection_id,
+                     s.expected_credentials_revision, s.institution_id, s.country_code,
+                     s.psu_type, s.display_name, s.initial_sync_days,
+                     s.maximum_consent_validity_seconds`,
           [stateHash, userId, connectorId, claimTime],
         );
-        claimedState = stateRes.rows[0] ?? null;
+        const claimed = stateRes.rows[0] ?? null;
+        if (
+          claimed &&
+          !hasCompanyPermission(parsePersistedCompanyRole(claimed.member_role), "settings.manage")
+        ) {
+          throw forbidden(claimed.company_id);
+        }
+        claimedState = claimed;
 
         if (claimedState?.connection_id) {
           const connRes = await claimClient.query<{
@@ -2228,7 +2272,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               : {}),
           };
 
-          await scoped(userId, companyId, async (client) => {
+          await write(userId, companyId, "settings.manage", async (client) => {
             await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
             const live = await client.query<{ id: string; credentials_revision: number }>(
               `SELECT id, credentials_revision
@@ -2334,7 +2378,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               : {}),
           };
 
-          await scoped(userId, companyId, async (client) => {
+          await write(userId, companyId, "settings.manage", async (client) => {
             await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
             await client.query(
               `INSERT INTO bank_connection (
@@ -2428,7 +2472,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       accountId: string,
       enabled: boolean,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "settings.manage", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const res = await client.query(
           `UPDATE bank_connection_account a
@@ -2462,7 +2506,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       companyId: string,
       connectionId: string,
     ): Promise<void> {
-      const revokedTarget = await scoped(userId, companyId, async (client) => {
+      const revokedTarget = await write(userId, companyId, "settings.manage", async (client) => {
         await client.query("SELECT id FROM company WHERE id = $1 FOR UPDATE", [companyId]);
         const existing = await client.query<{
           connector_id: BankConnectorId;
@@ -2606,9 +2650,12 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
           if (result.status === "failed") failed++;
         } catch (error) {
           failed++;
-          // If the original creator is no longer a company member, pause auto-sync ONLY if
-          // neither the credentials revision nor lease token changed while we were running.
-          if (error instanceof BankSyncError && error.code === "not-found") {
+          // If the original creator is no longer a company member or lost bookkeeping permission,
+          // pause auto-sync ONLY if neither the credentials revision nor lease token changed while we were running.
+          if (
+            error instanceof BankSyncError &&
+            (error.code === "not-found" || error.reason === "insufficient_permission")
+          ) {
             await database.query(
               `UPDATE bank_connection
                SET status = 'needs-reauth',

@@ -228,6 +228,7 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
     if (!gbpTx || !usdTx) throw new Error("Expected seeded bank rows");
 
     await expenses.recordExpense(user, company.id, {
+      approvalId: randomUUID(),
       transactionId: gbpTx.id,
       evidenceHash: gbpTx.evidenceHash,
       category: cat.id,
@@ -235,6 +236,7 @@ describe.skipIf(!databaseUrl)("Configurable reporting currency and financial yea
       expenseDescription: "UK hosting",
     });
     await expenses.recordExpense(user, company.id, {
+      approvalId: randomUUID(),
       transactionId: usdTx.id,
       evidenceHash: usdTx.evidenceHash,
       category: cat.id,

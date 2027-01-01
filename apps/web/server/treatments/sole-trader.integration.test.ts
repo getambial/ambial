@@ -117,6 +117,7 @@ describe.skipIf(!databaseUrl)("UK Sole Trader mode end-to-end", () => {
       loans.recordDirectorLoan(userId, soleCompanyId, {
         transactionId: bySource("st-cap").id,
         evidenceHash: bySource("st-cap").evidenceHash,
+        approvalId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "validation" });
 
@@ -166,6 +167,7 @@ describe.skipIf(!databaseUrl)("UK Sole Trader mode end-to-end", () => {
       draft.invoice,
     );
     await payments.matchPayment(userId, soleCompanyId, {
+      approvalId: randomUUID(),
       transactionId: bySource("st-inv").id,
       evidenceHash: bySource("st-inv").evidenceHash,
       invoiceId: issued.id,

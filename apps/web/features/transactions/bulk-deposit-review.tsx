@@ -10,9 +10,17 @@ import { useCompany, useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
+import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
+import { isDateLocked } from "@/lib/period-locks";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 
-type Review = { rows: ImportedStatementRow[]; totals: Money[] };
+type Review = {
+  rows: ImportedStatementRow[];
+  totals: Money[];
+  approvalId: string;
+  partyId: string | null;
+  partyName: string | null;
+};
 
 export function BulkDepositReview({
   rows,
@@ -26,9 +34,22 @@ export function BulkDepositReview({
   onBack: () => void;
 }) {
   const { companyId, companyName } = useCompany();
-  const { capabilities } = useShell();
+  const { company, capabilities, parties, partiesLoaded, currentUserId } = useShell();
+  const lockDate = company.lockDate ?? null;
   const router = useRouter();
   const id = useId();
+  const directorParties = eligibleDirectorLoanParties(parties);
+  const defaultParty = defaultCounterpartyForActor(parties, currentUserId);
+  const [partyId, setPartyId] = useState(defaultParty?.id ?? "");
+  const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
+  const selectedPartyInvalid = Boolean(partyId) && !selectedParty;
+  const showPartyPicker =
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
+  const noEligibleParties = partiesLoaded && directorParties.length === 0;
+  const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
+  const actorIsSelectedParty = Boolean(
+    selectedParty && currentUserId && selectedParty.linkedUserId === currentUserId,
+  );
   const [source, setSource] = useState("");
   const [review, setReview] = useState<Review | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -38,15 +59,37 @@ export function BulkDepositReview({
   const totals = depositTotals(rows);
   const eligible = isActionAllowed(capabilities.directorLoans.create) && totals && rows.length > 0;
 
+  const reviewParty = review?.partyId
+    ? (directorParties.find((party) => party.id === review.partyId) ?? null)
+    : selectedParty;
+  const reviewPartyInvalid = Boolean(review?.partyId) && !reviewParty;
+  const reviewPartyName = reviewParty?.displayName ?? review?.partyName ?? null;
+  const liveRowIds = new Set(rows.map((row) => row.id));
+  const reviewRowsLocked = Boolean(
+    review?.rows.some((row) => isDateLocked(row.completedDate, lockDate)),
+  );
+  const reviewSelectionChanged = Boolean(
+    review &&
+      (review.rows.length !== rows.length || review.rows.some((row) => !liveRowIds.has(row.id))),
+  );
+  const reviewInvalidated = reviewRowsLocked || reviewSelectionChanged;
+  const reviewBlocked = stale || !eligible || reviewPartyInvalid || reviewInvalidated;
+
   function openReview() {
-    if (!eligible || !totals || source !== "personal") return;
+    if (!eligible || !totals || source !== "personal" || missingParty) return;
     setConfirmed(false);
     setError("");
     setStale(false);
-    setReview({ rows: [...rows], totals });
+    setReview({
+      rows: [...rows],
+      totals,
+      approvalId: crypto.randomUUID(),
+      partyId: selectedParty?.id ?? null,
+      partyName: selectedParty?.displayName ?? null,
+    });
   }
   async function record() {
-    if (!review || !confirmed || pending || stale || !eligible) return;
+    if (!review || !confirmed || pending || reviewBlocked) return;
     setPending(true);
     setError("");
     try {
@@ -55,6 +98,8 @@ export function BulkDepositReview({
         review.rows.map((row) => ({
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
+          approvalId: review.approvalId,
+          ...(review.partyId ? { partyId: review.partyId } : {}),
         })),
       );
       if ("error" in result) {
@@ -98,7 +143,7 @@ export function BulkDepositReview({
           <>
             <Button
               variant="primary"
-              disabled={!eligible || source !== "personal"}
+              disabled={!eligible || source !== "personal" || missingParty}
               onClick={openReview}
             >
               {t("bulkDeposits.review", { count: rows.length })}
@@ -120,9 +165,40 @@ export function BulkDepositReview({
               onChange={(event) => setSource(event.currentTarget.value)}
             >
               <option value="">{t("bulkDeposits.chooseSource")}</option>
-              <option value="personal">{t("transactions.myPersonalFunds")}</option>
+              <option value="personal">
+                {actorIsSelectedParty || directorParties.length === 0
+                  ? t("transactions.myPersonalFunds")
+                  : t("transactions.directorPersonalFunds")}
+              </option>
             </NativeSelect>
           </div>
+          {source === "personal" && noEligibleParties && (
+            <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
+              <p>{t("transactions.noEligibleDirectorsHelp")}</p>
+            </Feedback>
+          )}
+          {source === "personal" && selectedPartyInvalid && directorParties.length > 0 && (
+            <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+          )}
+          {source === "personal" && showPartyPicker && (
+            <div className="grid gap-2">
+              <label htmlFor={`${id}-party`} className="text-body">
+                {t("bulkDeposits.director")}
+              </label>
+              <NativeSelect
+                id={`${id}-party`}
+                value={partyId}
+                onChange={(event) => setPartyId(event.currentTarget.value)}
+              >
+                <option value="">{t("bulkDeposits.chooseDirector")}</option>
+                {directorParties.map((party) => (
+                  <option key={party.id} value={party.id}>
+                    {party.displayName}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
           {!eligible && <Feedback tone="danger" title={t("transactions.selectionStale")} />}
           <SummaryList
             items={(totals ?? []).map((total) => ({
@@ -143,12 +219,30 @@ export function BulkDepositReview({
           }}
         >
           <div className="grid gap-4 p-6">
-            <p>{t("bulkDeposits.effect", { companyName })}</p>
+            {reviewPartyInvalid && (
+              <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+            )}
+            {reviewInvalidated && (
+              <Feedback tone="warning" title={t("transactions.selectionStale")} />
+            )}
+            <p>
+              {reviewPartyName
+                ? t("bulkDeposits.effectForParty", {
+                    companyName,
+                    partyName: reviewPartyName,
+                  })
+                : t("bulkDeposits.effect", { companyName })}
+            </p>
             <SummaryList
-              items={review.totals.map((total) => ({
-                label: t("transactions.currencyTotal", { currency: total.currency }),
-                value: <MoneyAmount value={total} />,
-              }))}
+              items={[
+                ...(reviewPartyName
+                  ? [{ label: t("bulkDeposits.director"), value: reviewPartyName }]
+                  : []),
+                ...review.totals.map((total) => ({
+                  label: t("transactions.currencyTotal", { currency: total.currency }),
+                  value: <MoneyAmount value={total} />,
+                })),
+              ]}
             />
             <details>
               <summary className="cursor-pointer text-body">
@@ -160,11 +254,16 @@ export function BulkDepositReview({
               <input
                 type="checkbox"
                 checked={confirmed}
-                disabled={pending || stale}
+                disabled={pending || reviewBlocked}
                 className="mt-1 accent-foreground"
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
-              {t("bulkDeposits.consent", { companyName })}
+              {reviewPartyName
+                ? t("bulkDeposits.consentForParty", {
+                    companyName,
+                    partyName: reviewPartyName,
+                  })
+                : t("bulkDeposits.consent", { companyName })}
             </label>
             {error && (
               <Feedback tone="danger" title={t("transactions.loanNotConfirmed")}>
@@ -190,7 +289,7 @@ export function BulkDepositReview({
                 <Button
                   variant="primary"
                   loading={pending}
-                  disabled={!confirmed || pending || !eligible}
+                  disabled={!confirmed || pending || reviewBlocked}
                   onClick={record}
                 >
                   {t("bulkDeposits.record", { count: review.rows.length })}

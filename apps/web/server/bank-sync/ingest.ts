@@ -10,7 +10,7 @@ import {
   type ParsedStripePayoutBatch,
 } from "../imports/stripe/read-payouts";
 import { applyAutoApproveBankRules } from "../bank-rules/store";
-import { parsePersistedCompanyRole } from "../../lib/company-capabilities";
+import { type CompanyRole, parsePersistedCompanyRole } from "../../lib/company-capabilities";
 import { readCompanyLockDate } from "../period-locks/store";
 import { BankSyncError, type NormalizedBankTransaction } from "./types";
 
@@ -102,6 +102,7 @@ export async function ingestBankTransactions(
   params: {
     companyId: string;
     actorUserId: string;
+    actorRole?: CompanyRole;
     provider: StatementProvider;
     accountName: string;
     currency: AppCurrency;
@@ -350,11 +351,14 @@ export async function ingestBankTransactions(
         JSON.stringify(toInsert),
       ],
     );
-    const memberRoleRes = await client.query<{ role: string }>(
-      "SELECT role FROM company_member WHERE company_id = $1 AND user_id = $2",
-      [params.companyId, params.actorUserId],
-    );
-    const actorRole = parsePersistedCompanyRole(memberRoleRes.rows[0]?.role);
+    let actorRole = params.actorRole;
+    if (!actorRole) {
+      const memberRoleRes = await client.query<{ role: string }>(
+        "SELECT role FROM company_member WHERE company_id = $1 AND user_id = $2",
+        [params.companyId, params.actorUserId],
+      );
+      actorRole = parsePersistedCompanyRole(memberRoleRes.rows[0]?.role);
+    }
     autoApprovedCount = await applyAutoApproveBankRules(client, {
       companyId: params.companyId,
       userId: params.actorUserId,

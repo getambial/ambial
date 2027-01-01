@@ -274,12 +274,14 @@ describe.skipIf(!databaseUrl)("UK VAT settings, invoices, expenses, and HMRC VAT
     if (!payTx || !ukSupTx || !usSaasTx) throw new Error("Missing imported transactions");
 
     await payments.matchPayment(user, company.id, {
+      approvalId: randomUUID(),
       transactionId: payTx.id,
       evidenceHash: payTx.evidenceHash,
       invoiceId: gbpIssued.id,
       invoiceVersion: gbpIssued.version,
     });
     await expenses.recordExpense(user, company.id, {
+      approvalId: randomUUID(),
       transactionId: ukSupTx.id,
       evidenceHash: ukSupTx.evidenceHash,
       category: officeCat.id,
@@ -287,6 +289,7 @@ describe.skipIf(!databaseUrl)("UK VAT settings, invoices, expenses, and HMRC VAT
       vatRateId: ukVatRates.standard20.id,
     });
     await expenses.recordExpense(user, company.id, {
+      approvalId: randomUUID(),
       transactionId: usSaasTx.id,
       evidenceHash: usSaasTx.evidenceHash,
       category: softwareCat.id,

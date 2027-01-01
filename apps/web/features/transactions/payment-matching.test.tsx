@@ -138,6 +138,7 @@ it("loads candidates lazily on customer source, pre-selects reference match, and
   fireEvent.click(confirm);
   await waitFor(() => expect(boundary.match).toHaveBeenCalledOnce());
   expect(boundary.match).toHaveBeenCalledWith("studio", {
+    approvalId: expect.any(String),
     transactionId: incoming.id,
     evidenceHash: incoming.evidenceHash,
     invoiceId: alternative.invoiceId,
@@ -243,6 +244,7 @@ it("allows recording a director loan with consent even if invoice loading fails,
   expect(boundary.loan).toHaveBeenCalledWith("studio", {
     transactionId: incoming.id,
     evidenceHash: incoming.evidenceHash,
+    approvalId: expect.any(String),
   });
   expect(boundary.match).not.toHaveBeenCalled();
 });

@@ -221,6 +221,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
 
     // 2) Record expense
     await expenses.recordExpense(userId, companyId, {
+      approvalId: randomUUID(),
       transactionId: bySource("tx-exp").id,
       evidenceHash: bySource("tx-exp").evidenceHash,
       category: "subscriptions",
@@ -339,12 +340,14 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
           category: "subscriptions",
           categoryName: "Subscriptions",
           categoryRevision: 0,
+          approvalGeneration: 1,
         },
       ],
     });
     await treatments.reverseExpense(userId, companyId, {
       transactionId: bySource("tx-exp").id,
       evidenceHash: bySource("tx-exp").evidenceHash,
+      approvalGeneration: 1,
       reason: "Wrongly booked as office expense",
     });
     expect(await expenses.countPendingReview(userId, companyId)).toBe(1);
@@ -358,6 +361,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
 
     // Re-approve tx-exp under payroll category -> must reactivate cleanly with payroll category!
     await expenses.recordExpense(userId, companyId, {
+      approvalId: randomUUID(),
       transactionId: bySource("tx-exp").id,
       evidenceHash: bySource("tx-exp").evidenceHash,
       category: "payroll",
@@ -430,6 +434,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
         kind: "tax-payment",
       }),
       expenses.recordExpense(userId, co.id, {
+        approvalId: randomUUID(),
         transactionId: tx.id,
         evidenceHash: tx.evidenceHash,
         category: "office",
@@ -470,6 +475,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
         treatments.reverseExpense(outsiderId, co.id, {
           transactionId: tx.id,
           evidenceHash: tx.evidenceHash,
+          approvalGeneration: 1,
           reason: "Unauthorized",
         }),
       ).rejects.toThrow();

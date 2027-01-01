@@ -59,6 +59,7 @@ export function PersonalReceiptDialog({
         <SummaryList
           items={[
             { label: t("personal.supplier"), value: expense.supplier },
+            { label: t("personal.paidBy"), value: expense.paidByName },
             { label: t("personal.date"), value: formatDate(expense.date) },
             {
               label: t("personal.amount"),
@@ -66,7 +67,11 @@ export function PersonalReceiptDialog({
             },
           ]}
         />
-        <p>{t(mode === "link" ? "personal.linkEffect" : "personal.unlinkEffect")}</p>
+        <p>
+          {mode === "link"
+            ? t("personal.linkEffect", { payer: expense.paidByName })
+            : t("personal.unlinkEffect")}
+        </p>
         {error && <Feedback tone="danger" title={error} />}
         <div className="flex flex-wrap justify-end gap-2">
           <Button disabled={pending} onClick={onClose}>

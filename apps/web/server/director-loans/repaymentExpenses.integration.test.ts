@@ -12,7 +12,16 @@ describe.skipIf(!databaseUrl)("Director loan repayment expense exclusion", () =>
     const companyId = await company();
     await advance(companyId);
     const transaction = await payment(companyId, "-30.00", "2026-11-10", "GBP", type);
-    return { companyId, input: { ...transaction, expectedBefore: money("10000") } };
+    const preview = await loans.previewDirectorLoanRepayment(user, companyId, transaction);
+    return {
+      companyId,
+      input: {
+        ...transaction,
+        expectedBefore: preview.before,
+        partyId: preview.partyId,
+        previewToken: preview.previewToken,
+      },
+    };
   }
 
   it("keeps an incoming deposit in the period warning after the last expense is approved", async () => {
@@ -30,7 +39,7 @@ describe.skipIf(!databaseUrl)("Director loan repayment expense exclusion", () =>
     );
     const reviewed = await report();
     expect(reviewed.pendingCount).toBe(1);
-    await loans.recordDirectorLoan(user, companyId, deposit);
+    await loans.recordDirectorLoan(user, companyId, { ...deposit, approvalId: randomUUID() });
     expect(await report()).toEqual({ ...reviewed, pendingCount: 0 });
   });
 

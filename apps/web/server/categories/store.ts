@@ -3,15 +3,11 @@ import "server-only";
 
 import type { CountryPackRegistry } from "@ambial/core/country";
 import type { Pool } from "pg";
-import { companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { categoryGroups, type CategoryList, type CompanySettingsInput } from "../../lib/categories";
 import { InvoiceStoreError, persistSeller } from "../invoice-store";
 import { isBusinessProfile } from "../../lib/business-profile";
-import {
-  getCompanyCapabilities,
-  hasCompanyPermission,
-  resolvePackEntity,
-} from "../../lib/company-capabilities";
+import { getCompanyCapabilities, resolvePackEntity } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import { isAppCurrency } from "../../lib/currencies";
 import { isValidFinancialYearEnd } from "../../lib/financial-year";
@@ -64,20 +60,20 @@ function validateCategories(categories: CategoryList) {
 }
 
 export function categoryStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
-  const scoped = companyTransaction(
-    database,
-    () => new CategoryStoreError("not-found", t("server.companyUnavailable")),
-    (error) => {
-      if (error instanceof InvoiceStoreError)
-        return new CategoryStoreError(error.code, error.message);
-      if (error instanceof Error && "code" in error && error.code === "23505")
-        return new CategoryStoreError("conflict", t("server.categorySaveConflict"));
-      return error;
-    },
-  );
+  const unavailable = () => new CategoryStoreError("not-found", t("server.companyUnavailable"));
+  const forbidden = () => new CategoryStoreError("validation", t("server.insufficientPermission"));
+  const translateError = (error: unknown) => {
+    if (error instanceof InvoiceStoreError)
+      return new CategoryStoreError(error.code, error.message);
+    if (error instanceof Error && "code" in error && error.code === "23505")
+      return new CategoryStoreError("conflict", t("server.categorySaveConflict"));
+    return error;
+  };
+  const readOnly = companyReadOnly(database, unavailable, translateError);
+  const write = companyWrite(database, unavailable, forbidden, translateError);
   return {
     async loadCategories(userId: string, companyId: string): Promise<CategoryList> {
-      return scoped(userId, companyId, async (client) => {
+      return readOnly(userId, companyId, async (client) => {
         const result = await client.query<CategoryList>(
           `SELECT s.revision, jsonb_agg(jsonb_build_object('id',c.id,'name',c.name,'description',c.description,'group',c.group_key,'archived',c.archived) ORDER BY c.position,c.id) AS items
            FROM company_category_settings s JOIN company_expense_category c ON c.company_id = s.company_id
@@ -95,10 +91,7 @@ export function categoryStore(database: Pool, registry: CountryPackRegistry = co
       companyId: string,
       input: CompanySettingsInput,
     ): Promise<CompanySettingsInput> {
-      return scoped(userId, companyId, async (client, role) => {
-        if (!hasCompanyPermission(role, "settings.manage")) {
-          throw new CategoryStoreError("validation", t("server.insufficientPermission"));
-        }
+      return write(userId, companyId, "settings.manage", async (client) => {
         const saved: CompanySettingsInput = {};
         // Always lock the parent `company` row first so concurrent settings mutations
         // (categories-only vs combined profile/VAT/categories saves) acquire locks in one order.

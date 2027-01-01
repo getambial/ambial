@@ -4,7 +4,86 @@ import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type { ChangeExpenseCategoriesInput } from "../../lib/expenses";
 import { activeExpenseCategory, ExpenseStoreError } from "./approval";
+import { compareCodeUnits, ECMA_TRIM_CHARS, validateIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
+
+type StoredCategoryConfirmation = {
+  category?: unknown;
+  categoryName?: unknown;
+  transactions?: unknown;
+};
+
+function isValidApprovalGeneration(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value < 2147483647
+  );
+}
+
+function matchesCategoryConfirmation(
+  stored: unknown,
+  incoming: {
+    category: string;
+    categoryName: string;
+    transactions: Array<{
+      transactionId: string;
+      evidenceHash: string;
+      category: string;
+      categoryName: string;
+      categoryRevision: number;
+      approvalGeneration: number | undefined;
+    }>;
+  },
+): boolean {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return false;
+  const candidate = stored as StoredCategoryConfirmation;
+  const allowedTopKeys = new Set(["category", "categoryName", "transactions"]);
+  if (Object.keys(candidate).some((key) => !allowedTopKeys.has(key))) return false;
+  if (
+    candidate.category !== incoming.category ||
+    candidate.categoryName !== incoming.categoryName ||
+    !Array.isArray(candidate.transactions) ||
+    candidate.transactions.length !== incoming.transactions.length
+  ) {
+    return false;
+  }
+  const storedItems: Array<Record<string, unknown>> = [];
+  for (const item of candidate.transactions) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const record = item as Record<string, unknown>;
+    if (typeof record.transactionId !== "string") return false;
+    storedItems.push(record);
+  }
+  storedItems.sort((a, b) => compareCodeUnits(String(a.transactionId), String(b.transactionId)));
+  const allowedItemKeys = new Set([
+    "transactionId",
+    "evidenceHash",
+    "category",
+    "categoryName",
+    "categoryRevision",
+    "approvalGeneration",
+  ]);
+  for (let i = 0; i < incoming.transactions.length; i += 1) {
+    const expected = incoming.transactions[i];
+    const actual = storedItems[i];
+    if (!expected || !actual) return false;
+    if (Object.keys(actual).some((key) => !allowedItemKeys.has(key))) return false;
+    if (
+      actual.transactionId !== expected.transactionId ||
+      actual.evidenceHash !== expected.evidenceHash ||
+      actual.category !== expected.category ||
+      actual.categoryName !== expected.categoryName ||
+      actual.categoryRevision !== expected.categoryRevision
+    ) {
+      return false;
+    }
+    if ("approvalGeneration" in actual && actual.approvalGeneration !== undefined) {
+      if (actual.approvalGeneration !== expected.approvalGeneration) return false;
+    } else if (expected.approvalGeneration !== undefined && expected.approvalGeneration !== 1) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export async function changeExpenseCategories(
   client: PoolClient,
@@ -12,8 +91,10 @@ export async function changeExpenseCategories(
   companyId: string,
   input: ChangeExpenseCategoriesInput,
 ): Promise<void> {
-  if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())
+  const rawApprovalId = validateIdempotencyKey(input?.approvalId);
+  if (!rawApprovalId)
     throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  const canonicalApprovalId = rawApprovalId.trim();
   if (
     typeof input.category !== "string" ||
     !input.category.trim() ||
@@ -21,8 +102,8 @@ export async function changeExpenseCategories(
     !input.categoryName.trim() ||
     !Array.isArray(input.transactions) ||
     !input.transactions.length ||
-    input.transactions.some(
-      (row) =>
+    input.transactions.some((row) => {
+      if (
         !row ||
         typeof row.transactionId !== "string" ||
         !row.transactionId.trim() ||
@@ -34,41 +115,82 @@ export async function changeExpenseCategories(
         !row.categoryName.trim() ||
         !Number.isSafeInteger(row.categoryRevision) ||
         row.categoryRevision < 0 ||
-        row.categoryRevision >= 2147483647,
-    ) ||
+        row.categoryRevision >= 2147483647
+      ) {
+        return true;
+      }
+      const generation = (row as { approvalGeneration?: unknown }).approvalGeneration;
+      return generation !== undefined && !isValidApprovalGeneration(generation);
+    }) ||
     new Set(input.transactions.map((row) => row.transactionId)).size !== input.transactions.length
   )
     throw new ExpenseStoreError("validation", t("server.expenseCategoryChangeRequired"));
-  const transactions = [...input.transactions].sort((a, b) =>
-    a.transactionId.localeCompare(b.transactionId),
+  const sortedInputs = [...input.transactions]
+    .sort((a, b) => compareCodeUnits(a.transactionId, b.transactionId))
+    .map((row) => {
+      const generation = (row as { approvalGeneration?: unknown }).approvalGeneration;
+      return {
+        transactionId: row.transactionId,
+        evidenceHash: row.evidenceHash,
+        category: row.category,
+        categoryName: row.categoryName,
+        categoryRevision: row.categoryRevision,
+        approvalGeneration: isValidApprovalGeneration(generation) ? generation : undefined,
+      };
+    });
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    JSON.stringify(["category-change", companyId, userId, canonicalApprovalId]),
+  ]);
+  const existingReceipts = await client.query<{ approval_id: string; confirmation: unknown }>(
+    `SELECT approval_id, confirmation
+     FROM statement_expense_category_approval
+     WHERE company_id = $1 AND approved_by = $2
+       AND (approval_id = $3 OR btrim(approval_id, $5) = $4)`,
+    [companyId, userId, rawApprovalId, canonicalApprovalId, ECMA_TRIM_CHARS],
   );
+  if (existingReceipts.rows.length > 0) {
+    const exact = existingReceipts.rows.find((row) => row.approval_id === rawApprovalId);
+    const matched =
+      exact ?? (existingReceipts.rows.length === 1 ? existingReceipts.rows[0] : undefined);
+    if (
+      !matched ||
+      !matchesCategoryConfirmation(matched.confirmation, {
+        category: input.category,
+        categoryName: input.categoryName,
+        transactions: sortedInputs,
+      })
+    ) {
+      throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
+    }
+    return;
+  }
+  if (sortedInputs.some((row) => row.approvalGeneration === undefined)) {
+    throw new ExpenseStoreError("validation", t("server.expenseCategoryChangeRequired"));
+  }
+  const transactions = sortedInputs.map((row) => ({
+    ...row,
+    approvalGeneration: row.approvalGeneration as number,
+  }));
   const confirmation = JSON.stringify({
-    transactions: transactions.map(
-      ({ transactionId, evidenceHash, category, categoryName, categoryRevision }) => ({
-        transactionId,
-        evidenceHash,
-        category,
-        categoryName,
-        categoryRevision,
-      }),
-    ),
+    transactions,
     category: input.category,
     categoryName: input.categoryName,
   });
-  const receipt = await client.query(
-    `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
-     VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id`,
-    [companyId, userId, input.approvalId, confirmation],
-  );
-  if (!receipt.rowCount) {
-    const previous = await client.query<{ matches: boolean }>(
-      `SELECT confirmation = $4::jsonb AS matches FROM statement_expense_category_approval
-       WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
-      [companyId, userId, input.approvalId, confirmation],
+  let receipt: { rowCount: number | null };
+  try {
+    receipt = await client.query(
+      `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
+       VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id`,
+      [companyId, userId, canonicalApprovalId, confirmation],
     );
-    if (!previous.rows[0]?.matches)
-      throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
-    return;
+  } catch (error) {
+    if (error && typeof error === "object" && (error as { code?: string }).code === "54000") {
+      throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+    }
+    throw error;
+  }
+  if (!receipt.rowCount) {
+    throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
   }
   const lockDate = await readCompanyLockDate(client, companyId);
   const transactionIds = transactions.map((row) => row.transactionId);
@@ -94,8 +216,10 @@ export async function changeExpenseCategories(
     category: string;
     category_name: string;
     category_revision: number;
+    approval_generation: number;
   }>(
-    `SELECT e.transaction_id, e.evidence_hash, e.category, e.category_revision, c.name AS category_name
+    `SELECT e.transaction_id, e.evidence_hash, e.category, e.category_revision,
+            e.approval_generation, c.name AS category_name
      FROM current_statement_expense e
      JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
      WHERE e.company_id = $1 AND e.transaction_id = ANY($2::text[])
@@ -118,7 +242,8 @@ export async function changeExpenseCategories(
       sourceById.get(transaction.transactionId)?.evidence_hash !== transaction.evidenceHash ||
       expense.category !== transaction.category ||
       expense.category_name !== transaction.categoryName ||
-      expense.category_revision !== transaction.categoryRevision
+      expense.category_revision !== transaction.categoryRevision ||
+      expense.approval_generation !== transaction.approvalGeneration
     )
       throw new ExpenseStoreError("conflict", t("server.expenseCategoryChangeStale"));
   }
@@ -143,7 +268,7 @@ export async function changeExpenseCategories(
         input.category,
         categoryName,
         userId,
-        input.approvalId,
+        canonicalApprovalId,
       ],
     );
   }

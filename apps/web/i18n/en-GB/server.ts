@@ -190,4 +190,25 @@ export default {
   bankRuleOrderInvalid: "Bank rule order is invalid.",
   bankRuleOrderStale: "Bank rules changed before reordering. Refresh and try again.",
   insufficientPermission: "You do not have permission to make this change.",
+  partyUnavailable: "Choose an active director or counterparty for this company.",
+  partyRequired: "Choose a director or counterparty for this transaction.",
+  partyNameInvalid: "Enter a counterparty name between 1 and 120 characters.",
+  partyKindInvalid: "Choose a valid counterparty type.",
+  partyLinkedUserInvalid: "The linked user must be an active member of this company.",
+  partyLinkedUserConflict: "That user is already linked to another counterparty in this company.",
+  openingBalanceChanged:
+    "This opening balance changed while you were reviewing it. Refresh and try again.",
+  loanReversalRecordRequired: "Reload the transaction before reversing this director’s loan entry.",
+  loanApprovalRequired: "Review and confirm the director’s loan before saving.",
+  loanApprovalAlreadyReversed:
+    "This director’s loan approval has already been reversed. Reload and review the transaction again.",
+  paymentMatchReversalIdRequired: "Reload the transaction before reversing this invoice match.",
+  expenseReversalGenerationRequired: "Reload the transaction before reversing this expense.",
+  expenseApprovalAlreadyReversed:
+    "This expense approval has already been reversed. Reload and review the transaction again.",
+  paymentMatchApprovalRequired: "Review and confirm the invoice match before saving.",
+  paymentMatchApprovalAlreadyReversed:
+    "This invoice payment match has already been reversed. Reload and review the transaction again.",
+  openingOperationRequired: "Refresh your settings and save this opening balance again.",
+  openingAccountKindInvalid: "Choose a valid opening balance account type.",
 } as const;

@@ -19,7 +19,7 @@ import {
 import { createMoney, type Currency, moneyDecimal, parseMoney } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
 import { Ban, Copy, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
-import { type MouseEvent, useId, useState } from "react";
+import { type MouseEvent, useEffect, useId, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -30,7 +30,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
-import { canRecordVatOn } from "@/lib/company-capabilities";
+import { canRecordVatOn, hasCompanyPermission } from "@/lib/company-capabilities";
 import { nativeCurrencies, rescaleExactDecimalInput } from "@/lib/currencies";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
@@ -70,6 +70,9 @@ export function InvoiceDetail({
   onCancelNew: () => void;
 }) {
   const shell = useOptionalShell();
+  const canWriteInvoices = shell
+    ? hasCompanyPermission(shell.capabilities.role, "invoices.write")
+    : true;
   const lockDate = shell?.company.lockDate ?? null;
   const defaultCurrency = shell?.company.reportingCurrency ?? "GBP";
   const today = new Date().toISOString().slice(0, 10);
@@ -115,16 +118,77 @@ export function InvoiceDetail({
   const [pending, setPending] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [confirmation, setConfirmation] = useState<InvoiceRecord | null>(null);
-  const [voiding, setVoiding] = useState(false);
+  const [voidTarget, setVoidTarget] = useState<{ id: string; version: number } | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidError, setVoidError] = useState("");
   const [voidPending, setVoidPending] = useState(false);
-  const [crediting, setCrediting] = useState(false);
+  const [creditTarget, setCreditTarget] = useState<{ id: string; version: number } | null>(null);
   const [creditDate, setCreditDate] = useState(defaultCreditDate);
   const [creditReason, setCreditReason] = useState("");
   const [creditConfirmed, setCreditConfirmed] = useState(false);
   const [creditError, setCreditError] = useState("");
   const [creditPending, setCreditPending] = useState(false);
+  const canIssueNow = Boolean(
+    canWriteInvoices &&
+      !locked &&
+      record &&
+      status === "draft" &&
+      confirmation &&
+      record.id === confirmation.id &&
+      record.version === confirmation.version,
+  );
+  const canCreditNow = Boolean(
+    canWriteInvoices &&
+      record &&
+      !voided &&
+      !creditNote &&
+      (status === "issued" || status === "paid") &&
+      actions.issueCreditNote &&
+      creditTarget &&
+      record.id === creditTarget.id &&
+      record.version === creditTarget.version,
+  );
+  const canVoidNow = Boolean(
+    canWriteInvoices &&
+      !locked &&
+      record &&
+      !voided &&
+      !creditNote &&
+      status === "issued" &&
+      actions.voidInvoice &&
+      voidTarget &&
+      record.id === voidTarget.id &&
+      record.version === voidTarget.version,
+  );
+
+  // Permanently clear confirmation state and consent if the underlying invoice changes status,
+  // version, or lock eligibility so a delayed earlier snapshot can never reopen a stale dialog.
+  useEffect(() => {
+    if (confirmation && !canIssueNow) {
+      setConfirmation(null);
+    }
+  }, [confirmation, canIssueNow]);
+  useEffect(() => {
+    if (creditTarget && !canCreditNow) {
+      setCreditTarget(null);
+      setCreditConfirmed(false);
+      setCreditReason("");
+      setCreditError("");
+    }
+  }, [creditTarget, canCreditNow]);
+  const creditDateLocked = Boolean(lockDate && creditDate && isDateLocked(creditDate, lockDate));
+  useEffect(() => {
+    if (creditDateLocked && creditConfirmed) {
+      setCreditConfirmed(false);
+    }
+  }, [creditDateLocked, creditConfirmed]);
+  useEffect(() => {
+    if (voidTarget && !canVoidNow) {
+      setVoidTarget(null);
+      setVoidReason("");
+      setVoidError("");
+    }
+  }, [voidTarget, canVoidNow]);
   const currency = invoiceCurrency(invoice);
   const draftCurrency = invoiceCurrency(terms);
   const amount = parseMoney(invoice.amount, currency);
@@ -222,7 +286,7 @@ export function InvoiceDetail({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {editing && status === "draft" ? (
+          {canWriteInvoices && editing && status === "draft" ? (
             <>
               <Button disabled={pending} onClick={cancelEdits}>
                 {t("invoices.cancelEdits")}
@@ -231,7 +295,7 @@ export function InvoiceDetail({
                 {t("invoices.saveDraft")}
               </Button>
             </>
-          ) : status === "draft" ? (
+          ) : canWriteInvoices && status === "draft" ? (
             <>
               <Button
                 leadingIcon={<Pencil />}
@@ -336,7 +400,7 @@ export function InvoiceDetail({
         </Feedback>
       ) : null}
 
-      {editing && status === "draft" ? (
+      {canWriteInvoices && editing && status === "draft" ? (
         <form
           id={EDIT_FORM_ID}
           className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]"
@@ -555,7 +619,8 @@ export function InvoiceDetail({
                     {t("invoices.copyLink")}
                   </Button>
                   <p className="text-caption text-muted-foreground">{t("invoices.sharingHelp")} </p>
-                  {!creditNote &&
+                  {canWriteInvoices &&
+                  !creditNote &&
                   (status === "issued" || status === "paid") &&
                   record &&
                   (actions.issueCreditNote || (status === "issued" && actions.voidInvoice)) ? (
@@ -571,7 +636,7 @@ export function InvoiceDetail({
                             setCreditReason("");
                             setCreditConfirmed(false);
                             setCreditError("");
-                            setCrediting(true);
+                            setCreditTarget({ id: record.id, version: record.version });
                           }}
                         >
                           {t("invoices.issueCreditNote")}
@@ -586,7 +651,7 @@ export function InvoiceDetail({
                           onClick={() => {
                             setVoidReason("");
                             setVoidError("");
-                            setVoiding(true);
+                            setVoidTarget({ id: record.id, version: record.version });
                           }}
                         >
                           {t("invoices.voidInvoice")}
@@ -611,7 +676,7 @@ export function InvoiceDetail({
           {t("invoices.reloadSavedInvoice")}
         </Button>
       ) : null}
-      {confirmation ? (
+      {canIssueNow && confirmation ? (
         <InvoiceConfirmation
           companyName={companyName}
           terms={confirmation.invoice}
@@ -626,12 +691,12 @@ export function InvoiceDetail({
           }}
         />
       ) : null}
-      {crediting && record && actions.issueCreditNote ? (
+      {canCreditNow && record && actions.issueCreditNote ? (
         <Dialog
           eyebrow={companyName}
           title={t("invoices.issueCreditNoteTitle", { number: record.number ?? "" })}
           onClose={() => {
-            if (!creditPending) setCrediting(false);
+            if (!creditPending) setCreditTarget(null);
           }}
         >
           <div className="grid gap-5 p-6">
@@ -672,7 +737,7 @@ export function InvoiceDetail({
                 type="checkbox"
                 className="mt-1 accent-foreground"
                 checked={creditConfirmed}
-                disabled={creditPending}
+                disabled={creditPending || creditDateLocked}
                 onChange={(event) => setCreditConfirmed(event.currentTarget.checked)}
               />
               {t("invoices.creditNoteConsent", {
@@ -680,23 +745,43 @@ export function InvoiceDetail({
                 companyName,
               })}
             </label>
+            {creditDateLocked ? (
+              <Feedback
+                tone="warning"
+                title={t("company.lockDateBannerTitle", { date: formatDate(lockDate ?? "") })}
+              />
+            ) : null}
             {creditError ? (
               <Feedback tone="danger" title={t("invoices.creditNoteFailed")}>
                 <p>{creditError}</p>
               </Feedback>
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
-              <Button onClick={() => setCrediting(false)} disabled={creditPending}>
+              <Button onClick={() => setCreditTarget(null)} disabled={creditPending}>
                 {t("invoices.cancel")}
               </Button>
               <Button
                 variant="primary"
                 leadingIcon={<FileMinus />}
                 loading={creditPending}
-                disabled={!creditConfirmed || !creditReason.trim() || !creditDate}
+                disabled={
+                  !canCreditNow ||
+                  !creditConfirmed ||
+                  !creditReason.trim() ||
+                  !creditDate ||
+                  creditDateLocked
+                }
                 onClick={async () => {
                   const trimmed = creditReason.trim();
-                  if (!trimmed || !creditDate || !creditConfirmed || creditPending) return;
+                  if (
+                    !canCreditNow ||
+                    !trimmed ||
+                    !creditDate ||
+                    !creditConfirmed ||
+                    creditPending ||
+                    creditDateLocked
+                  )
+                    return;
                   if (!actions.issueCreditNote) return;
                   setCreditPending(true);
                   setCreditError("");
@@ -708,7 +793,7 @@ export function InvoiceDetail({
                     if ("error" in result) {
                       setCreditError(result.error);
                     } else {
-                      setCrediting(false);
+                      setCreditTarget(null);
                       setMessage(t("invoices.creditNoteIssued"));
                       onSaved(result.data);
                     }
@@ -725,12 +810,12 @@ export function InvoiceDetail({
           </div>
         </Dialog>
       ) : null}
-      {voiding && record && actions.voidInvoice ? (
+      {canVoidNow && record && actions.voidInvoice ? (
         <Dialog
           eyebrow={companyName}
           title={t("invoices.voidInvoiceTitle", { number: record.number ?? "" })}
           onClose={() => {
-            if (!voidPending) setVoiding(false);
+            if (!voidPending) setVoidTarget(null);
           }}
         >
           <div className="grid gap-5 p-6">
@@ -755,17 +840,17 @@ export function InvoiceDetail({
               </Feedback>
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
-              <Button onClick={() => setVoiding(false)} disabled={voidPending}>
+              <Button onClick={() => setVoidTarget(null)} disabled={voidPending}>
                 {t("invoices.keepInvoice")}
               </Button>
               <Button
                 variant="danger"
                 leadingIcon={<Ban />}
                 loading={voidPending}
-                disabled={!voidReason.trim()}
+                disabled={!canVoidNow || !voidReason.trim()}
                 onClick={async () => {
                   const trimmed = voidReason.trim();
-                  if (!trimmed || voidPending || !actions.voidInvoice) return;
+                  if (!canVoidNow || !trimmed || voidPending || !actions.voidInvoice) return;
                   setVoidPending(true);
                   setVoidError("");
                   try {
@@ -773,7 +858,7 @@ export function InvoiceDetail({
                     if ("error" in result) {
                       setVoidError(result.error);
                     } else {
-                      setVoiding(false);
+                      setVoidTarget(null);
                       setMessage(t("invoices.invoiceVoided"));
                       onSaved(result.data);
                     }

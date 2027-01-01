@@ -3,6 +3,8 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
+import { hasCompanyPermission } from "../../lib/company-capabilities";
+import { compareCodeUnits } from "../idempotency-key";
 import {
   normalizeManualReceiptMetadata,
   type Receipt,
@@ -10,7 +12,7 @@ import {
   type ReceiptMatchDismissal,
   type ReceiptMetadataUpdateInput,
 } from "../../lib/receipts";
-import { companyReadOnly, companyTransaction } from "../company-transaction";
+import { companyReadOnly, companyWrite } from "../company-transaction";
 import { type ReceiptBlobStore, readStoredReceiptBytes, receiptStorageKey } from "./blob-store";
 import { extractReceiptMetadata, getReceiptExtractor, type ReceiptExtractor } from "./extract";
 import { receiptFile } from "./file";
@@ -68,7 +70,8 @@ export function receiptStore(
   blobStore: ReceiptBlobStore | null = null,
   extractor: ReceiptExtractor = getReceiptExtractor(),
 ) {
-  const scoped = companyTransaction(database, unavailable);
+  const forbidden = () => new ReceiptError("validation", t("server.insufficientPermission"));
+  const write = companyWrite(database, unavailable, forbidden);
   const readOnly = companyReadOnly(database, unavailable);
 
   async function changePersonalReceiptLink(
@@ -78,7 +81,7 @@ export function receiptStore(
     expenseId: string,
     personalExpenseId: string | null,
   ): Promise<void> {
-    return scoped(userId, companyId, async (client) => {
+    return write(userId, companyId, "bookkeeping.write", async (client) => {
       const expense = await client.query(
         "SELECT id FROM personal_expense WHERE company_id = $1 AND id = $2 FOR UPDATE",
         [companyId, expenseId],
@@ -146,14 +149,21 @@ export function receiptStore(
       });
     },
     async uploadReceipt(userId: string, companyId: string, file: File): Promise<Receipt> {
+      // Verify membership and bookkeeping write permission BEFORE reading bytes or running extraction.
+      await readOnly(userId, companyId, async (_client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw forbidden();
+        }
+      });
       const { bytes, contentType, fileName } = await receiptFile(file);
       const hash = createHash("sha256").update(bytes).digest("hex");
-      const extracted = await extractReceiptMetadata(bytes, contentType, fileName, extractor);
-      const extractedJson = extracted ? JSON.stringify(extracted) : null;
 
       if (blobStore) {
-        // Check membership and existing duplicate before writing to external object storage.
-        const existing = await readOnly(userId, companyId, async (client) => {
+        // Re-check write permission and existing duplicate before running extraction or object-storage put.
+        const existing = await readOnly(userId, companyId, async (client, role) => {
+          if (!hasCompanyPermission(role, "bookkeeping.write")) {
+            throw forbidden();
+          }
           const found = await client.query<ReceiptRow>(
             `SELECT ${columns} FROM receipt WHERE company_id = $1 AND file_hash = $2`,
             [companyId, hash],
@@ -162,10 +172,13 @@ export function receiptStore(
         });
         if (existing) return receipt(existing);
 
+        const extracted = await extractReceiptMetadata(bytes, contentType, fileName, extractor);
+        const extractedJson = extracted ? JSON.stringify(extracted) : null;
+        // Content-addressed key `(companyId, sha256)`: safe to re-upload idempotently if DB commit rejects.
         const storageKey = receiptStorageKey(companyId, hash, blobStore.prefix);
         await blobStore.put(storageKey, bytes, contentType, hash);
 
-        return scoped(userId, companyId, async (client) => {
+        return write(userId, companyId, "bookkeeping.write", async (client) => {
           const inserted = await client.query<ReceiptRow>(
             `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)
              VALUES ($1,$2,$3,$4,$5,NULL,$6,$7,$8::jsonb)
@@ -193,7 +206,9 @@ export function receiptStore(
         });
       }
 
-      return scoped(userId, companyId, async (client) => {
+      const extracted = await extractReceiptMetadata(bytes, contentType, fileName, extractor);
+      const extractedJson = extracted ? JSON.stringify(extracted) : null;
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const inserted = await client.query<ReceiptRow>(
           `INSERT INTO receipt (id, company_id, file_name, content_type, file_hash, file_bytes, storage_key, uploaded_by, extracted_metadata)
            VALUES ($1,$2,$3,$4,$5,$6,NULL,$7,$8::jsonb)
@@ -243,7 +258,28 @@ export function receiptStore(
       expectedTransactionId: string | null,
       transactionId: string | null,
     ): Promise<void> {
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
+        // Global lock hierarchy: lock ALL referenced statement_transactions (level 4) — including
+        // expectedTransactionId referenced by receipt_link_event.previous_transaction_id on unlink
+        // or relink — BEFORE locking receipt (level 7) so unlinking/relinking cannot cycle with
+        // director loans + personal expenses.
+        const txIdsToLock = [
+          ...new Set(
+            [expectedTransactionId, transactionId].filter((id): id is string => id !== null),
+          ),
+        ].sort(compareCodeUnits);
+        if (txIdsToLock.length > 0) {
+          const lockedTxs = await client.query<{ id: string }>(
+            `SELECT id FROM statement_transaction
+             WHERE company_id = $1 AND id = ANY($2::text[])
+             ORDER BY id
+             FOR SHARE`,
+            [companyId, txIdsToLock],
+          );
+          if (transactionId !== null && !lockedTxs.rows.some((r) => r.id === transactionId)) {
+            throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
+          }
+        }
         const result = await client.query<{
           transaction_id: string | null;
           personal_expense_id: string | null;
@@ -258,14 +294,6 @@ export function receiptStore(
         if (row.transaction_id === transactionId) return;
         if (row.transaction_id !== expectedTransactionId)
           throw new ReceiptError("conflict", t("server.receiptLinkChanged"));
-        if (transactionId !== null) {
-          const transaction = await client.query(
-            "SELECT id FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR SHARE",
-            [companyId, transactionId],
-          );
-          if (!transaction.rowCount)
-            throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
-        }
         await client.query(
           "UPDATE receipt SET transaction_id = $3 WHERE company_id = $1 AND id = $2",
           [companyId, receiptId, transactionId],
@@ -314,11 +342,33 @@ export function receiptStore(
       }
 
       // Deterministic sorted lock ordering prevents deadlocks across concurrent batch requests.
-      const sortedPairs = [...pairs].sort((a, b) => a.receiptId.localeCompare(b.receiptId));
+      const sortedPairs = [...pairs].sort((a, b) => compareCodeUnits(a.receiptId, b.receiptId));
       const receiptIds = sortedPairs.map((pair) => pair.receiptId);
-      const transactionIds = [...seenTransactions].sort();
+      const targetTransactionIds = [...seenTransactions].sort(compareCodeUnits);
+      const allTransactionIds = [
+        ...new Set([
+          ...targetTransactionIds,
+          ...sortedPairs
+            .map((pair) => pair.expectedTransactionId)
+            .filter((id): id is string => id !== null),
+        ]),
+      ].sort(compareCodeUnits);
 
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
+        // Global lock hierarchy: lock ALL referenced statement_transactions (level 4) BEFORE receipt (level 7).
+        const lockedTxs = await client.query<{ id: string }>(
+          `SELECT id
+           FROM statement_transaction
+           WHERE company_id = $1 AND id = ANY($2::text[])
+           ORDER BY id
+           FOR SHARE`,
+          [companyId, allTransactionIds],
+        );
+        const lockedTxSet = new Set(lockedTxs.rows.map((row) => row.id));
+        if (targetTransactionIds.some((id) => !lockedTxSet.has(id))) {
+          throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
+        }
+
         const lockedReceipts = await client.query<{
           id: string;
           transaction_id: string | null;
@@ -333,18 +383,6 @@ export function receiptStore(
         );
         if (lockedReceipts.rows.length !== sortedPairs.length) {
           throw unavailable();
-        }
-
-        const lockedTxs = await client.query<{ id: string }>(
-          `SELECT id
-           FROM statement_transaction
-           WHERE company_id = $1 AND id = ANY($2::text[])
-           ORDER BY id
-           FOR SHARE`,
-          [companyId, transactionIds],
-        );
-        if (lockedTxs.rows.length !== transactionIds.length) {
-          throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
         }
 
         const receiptById = new Map(lockedReceipts.rows.map((row) => [row.id, row]));
@@ -390,12 +428,8 @@ export function receiptStore(
       if (!validId(receiptId) || !validId(transactionId)) {
         throw new ReceiptError("validation", t("server.receiptLinkSelectionRequired"));
       }
-      return scoped(userId, companyId, async (client) => {
-        const foundReceipt = await client.query(
-          "SELECT id FROM receipt WHERE company_id = $1 AND id = $2 FOR SHARE",
-          [companyId, receiptId],
-        );
-        if (!foundReceipt.rowCount) throw unavailable();
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
+        // Global lock hierarchy: lock statement_transaction (level 4) BEFORE receipt (level 7).
         const foundTx = await client.query(
           "SELECT id FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR SHARE",
           [companyId, transactionId],
@@ -403,6 +437,11 @@ export function receiptStore(
         if (!foundTx.rowCount) {
           throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
         }
+        const foundReceipt = await client.query(
+          "SELECT id FROM receipt WHERE company_id = $1 AND id = $2 FOR SHARE",
+          [companyId, receiptId],
+        );
+        if (!foundReceipt.rowCount) throw unavailable();
         await client.query(
           `INSERT INTO receipt_match_dismissal (company_id, receipt_id, transaction_id, dismissed_by)
            VALUES ($1, $2, $3, $4)
@@ -428,7 +467,7 @@ export function receiptStore(
         );
       }
 
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const updated = await client.query<ReceiptRow>(
           `UPDATE receipt
            SET extracted_metadata = $3::jsonb
@@ -452,6 +491,11 @@ export function receiptStore(
       receiptId: string,
     ): Promise<Receipt> {
       if (!validId(receiptId)) throw unavailable();
+      await readOnly(userId, companyId, async (_client, role) => {
+        if (!hasCompanyPermission(role, "bookkeeping.write")) {
+          throw forbidden();
+        }
+      });
       const { bytes, receipt: existing } = await this.readReceiptFile(userId, companyId, receiptId);
       const extracted = await extractReceiptMetadata(
         bytes,
@@ -462,7 +506,7 @@ export function receiptStore(
       if (!extracted) {
         return existing;
       }
-      return scoped(userId, companyId, async (client) => {
+      return write(userId, companyId, "bookkeeping.write", async (client) => {
         const current = await client.query<ReceiptRow>(
           `SELECT ${columns} FROM receipt WHERE company_id = $1 AND id = $2 FOR UPDATE`,
           [companyId, receiptId],

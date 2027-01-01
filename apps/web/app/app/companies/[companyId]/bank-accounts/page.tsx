@@ -32,6 +32,8 @@ function resolveOAuthNotice(
         return { tone: "danger", text: t("banking.oauthErrorAccountMismatch") };
       case "auth_failed":
         return { tone: "danger", text: t("banking.oauthErrorAuthFailed") };
+      case "insufficient_permission":
+        return { tone: "danger", text: t("banking.oauthErrorInsufficientPermission") };
       case "unsupported_accounts":
         return { tone: "warning", text: t("banking.oauthErrorUnsupportedAccounts") };
       case "config_error":
