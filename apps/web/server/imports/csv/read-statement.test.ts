@@ -1366,4 +1366,164 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/D\/C/);
   });
+
+  it("normalises full-width compound prefixes, fails closed on non-ASCII compound prefixes, recognises underscore/abbreviated directional headers, excludes ancillary fees, and blocks manual indicator mapping", () => {
+    // Full-width compound prefixes ("Ｅ£" -> EGP, "ＵＳ＄" -> USD) and non-ASCII unknown prefixes ("ABÇÐ£")
+    const fullWidthEgp = ["Date;Description;Amount (Ｅ£)", "2026-03-01;Cairo;100"].join("\n");
+    expect(inspectBankCsv(fullWidthEgp).suggested.currency).toBe("EGP");
+    expect(() =>
+      readGenericBankCsv(fullWidthEgp, {
+        accountName: "FW EGP as GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (Ｅ£)",
+      }),
+    ).toThrow(/supported currency/);
+
+    const fullWidthUsdVsCad = [
+      "Date;Description;Currency;Amount (ＵＳ＄)",
+      "2026-03-01;Toronto;CAD;100",
+    ].join("\n");
+    expect(inspectBankCsv(fullWidthUsdVsCad).suggested.currency).toBeUndefined();
+    expect(inspectBankCsv(fullWidthUsdVsCad).currencyAmbiguous).toBe(true);
+    expect(() =>
+      readGenericBankCsv(fullWidthUsdVsCad, {
+        accountName: "FW USD as CAD",
+        currency: "CAD",
+        currencyColumn: "Currency",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (ＵＳ＄)",
+      }),
+    ).toThrow(/supported currency/);
+
+    const accentedUnknownPrefix = ["Date;Description;Amount (ABÇÐ£)", "2026-03-01;Vendor;100"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(accentedUnknownPrefix).suggested.currency).toBeUndefined();
+    expect(inspectBankCsv(accentedUnknownPrefix).currencyAmbiguous).toBe(true);
+    expect(() =>
+      readGenericBankCsv(accentedUnknownPrefix, {
+        accountName: "Unknown Accented Prefix",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (ABÇÐ£)",
+      }),
+    ).toThrow(/supported currency/);
+
+    // Underscore-separated and abbreviated directional headers must auto-map as split, never reversed signed
+    for (const [debitHdr, creditHdr] of [
+      ["Amount_Debit", "Amount_Credit"],
+      ["Amount (Dr)", "Amount (Cr)"],
+    ] as const) {
+      const dirSplitCsv = [
+        `Date;Description;${debitHdr};${creditHdr}`,
+        "2026-03-01;Supplier;12;0",
+      ].join("\n");
+      const info = inspectBankCsv(dirSplitCsv);
+      expect(info.suggested).toMatchObject({
+        amountMode: "split",
+        debitColumn: debitHdr,
+        creditColumn: creditHdr,
+      });
+      expect(info.suggested.amountColumn).toBeUndefined();
+      const parsed = readGenericBankCsv(dirSplitCsv, {
+        accountName: "Directional Split",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: debitHdr,
+        creditColumn: creditHdr,
+      });
+      expect(parsed[0]?.amount).toEqual({ currency: "GBP", minorUnits: -1200n });
+    }
+
+    // Standalone directional header with underscore/abbreviation must withhold automatic signed selection
+    expect(
+      inspectBankCsv("Date;Description;Amount_Debit\n2026-03-01;Supplier;12").suggested
+        .amountColumn,
+    ).toBeUndefined();
+    expect(
+      inspectBankCsv("Date;Description;Amount (Dr)\n2026-03-01;Supplier;12").suggested.amountColumn,
+    ).toBeUndefined();
+
+    // Qualified flag/indicator columns must never replace Amount as split monetary columns
+    for (const [flagA, flagB] of [
+      ["Transaction Debit Flag", "Transaction Credit Flag"],
+      ["Transaction Debit Indicator", "Transaction Credit Indicator"],
+    ] as const) {
+      const qualFlagCsv = [
+        `Date;Description;Amount;${flagA};${flagB}`,
+        "2026-03-01;Supplier;-12;1;0",
+      ].join("\n");
+      const flagInfo = inspectBankCsv(qualFlagCsv);
+      expect(flagInfo.suggested.debitColumn).toBeUndefined();
+      expect(flagInfo.suggested.creditColumn).toBeUndefined();
+      expect(flagInfo.suggested.amountColumn).toBeUndefined();
+    }
+
+    // Ancillary debit/credit fees must never replace Amount as split columns
+    const feeCsv = [
+      "Date;Description;Amount;Card Debit Fee;Card Credit Fee",
+      "2026-03-01;Supplier;-12;1;0",
+    ].join("\n");
+    const feeInfo = inspectBankCsv(feeCsv);
+    expect(feeInfo.suggested).toMatchObject({
+      amountMode: "signed",
+      amountColumn: "Amount",
+    });
+    expect(feeInfo.suggested.debitColumn).toBeUndefined();
+    expect(
+      readGenericBankCsv(feeCsv, {
+        accountName: "Card Fee Safe",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      })[0]?.amount,
+    ).toEqual({ currency: "GBP", minorUnits: -1200n });
+
+    // Manual mapping of any direction-indicator header as signed amount or balance must be rejected
+    for (const indicatorHeader of ["Debit flag", "D/C", "Af Bij", "Transaction Debit Indicator"]) {
+      const bypassCsv = [
+        `Date;Description;Amount;${indicatorHeader}`,
+        "2026-03-01;Supplier;-12;1",
+      ].join("\n");
+      expect(() =>
+        readGenericBankCsv(bypassCsv, {
+          accountName: "Manual Signed Bypass",
+          currency: "GBP",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: indicatorHeader,
+        }),
+      ).toThrow();
+    }
+  });
 });

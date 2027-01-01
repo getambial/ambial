@@ -19,7 +19,7 @@ import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../i
 import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { StoreError } from "@/server/store-error";
-import { ensureWalletSource } from "../wallets/store";
+import { ensureWalletSource, isValidWalletProvider } from "../wallets/store";
 
 export class OpeningBalanceError extends StoreError {}
 
@@ -447,9 +447,10 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
             typeof input.walletId === "string" && input.walletId.trim()
               ? input.walletId.trim()
               : null;
-          let walletId: string;
+          let walletId: string | null = null;
           let provider: string;
           let account: string;
+          let legacyExistingRow: StoredOpeningRow | undefined;
 
           if (requestedWalletId) {
             const walletRes = await client.query<{
@@ -483,42 +484,77 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
             if (!provider || !account) {
               throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
             }
-            walletId = await ensureWalletSource(client, companyId, {
-              provider,
-              accountName: account,
-              currency: input.currency,
-            });
+            if (isValidWalletProvider(provider)) {
+              walletId = await ensureWalletSource(client, companyId, {
+                provider,
+                accountName: account,
+                currency: input.currency,
+              });
+            } else {
+              // Preserve correction and idempotent-retry support for pre-0041 opening balances
+              // carrying legacy non-slug provider labels, while still rejecting new invalid slugs.
+              const legacyRes = await client.query<StoredOpeningRow>(
+                `SELECT id, NULL::text AS wallet_id, account_kind, provider, account, payer_user_id,
+                        party_id, currency, minor_units::text, as_of_date::text, revision
+                 FROM company_opening_balance
+                 WHERE company_id = $1
+                   AND account_kind = 'wallet'
+                   AND provider = $2
+                   AND account = $3
+                   AND currency = $4
+                 FOR UPDATE`,
+                [companyId, provider, account, input.currency],
+              );
+              legacyExistingRow = legacyRes.rows[0];
+              if (!legacyExistingRow) {
+                throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
+              }
+            }
           }
 
-          const walletFingerprint = JSON.stringify({
-            accountKind: "wallet",
-            walletId,
-            currency: input.currency,
-            minorUnits: parsed.minorUnits.toString(),
-            asOfDate: input.asOfDate,
-            expectedId,
-            expectedRevision,
-          });
-          const existingWallet = await client.query<StoredOpeningRow>(
-            `SELECT o.id, ws.wallet_id, o.account_kind, o.provider, o.account, o.payer_user_id,
-                    o.party_id, o.currency, o.minor_units::text, o.as_of_date::text, o.revision
-             FROM company_opening_balance o
-             JOIN wallet_source ws
-               ON ws.company_id = o.company_id
-              AND ws.provider = o.provider
-              AND ws.account_name = o.account
-              AND ws.currency = o.currency
-             WHERE o.company_id = $1
-               AND o.account_kind = 'wallet'
-               AND ws.wallet_id = $2
-             FOR UPDATE OF o`,
-            [companyId, walletId],
-          );
-          const currentWallet = existingWallet.rows[0];
+          const walletFingerprint = walletId
+            ? JSON.stringify({
+                accountKind: "wallet",
+                walletId,
+                currency: input.currency,
+                minorUnits: parsed.minorUnits.toString(),
+                asOfDate: input.asOfDate,
+                expectedId,
+                expectedRevision,
+              })
+            : JSON.stringify({
+                accountKind: "wallet",
+                provider,
+                account,
+                currency: input.currency,
+                minorUnits: parsed.minorUnits.toString(),
+                asOfDate: input.asOfDate,
+                expectedId,
+                expectedRevision,
+              });
+          let currentWallet: StoredOpeningRow | undefined = legacyExistingRow;
+          if (walletId) {
+            const existingWallet = await client.query<StoredOpeningRow>(
+              `SELECT o.id, ws.wallet_id, o.account_kind, o.provider, o.account, o.payer_user_id,
+                      o.party_id, o.currency, o.minor_units::text, o.as_of_date::text, o.revision
+               FROM company_opening_balance o
+               JOIN wallet_source ws
+                 ON ws.company_id = o.company_id
+                AND ws.provider = o.provider
+                AND ws.account_name = o.account
+                AND ws.currency = o.currency
+               WHERE o.company_id = $1
+                 AND o.account_kind = 'wallet'
+                 AND ws.wallet_id = $2
+               FOR UPDATE OF o`,
+              [companyId, walletId],
+            );
+            currentWallet = existingWallet.rows[0];
+          }
           const replayedWallet = await resolveDurableOperationReceipt(
             walletFingerprint,
             currentWallet,
-            walletId,
+            walletId ?? undefined,
           );
           if (replayedWallet) {
             return mapRow(
@@ -609,7 +645,7 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
           const racedReplay = await resolveDurableOperationReceipt(
             walletFingerprint,
             winner,
-            walletId,
+            walletId ?? undefined,
           );
           if (racedReplay) {
             return mapRow({ ...racedReplay.row, wallet_id: walletId }, racedReplay.snapshotVersion);

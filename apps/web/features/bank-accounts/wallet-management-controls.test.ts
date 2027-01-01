@@ -459,5 +459,45 @@ describe("wallet disambiguation in Transactions and Opening balances", () => {
     );
     expect(afterRemoveBal.mapping.currency).toBe("EUR");
     expect(afterRemoveBal.currencyAmbiguous).toBe(false);
+
+    // Removing Balance (USD) when Amount ($) is paired with Currency=USD retains compatible USD
+    const compatDollarInspect = inspectBankCsv(
+      "Date;Description;Amount ($);Currency;Balance (USD)\n2026-03-01;Supplier;100;USD;100",
+    );
+    expect(compatDollarInspect.suggested.currency).toBe("USD");
+    const compatDollarInit = initialCsvMapping("usd.csv", compatDollarInspect, "GBP");
+    const afterRemoveUsdBal = applyCsvMappingChange(
+      compatDollarInit,
+      "balanceColumn",
+      "",
+      compatDollarInspect,
+      false,
+      "GBP",
+      false,
+    );
+    expect(afterRemoveUsdBal.mapping.currency).toBe("USD");
+    expect(afterRemoveUsdBal.currencyAmbiguous).toBe(false);
+    expect(isCsvMappingReady(afterRemoveUsdBal.mapping)).toBe(true);
+
+    // Removing malformed Balance (EUR) ("1€2") alongside Currency=EUR resolves to EUR instead of GBP
+    const malformedBalInspect = inspectBankCsv(
+      "Date;Description;Amount;Currency;Balance (EUR)\n2026-03-01;Supplier;100;EUR;1€2",
+    );
+    expect(malformedBalInspect.currencyAmbiguous).toBe(true);
+    expect(malformedBalInspect.detectedCurrencyColumnValue).toBe("EUR");
+    const malformedBalInit = initialCsvMapping("bad-bal.csv", malformedBalInspect, "GBP");
+    expect(malformedBalInit.currency).toBe("");
+    const afterRemoveMalformedBal = applyCsvMappingChange(
+      malformedBalInit,
+      "balanceColumn",
+      "",
+      malformedBalInspect,
+      false,
+      "GBP",
+      true,
+    );
+    expect(afterRemoveMalformedBal.mapping.currency).toBe("EUR");
+    expect(afterRemoveMalformedBal.currencyAmbiguous).toBe(false);
+    expect(isCsvMappingReady(afterRemoveMalformedBal.mapping)).toBe(true);
   });
 });

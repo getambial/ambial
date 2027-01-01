@@ -245,7 +245,6 @@ export function StatementImport({
     const seq = ++requestSeq.current;
     setError("");
     setPending("preview");
-    const preservedAccountName = mapping?.accountName;
     try {
       const form = new FormData();
       form.set("file", file);
@@ -259,10 +258,13 @@ export function StatementImport({
       } else {
         setInspection(inspected.data);
         const nextMapping = initialCsvMapping(file.name, inspected.data, defaultCurrency);
-        setMapping({
-          ...nextMapping,
-          ...(preservedAccountName ? { accountName: preservedAccountName } : {}),
-          delimiter: nextDelimiter,
+        setMapping((current) => {
+          const latestAccountName = current?.accountName;
+          return {
+            ...nextMapping,
+            ...(latestAccountName ? { accountName: latestAccountName } : {}),
+            delimiter: nextDelimiter,
+          };
         });
         setCurrencyTouchedByUser(false);
         setCurrencyAmbiguous(Boolean(inspected.data.currencyAmbiguous));

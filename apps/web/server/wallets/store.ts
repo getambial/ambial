@@ -14,7 +14,7 @@ export class WalletStoreError extends StoreError {}
 
 const PROVIDER_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-function validProvider(value: unknown): value is string {
+export function isValidWalletProvider(value: unknown): value is string {
   return (
     typeof value === "string" && value.length > 0 && value.length <= 64 && PROVIDER_SLUG.test(value)
   );
@@ -47,7 +47,7 @@ export async function ensureWalletSource(
   const provider = source.provider.trim();
   const accountName = source.accountName.trim();
   const currency = source.currency;
-  if (!validProvider(provider) || !accountName || !isCurrency(currency)) {
+  if (!isValidWalletProvider(provider) || !accountName || !isCurrency(currency)) {
     throw new WalletStoreError("validation", "Wallet source details are invalid.");
   }
 
@@ -197,7 +197,12 @@ export function walletStore(database: Pool) {
       const provider = typeof input?.provider === "string" ? input.provider.trim() : "";
       const accountName = typeof input?.accountName === "string" ? input.accountName.trim() : "";
       const currency = input?.currency;
-      if (!targetWalletId || !validProvider(provider) || !accountName || !isCurrency(currency)) {
+      if (
+        !targetWalletId ||
+        !isValidWalletProvider(provider) ||
+        !accountName ||
+        !isCurrency(currency)
+      ) {
         throw new WalletStoreError("validation", "Wallet link details are invalid.");
       }
 

@@ -212,3 +212,93 @@ it("keeps the last successfully inspected delimiter when reinspecting with a dif
   await screen.findByText("This CSV file needs a header row with at least two columns.");
   expect(delimiterSelect.value).toBe("auto");
 });
+
+it("disables column mapper edits during delimiter reinspection and preserves the latest wallet name", async () => {
+  const company = { id: "studio", name: "Example Studio" };
+  type InspectData = {
+    data: {
+      isRevolut: false;
+      detectedDelimiter: ";";
+      headers: string[];
+      sampleRows: string[][];
+      suggested: Partial<CsvColumnMapping>;
+    };
+  };
+  const deferred = { resolve: null as ((value: InspectData) => void) | null };
+  const inspect = vi.fn(async (form: FormData) => {
+    if (form.get("delimiter") === ";") {
+      return await new Promise<InspectData>((resolve) => {
+        deferred.resolve = resolve;
+      });
+    }
+    return {
+      data: {
+        isRevolut: false,
+        detectedDelimiter: "," as const,
+        headers: ["Date", "Description", "Amount (GBP)"],
+        sampleRows: [["2026-04-01", "Coffee", "-3.50"]],
+        suggested: {
+          currency: "GBP" as const,
+          delimiter: "auto" as const,
+          dateColumn: "Date",
+          dateFormat: "iso" as const,
+          descriptionColumn: "Description",
+          amountMode: "signed" as const,
+          amountColumn: "Amount (GBP)",
+        },
+      },
+    };
+  });
+
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <StatementImport
+        companyId={company.id}
+        companyName={company.name}
+        actions={{
+          inspect,
+          preview: vi.fn(),
+          confirm: vi.fn(),
+          previewCsv: vi.fn(),
+          confirmCsv: vi.fn(),
+        }}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.change(screen.getByLabelText("Statement file"), {
+    target: {
+      files: [new File(["Date;Description;Amount (GBP)\n2026-04-01;Coffee;-3.50"], "bank.csv")],
+    },
+  });
+  await screen.findByText("Map CSV columns");
+
+  const accountInput = screen.getByLabelText("Account / wallet name") as HTMLInputElement;
+  fireEvent.change(accountInput, { target: { value: "Treasury EUR" } });
+  const delimiterSelect = screen.getByLabelText("Column delimiter") as HTMLSelectElement;
+  fireEvent.change(delimiterSelect, { target: { value: ";" } });
+
+  expect(accountInput.disabled).toBe(true);
+  deferred.resolve?.({
+    data: {
+      isRevolut: false,
+      detectedDelimiter: ";",
+      headers: ["Date", "Description", "Amount (GBP)"],
+      sampleRows: [["2026-04-01", "Coffee", "-3.50"]],
+      suggested: {
+        currency: "GBP",
+        delimiter: ";",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (GBP)",
+      },
+    },
+  });
+
+  await vi.waitFor(() => {
+    expect(accountInput.disabled).toBe(false);
+  });
+  expect(accountInput.value).toBe("Treasury EUR");
+});

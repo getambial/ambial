@@ -105,6 +105,24 @@ SELECT company_id, wallet_id, provider, account_name, currency
 FROM prepared
 ON CONFLICT (company_id, provider, account_name, currency) DO NOTHING;
 
+-- Reconcile completed pre-0041 wallet opening-balance operation fingerprints to canonical
+-- walletId identity so identical in-flight retries succeed after upgrading to 0041 while
+-- preserving revision, amount, date, and wallet checks (legacy non-slug providers retain
+-- their original provider/account fingerprint).
+UPDATE company_opening_balance_operation op
+SET request_fingerprint =
+  (op.request_fingerprint - 'provider' - 'account')
+  || jsonb_build_object('walletId', ws.wallet_id)
+FROM wallet_source ws
+WHERE op.request_fingerprint->>'accountKind' = 'wallet'
+  AND op.request_fingerprint ? 'provider'
+  AND op.request_fingerprint ? 'account'
+  AND NOT (op.request_fingerprint ? 'walletId')
+  AND ws.company_id = op.company_id
+  AND ws.provider = op.request_fingerprint->>'provider'
+  AND ws.account_name = op.request_fingerprint->>'account'
+  AND ws.currency = op.request_fingerprint->>'currency';
+
 -- 4. Preserve historical active intervals for synced bank accounts across removal and rediscovery
 --    so historical Balance Sheet coverage on dates inside a removal gap is never rewritten.
 ALTER TABLE bank_connection_account

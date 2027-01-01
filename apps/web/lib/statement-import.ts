@@ -180,6 +180,8 @@ export type CsvColumnMapping = {
 
 export type CsvColumnCurrencyEvidence = {
   currency?: Currency;
+  /** Currencies compatible with the column's observed symbols/codes (e.g. "$" -> USD/CAD/...). */
+  compatibleCurrencies?: Currency[];
   ambiguous?: boolean;
 };
 

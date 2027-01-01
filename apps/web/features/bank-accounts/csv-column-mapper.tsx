@@ -118,26 +118,60 @@ function evaluateActiveMonetaryCurrency(
       : [next.amountColumn, next.balanceColumn]
   ).filter((col): col is string => Boolean(col));
 
-  const currencies = new Set<Currency>();
-  let ambiguous = false;
+  const explicitCurrencies = new Set<Currency>();
+  let allowedIntersection: Set<Currency> | undefined;
+  let hardAmbiguous = false;
+  let sawAnyAmbiguous = false;
   for (const col of activeCols) {
     const info = evidenceMap[col];
     if (!info) continue;
-    if (info.ambiguous) ambiguous = true;
-    if (info.currency) currencies.add(info.currency);
+    if (info.ambiguous) {
+      sawAnyAmbiguous = true;
+      if (!info.compatibleCurrencies || info.compatibleCurrencies.length === 0) {
+        hardAmbiguous = true;
+      }
+    }
+    if (info.currency) explicitCurrencies.add(info.currency);
+    if (info.compatibleCurrencies && info.compatibleCurrencies.length > 0) {
+      const colSet = new Set<Currency>(info.compatibleCurrencies);
+      if (allowedIntersection === undefined) {
+        allowedIntersection = colSet;
+      } else {
+        const nextAllowed = new Set<Currency>();
+        for (const code of allowedIntersection) {
+          if (colSet.has(code)) nextAllowed.add(code);
+        }
+        allowedIntersection = nextAllowed;
+      }
+    }
+  }
+  if (hardAmbiguous) {
+    return { currency: "", currencyAmbiguous: true };
   }
   if (currencyColCurrency) {
-    if (ambiguous) return { currency: "", currencyAmbiguous: true };
-    if (currencies.size > 0 && [...currencies].some((code) => code !== currencyColCurrency)) {
+    if (
+      explicitCurrencies.size > 0 &&
+      [...explicitCurrencies].some((code) => code !== currencyColCurrency)
+    ) {
+      return { currency: "", currencyAmbiguous: true };
+    }
+    if (allowedIntersection && !allowedIntersection.has(currencyColCurrency)) {
       return { currency: "", currencyAmbiguous: true };
     }
     return { currency: currencyColCurrency, currencyAmbiguous: false };
   }
-  if (ambiguous || currencies.size > 1) {
+  if (explicitCurrencies.size > 1) {
     return { currency: "", currencyAmbiguous: true };
   }
-  if (currencies.size === 1) {
-    return { currency: [...currencies][0] ?? defaultCurrency, currencyAmbiguous: false };
+  if (explicitCurrencies.size === 1) {
+    const only = [...explicitCurrencies][0];
+    if (!only || (allowedIntersection && !allowedIntersection.has(only))) {
+      return { currency: "", currencyAmbiguous: true };
+    }
+    return { currency: only, currencyAmbiguous: false };
+  }
+  if (sawAnyAmbiguous) {
+    return { currency: "", currencyAmbiguous: true };
   }
   return { currency: defaultCurrency, currencyAmbiguous: false };
 }
@@ -239,6 +273,7 @@ export function CsvColumnMapper({
           label={t("banking.walletName")}
           placeholder={t("banking.walletNamePlaceholder")}
           maxLength={80}
+          disabled={pending}
           value={mapping.accountName}
           onChange={(event) => onChange("accountName", event.currentTarget.value)}
         />
@@ -249,7 +284,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-currency`}
             value={mapping.currency}
-            disabled={hasCurrencyColumn}
+            disabled={pending || hasCurrencyColumn}
             onChange={(event) => onChange("currency", event.currentTarget.value as Currency | "")}
           >
             {!mapping.currency || showAmbiguous ? (
@@ -302,6 +337,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-number-format`}
             value={mapping.numberFormat ?? "auto"}
+            disabled={pending}
             onChange={(event) =>
               onChange("numberFormat", event.currentTarget.value as CsvNumberFormat)
             }
@@ -318,6 +354,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-date`}
             value={mapping.dateColumn}
+            disabled={pending}
             onChange={(event) => onChange("dateColumn", event.currentTarget.value)}
           >
             <option value="">{t("banking.chooseColumn")}</option>
@@ -335,6 +372,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-date-format`}
             value={mapping.dateFormat}
+            disabled={pending}
             onChange={(event) => onChange("dateFormat", event.currentTarget.value as CsvDateFormat)}
           >
             <option value="auto">{t("banking.dateFormatAuto")}</option>
@@ -351,6 +389,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-desc`}
             value={mapping.descriptionColumn}
+            disabled={pending}
             onChange={(event) => onChange("descriptionColumn", event.currentTarget.value)}
           >
             <option value="">{t("banking.chooseColumn")}</option>
@@ -368,6 +407,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-ref`}
             value={mapping.referenceColumn ?? ""}
+            disabled={pending}
             onChange={(event) => onChange("referenceColumn", event.currentTarget.value)}
           >
             <option value="">{t("banking.notMapped")}</option>
@@ -385,6 +425,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-amount-mode`}
             value={mapping.amountMode}
+            disabled={pending}
             onChange={(event) => onChange("amountMode", event.currentTarget.value as CsvAmountMode)}
           >
             <option value="signed">{t("banking.amountFormatSigned")}</option>
@@ -399,6 +440,7 @@ export function CsvColumnMapper({
             <NativeSelect
               id={`${idPrefix}-amount`}
               value={mapping.amountColumn ?? ""}
+              disabled={pending}
               onChange={(event) => onChange("amountColumn", event.currentTarget.value)}
             >
               <option value="">{t("banking.chooseColumn")}</option>
@@ -418,6 +460,7 @@ export function CsvColumnMapper({
               <NativeSelect
                 id={`${idPrefix}-debit`}
                 value={mapping.debitColumn ?? ""}
+                disabled={pending}
                 onChange={(event) => onChange("debitColumn", event.currentTarget.value)}
               >
                 <option value="">{t("banking.chooseColumn")}</option>
@@ -435,6 +478,7 @@ export function CsvColumnMapper({
               <NativeSelect
                 id={`${idPrefix}-credit`}
                 value={mapping.creditColumn ?? ""}
+                disabled={pending}
                 onChange={(event) => onChange("creditColumn", event.currentTarget.value)}
               >
                 <option value="">{t("banking.chooseColumn")}</option>
@@ -454,6 +498,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-currency-col`}
             value={mapping.currencyColumn ?? ""}
+            disabled={pending}
             onChange={(event) => onChange("currencyColumn", event.currentTarget.value)}
           >
             <option value="">{t("banking.notMapped")}</option>
@@ -471,6 +516,7 @@ export function CsvColumnMapper({
           <NativeSelect
             id={`${idPrefix}-balance`}
             value={mapping.balanceColumn ?? ""}
+            disabled={pending}
             onChange={(event) => onChange("balanceColumn", event.currentTarget.value)}
           >
             <option value="">{t("banking.notMapped")}</option>

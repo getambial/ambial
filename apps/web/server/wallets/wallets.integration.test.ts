@@ -1810,6 +1810,9 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
       const legacyUser = randomUUID();
       const legacyCompany = randomUUID();
       const legacyOpeningId = randomUUID();
+      const legacyOpId = randomUUID();
+      const csvOpeningId = randomUUID();
+      const csvOpId = randomUUID();
       await upgradeDb.query(
         'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
         [legacyUser, "Legacy Owner", `legacy-${legacyUser}@example.test`],
@@ -1821,30 +1824,170 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
         "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
         [legacyCompany, legacyUser],
       );
+      // 1. Pre-0041 opening balance with legacy non-slug provider label + completed operation receipt
       await upgradeDb.query(
         `INSERT INTO company_opening_balance (
            id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by
          ) VALUES ($1, $2, 'wallet', 'Bank A', 'Legacy Main', 'GBP', 50000, '2026-01-01'::date, $3)`,
         [legacyOpeningId, legacyCompany, legacyUser],
       );
+      await upgradeDb.query(
+        `INSERT INTO company_opening_balance_operation (
+           company_id, recorded_by, operation_id, request_fingerprint, balance_id, resulting_revision, snapshot_version
+         ) VALUES ($1, $2, $3, $4::jsonb, $5, 1, 1)`,
+        [
+          legacyCompany,
+          legacyUser,
+          legacyOpId,
+          JSON.stringify({
+            accountKind: "wallet",
+            provider: "Bank A",
+            account: "Legacy Main",
+            currency: "GBP",
+            minorUnits: "50000",
+            asOfDate: "2026-01-01",
+            expectedId: null,
+            expectedRevision: null,
+          }),
+          legacyOpeningId,
+        ],
+      );
+      // 2. Pre-0041 ordinary CSV opening balance + completed operation receipt (old provider/account fingerprint)
+      await upgradeDb.query(
+        `INSERT INTO company_opening_balance (
+           id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by
+         ) VALUES ($1, $2, 'wallet', 'csv', 'Operating', 'GBP', 25000, '2026-01-01'::date, $3)`,
+        [csvOpeningId, legacyCompany, legacyUser],
+      );
+      await upgradeDb.query(
+        `INSERT INTO company_opening_balance_operation (
+           company_id, recorded_by, operation_id, request_fingerprint, balance_id, resulting_revision, snapshot_version
+         ) VALUES ($1, $2, $3, $4::jsonb, $5, 1, 2)`,
+        [
+          legacyCompany,
+          legacyUser,
+          csvOpId,
+          JSON.stringify({
+            accountKind: "wallet",
+            provider: "csv",
+            account: "Operating",
+            currency: "GBP",
+            minorUnits: "25000",
+            asOfDate: "2026-01-01",
+            expectedId: null,
+            expectedRevision: null,
+          }),
+          csvOpeningId,
+        ],
+      );
 
       // Applying migration 0041 must succeed without violating wallet_source_provider_check
       await migrate(upgradeDb);
 
-      const loaded = await openingBalanceStore(upgradeDb).loadOpeningBalances(
-        legacyUser,
-        legacyCompany,
+      const obStore = openingBalanceStore(upgradeDb);
+      const loaded = await obStore.loadOpeningBalances(legacyUser, legacyCompany);
+      expect(loaded.balances).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: legacyOpeningId,
+            accountKind: "wallet",
+            provider: "Bank A",
+            account: "Legacy Main",
+            currency: "GBP",
+            amount: { currency: "GBP", minorUnits: "50000" },
+            revision: 1,
+          }),
+          expect.objectContaining({
+            id: csvOpeningId,
+            walletId: expect.any(String),
+            accountKind: "wallet",
+            provider: "csv",
+            account: "Operating",
+            currency: "GBP",
+            amount: { currency: "GBP", minorUnits: "25000" },
+            revision: 1,
+          }),
+        ]),
       );
-      expect(loaded.balances).toEqual([
-        expect.objectContaining({
-          id: legacyOpeningId,
+
+      // Pre-0041 identical retry for ordinary `csv` provider must succeed post-0041
+      const replayedCsv = await obStore.saveOpeningBalance(legacyUser, legacyCompany, {
+        accountKind: "wallet",
+        provider: "csv",
+        account: "Operating",
+        currency: "GBP",
+        asOfDate: "2026-01-01",
+        amount: "250.00",
+        operationId: csvOpId,
+      });
+      expect(replayedCsv).toMatchObject({
+        id: csvOpeningId,
+        revision: 1,
+        amount: { currency: "GBP", minorUnits: "25000" },
+      });
+
+      // Pre-0041 retry with mutated amount must still fail closed with conflict
+      await expect(
+        obStore.saveOpeningBalance(legacyUser, legacyCompany, {
           accountKind: "wallet",
-          provider: "Bank A",
-          account: "Legacy Main",
+          provider: "csv",
+          account: "Operating",
           currency: "GBP",
-          amount: { currency: "GBP", minorUnits: "50000" },
+          asOfDate: "2026-01-01",
+          amount: "999.00",
+          operationId: csvOpId,
         }),
-      ]);
+      ).rejects.toMatchObject({ code: "conflict" });
+
+      // Pre-0041 identical retry for legacy non-slug provider must succeed post-0041
+      const replayedLegacy = await obStore.saveOpeningBalance(legacyUser, legacyCompany, {
+        accountKind: "wallet",
+        provider: "Bank A",
+        account: "Legacy Main",
+        currency: "GBP",
+        asOfDate: "2026-01-01",
+        amount: "500.00",
+        operationId: legacyOpId,
+      });
+      expect(replayedLegacy).toMatchObject({
+        id: legacyOpeningId,
+        provider: "Bank A",
+        revision: 1,
+      });
+
+      // Correcting a preserved legacy non-slug opening balance using its returned ID and revision must succeed
+      const correctionOpId = randomUUID();
+      const correctedLegacy = await obStore.saveOpeningBalance(legacyUser, legacyCompany, {
+        accountKind: "wallet",
+        provider: "Bank A",
+        account: "Legacy Main",
+        currency: "GBP",
+        asOfDate: "2026-01-01",
+        amount: "650.00",
+        expectedId: legacyOpeningId,
+        expectedRevision: 1,
+        operationId: correctionOpId,
+      });
+      expect(correctedLegacy).toMatchObject({
+        id: legacyOpeningId,
+        provider: "Bank A",
+        account: "Legacy Main",
+        amount: { currency: "GBP", minorUnits: "65000" },
+        revision: 2,
+      });
+
+      // Brand-new opening balance with invalid non-slug provider must still be rejected
+      await expect(
+        obStore.saveOpeningBalance(legacyUser, legacyCompany, {
+          accountKind: "wallet",
+          provider: "Bank B",
+          account: "New Invalid",
+          currency: "GBP",
+          asOfDate: "2026-01-01",
+          amount: "100.00",
+          operationId: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
     } finally {
       await upgradeDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
