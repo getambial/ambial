@@ -8,6 +8,13 @@ export const ECMA_TRIM_CHARS =
   " \t\n\r\v\f\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
 
 /**
+ * Maximum trimmed length for idempotency keys stored in receipt tables introduced in migration 0040
+ * (`director_loan_advance_approval`, `company_opening_balance_operation`,
+ * `statement_expense_approval`, and `invoice_payment_match_approval`).
+ */
+export const MAX_NEW_RECEIPT_KEY_LENGTH = 120;
+
+/**
  * Validates an external approval or operation idempotency key verbatim (without mutating
  * whitespace) so historical pre-upgrade keys preserve exact identity and never collide.
  * Rejects blank strings, unpaired UTF-16 surrogates (via `isWellFormed()`), and NUL bytes so
@@ -25,11 +32,17 @@ export function validateIdempotencyKey(value: unknown, maxLength?: number): stri
 }
 
 /**
- * Validates and trims an idempotency key for stores that have always persisted trimmed keys.
+ * Validates and trims an idempotency key to its canonical form, enforcing `maxLength` against
+ * the trimmed key length to match PostgreSQL `length(btrim(...))` constraints.
  */
 export function normalizeTrimmedIdempotencyKey(value: unknown, maxLength?: number): string | null {
-  const valid = validateIdempotencyKey(value, maxLength);
-  return valid ? valid.trim() : null;
+  const valid = validateIdempotencyKey(value);
+  if (!valid) return null;
+  const trimmed = valid.trim();
+  if (maxLength !== undefined && trimmed.length > maxLength) {
+    return null;
+  }
+  return trimmed;
 }
 
 /** Strict locale-independent UTF-16 code-unit comparator (total order over well-formed strings). */

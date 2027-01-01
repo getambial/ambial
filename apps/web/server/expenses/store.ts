@@ -15,7 +15,7 @@ import type {
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
-import { validateIdempotencyKey } from "../idempotency-key";
+import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -77,7 +77,10 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       input: RecordExpenseInput,
     ): Promise<ApprovedExpense> {
       return write(userId, companyId, "bookkeeping.write", async (client, role) => {
-        const approvalId = validateIdempotencyKey(input?.approvalId);
+        const approvalId = normalizeTrimmedIdempotencyKey(
+          input?.approvalId,
+          MAX_NEW_RECEIPT_KEY_LENGTH,
+        );
         if (!approvalId) {
           throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
         }

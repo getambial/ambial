@@ -6,7 +6,7 @@ import type { PoolClient } from "pg";
 import type { CompanyRole } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { RecordExpensesInput } from "../../lib/expenses";
-import { compareCodeUnits, ECMA_TRIM_CHARS, validateIdempotencyKey } from "../idempotency-key";
+import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import {
@@ -16,6 +16,7 @@ import {
   insertExpense,
   validateExpenseDetails,
 } from "./approval";
+import { claimBatchExpenseApproval } from "./batch-approval";
 
 export async function recordExpenses(
   client: PoolClient,
@@ -28,7 +29,6 @@ export async function recordExpenses(
   const rawApprovalId = validateIdempotencyKey(input?.approvalId);
   if (!rawApprovalId)
     throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
-  const canonicalApprovalId = rawApprovalId.trim();
   const expenseDescription = validateExpenseDetails(input);
   if (
     !Array.isArray(input.transactions) ||
@@ -59,30 +59,15 @@ export async function recordExpenses(
     expenseDescription,
     ...(vatRateId ? { vatRateId } : {}),
   });
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-    JSON.stringify(["batch-expense", companyId, userId, canonicalApprovalId]),
-  ]);
-  const existingReceipts = await client.query<{ approval_id: string; matches: boolean }>(
-    `SELECT approval_id, confirmation = $5::jsonb AS matches
-     FROM statement_expense_batch_approval
-     WHERE company_id = $1 AND approved_by = $2
-       AND (approval_id = $3 OR btrim(approval_id, $6) = $4)`,
-    [companyId, userId, rawApprovalId, canonicalApprovalId, confirmation, ECMA_TRIM_CHARS],
+  const claim = await claimBatchExpenseApproval(
+    client,
+    companyId,
+    userId,
+    rawApprovalId,
+    confirmation,
   );
-  if (existingReceipts.rows.length > 0) {
-    const exact = existingReceipts.rows.find((row) => row.approval_id === rawApprovalId);
-    const matched =
-      exact ?? (existingReceipts.rows.length === 1 ? existingReceipts.rows[0] : undefined);
-    if (!matched?.matches) {
-      throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
-    }
-    return;
-  }
-  const receipt = await client.query(
-    "INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id",
-    [companyId, userId, canonicalApprovalId, confirmation],
-  );
-  if (!receipt.rowCount) {
+  if (claim === "replay") return;
+  if (claim === "conflict") {
     throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
   }
   const lockDate = await readCompanyLockDate(client, companyId);

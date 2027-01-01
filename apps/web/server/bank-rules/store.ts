@@ -26,7 +26,8 @@ import {
   insertExpense,
   validateExpenseDetails,
 } from "../expenses/approval";
-import { compareCodeUnits, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
+import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
+import { claimBatchExpenseApproval } from "../expenses/batch-approval";
 import { findActiveClassification } from "../imports/classification-guard";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -461,8 +462,8 @@ export function bankRuleStore(database: Pool) {
       companyId: string,
       input: ApplyBankRuleBatchInput,
     ): Promise<{ recordedCount: number }> {
-      const approvalId = normalizeTrimmedIdempotencyKey(input?.approvalId);
-      if (!approvalId) {
+      const rawApprovalId = validateIdempotencyKey(input?.approvalId);
+      if (!rawApprovalId) {
         throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
       }
       if (
@@ -526,24 +527,18 @@ export function bankRuleStore(database: Pool) {
 
       try {
         return await write(userId, companyId, "bookkeeping.write", async (client, role) => {
-          const receipt = await client.query(
-            `INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation)
-             VALUES ($1, $2, $3, $4::jsonb)
-             ON CONFLICT DO NOTHING
-             RETURNING approval_id`,
-            [companyId, userId, approvalId, confirmation],
+          const claim = await claimBatchExpenseApproval(
+            client,
+            companyId,
+            userId,
+            rawApprovalId,
+            confirmation,
           );
-          if (!receipt.rowCount) {
-            const previous = await client.query<{ matches: boolean }>(
-              `SELECT confirmation = $4::jsonb AS matches
-               FROM statement_expense_batch_approval
-               WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
-              [companyId, userId, approvalId, confirmation],
-            );
-            if (!previous.rows[0]?.matches) {
-              throw new BankRuleError("conflict", t("server.expenseApprovalConflict"));
-            }
+          if (claim === "replay") {
             return { recordedCount: items.length };
+          }
+          if (claim === "conflict") {
+            throw new BankRuleError("conflict", t("server.expenseApprovalConflict"));
           }
 
           const lockDate = await readCompanyLockDate(client, companyId);

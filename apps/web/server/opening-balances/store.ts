@@ -13,7 +13,7 @@ import type {
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
-import { validateIdempotencyKey } from "../idempotency-key";
+import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
 import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { StoreError } from "@/server/store-error";
@@ -261,7 +261,10 @@ export function openingBalanceStore(database: Pool) {
           throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }
 
-        const operationId = validateIdempotencyKey(input.operationId);
+        const operationId = normalizeTrimmedIdempotencyKey(
+          input.operationId,
+          MAX_NEW_RECEIPT_KEY_LENGTH,
+        );
         if (!operationId) {
           throw new OpeningBalanceError("validation", t("server.openingOperationRequired"));
         }

@@ -206,11 +206,22 @@ export function CategoryChangeDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
-  const liveRowIds = new Set(currentRows.map((row) => row.id));
+  const liveRowsById = new Map(currentRows.map((row) => [row.id, row]));
   const selectionInvalidated =
-    rows.some((row) => isDateLocked(row.completedDate, lockDate)) ||
     rows.length !== currentRows.length ||
-    rows.some((row) => !liveRowIds.has(row.id));
+    rows.some((row) => {
+      const live = liveRowsById.get(row.id);
+      return (
+        !live ||
+        isDateLocked(row.completedDate, lockDate) ||
+        isDateLocked(live.completedDate, lockDate) ||
+        live.evidenceHash !== row.evidenceHash ||
+        live.expenseCategory !== row.expenseCategory ||
+        live.expenseCategoryName !== row.expenseCategoryName ||
+        live.expenseCategoryRevision !== row.expenseCategoryRevision ||
+        live.expenseApprovalGeneration !== row.expenseApprovalGeneration
+      );
+    });
   const blocked = stale || selectionInvalidated;
   const totals = expenseTotals(rows);
   async function change() {

@@ -208,7 +208,7 @@ it("blocks stale category changes until reload and disables no-op bulk selection
   ui.unmount();
 });
 
-it("freezes the reviewed rows and target category if props refresh mid-confirmation", async () => {
+it("freezes the target category if parent selection changes mid-confirmation, and invalidates when underlying rows refresh", async () => {
   change.mockResolvedValue({ success: true });
   const original = expense("one");
   const props = {
@@ -226,19 +226,9 @@ it("freezes the reviewed rows and target category if props refresh mid-confirmat
     />,
   );
   fireEvent.click(screen.getByRole("checkbox"));
+  // Parent target category prop changes while underlying row stays identical -> frozen "Hosting" submits.
   ui.rerender(
-    <CategoryChangeDialog
-      {...props}
-      rows={[
-        {
-          ...original,
-          expenseCategory: "other",
-          expenseCategoryName: "Other",
-          expenseCategoryRevision: 3,
-        },
-      ]}
-      category={{ id: "other", name: "Other" }}
-    />,
+    <CategoryChangeDialog {...props} rows={[original]} category={{ id: "other", name: "Other" }} />,
   );
   fireEvent.click(screen.getByRole("button", { name: "Change category" }));
   await vi.waitFor(() => expect(change).toHaveBeenCalled());
@@ -255,4 +245,36 @@ it("freezes the reviewed rows and target category if props refresh mid-confirmat
       },
     ],
   });
+
+  // When an underlying row refreshes to a newer revision mid-confirmation -> dialog invalidates and blocks.
+  change.mockReset();
+  ui.unmount();
+  const staleUi = render(
+    <CategoryChangeDialog
+      {...props}
+      rows={[original]}
+      category={{ id: "hosting", name: "Hosting" }}
+    />,
+  );
+  fireEvent.click(screen.getByRole("checkbox"));
+  staleUi.rerender(
+    <CategoryChangeDialog
+      {...props}
+      rows={[
+        {
+          ...original,
+          expenseCategory: "other",
+          expenseCategoryName: "Other",
+          expenseCategoryRevision: 3,
+        },
+      ]}
+      category={{ id: "hosting", name: "Hosting" }}
+    />,
+  );
+  const confirmButton = screen.getByRole("button", {
+    name: "Change category",
+  }) as HTMLButtonElement;
+  expect(confirmButton.disabled).toBe(true);
+  fireEvent.click(confirmButton);
+  expect(change).not.toHaveBeenCalled();
 });

@@ -58,43 +58,166 @@ function walletSnapshotFromSaved(
   };
 }
 
+type WalletBalance = Extract<OpeningBalance, { accountKind: "wallet" }>;
 type DirectorLoanBalance = Extract<OpeningBalance, { accountKind: "director-loan" }>;
 
-type AcknowledgedWalletMutation =
-  | { kind: "saved"; snapshot: OpeningSnapshot }
-  | { kind: "removed"; id: string; revision: number };
+/**
+ * Monotonic per-target reconciliation state that retains highest seen revisions per balance ID
+ * and explicitly removed balance IDs across refresh catch-up and recreation, preventing delayed
+ * older snapshots or superseded pre-removal IDs from overwriting fresher acknowledged balances.
+ */
+type TargetHistory<T extends { id: string; revision: number }> = {
+  highestRevisionById: Record<string, number>;
+  removedIds: Record<string, true>;
+  current: T | null;
+  pendingLocal: boolean;
+};
 
-type AcknowledgedDirectorMutation =
-  | { kind: "saved"; balance: DirectorLoanBalance }
-  | { kind: "removed"; id: string; revision: number };
+function createTargetHistory<T extends { id: string; revision: number }>(
+  initial: T | null,
+): TargetHistory<T> {
+  return {
+    highestRevisionById: initial ? { [initial.id]: initial.revision } : {},
+    removedIds: {},
+    current: initial,
+    pendingLocal: false,
+  };
+}
+
+function recordLocalSave<T extends { id: string; revision: number }>(
+  history: TargetHistory<T>,
+  saved: T,
+): TargetHistory<T> {
+  const previousId = history.current?.id;
+  const removedIds =
+    previousId && previousId !== saved.id
+      ? { ...history.removedIds, [previousId]: true as const }
+      : history.removedIds;
+  return {
+    highestRevisionById: {
+      ...history.highestRevisionById,
+      [saved.id]: Math.max(history.highestRevisionById[saved.id] ?? 0, saved.revision),
+    },
+    removedIds,
+    current: saved,
+    pendingLocal: true,
+  };
+}
+
+function recordLocalRemove<T extends { id: string; revision: number }>(
+  history: TargetHistory<T>,
+  removedId: string,
+): TargetHistory<T> {
+  return {
+    highestRevisionById: history.highestRevisionById,
+    removedIds: { ...history.removedIds, [removedId]: true },
+    current: null,
+    pendingLocal: true,
+  };
+}
+
+function reconcileTargetHistory<T extends { id: string; revision: number }>(
+  history: TargetHistory<T>,
+  incoming: T | null,
+): { effective: T | null; nextHistory: TargetHistory<T>; changed: boolean } {
+  if (incoming !== null) {
+    if (history.removedIds[incoming.id]) {
+      return { effective: history.current, nextHistory: history, changed: false };
+    }
+    const highest = history.highestRevisionById[incoming.id] ?? 0;
+    if (incoming.revision < highest) {
+      return { effective: history.current, nextHistory: history, changed: false };
+    }
+    const sameIdentity =
+      history.current !== null &&
+      history.current.id === incoming.id &&
+      history.current.revision === incoming.revision;
+    if (sameIdentity) {
+      if (!history.pendingLocal) {
+        return { effective: incoming, nextHistory: history, changed: false };
+      }
+      return {
+        effective: incoming,
+        nextHistory: { ...history, current: incoming, pendingLocal: false },
+        changed: true,
+      };
+    }
+    const removedIds =
+      history.current && history.current.id !== incoming.id
+        ? { ...history.removedIds, [history.current.id]: true as const }
+        : history.removedIds;
+    return {
+      effective: incoming,
+      nextHistory: {
+        highestRevisionById: {
+          ...history.highestRevisionById,
+          [incoming.id]: Math.max(highest, incoming.revision),
+        },
+        removedIds,
+        current: incoming,
+        pendingLocal: false,
+      },
+      changed: true,
+    };
+  }
+  if (history.pendingLocal) {
+    if (history.current !== null) {
+      return { effective: history.current, nextHistory: history, changed: false };
+    }
+    return {
+      effective: null,
+      nextHistory: { ...history, pendingLocal: false },
+      changed: true,
+    };
+  }
+  if (history.current === null) {
+    return { effective: null, nextHistory: history, changed: false };
+  }
+  return {
+    effective: null,
+    nextHistory: {
+      highestRevisionById: history.highestRevisionById,
+      removedIds: { ...history.removedIds, [history.current.id]: true },
+      current: null,
+      pendingLocal: false,
+    },
+    changed: true,
+  };
+}
+
+function reconcileDirectorTargets(
+  historyByTarget: Record<string, TargetHistory<DirectorLoanBalance>>,
+  incomingBalances: DirectorLoanBalance[],
+): {
+  balances: DirectorLoanBalance[];
+  nextHistoryByTarget: Record<string, TargetHistory<DirectorLoanBalance>>;
+  changed: boolean;
+} {
+  const incomingByTarget = new Map<string, DirectorLoanBalance>();
+  for (const item of incomingBalances) {
+    incomingByTarget.set(directorTargetKey(item.partyId, item.currency), item);
+  }
+  const allKeys = new Set([...Object.keys(historyByTarget), ...incomingByTarget.keys()]);
+  const balances: DirectorLoanBalance[] = [];
+  const nextHistoryByTarget: Record<string, TargetHistory<DirectorLoanBalance>> = {};
+  let changed = false;
+  for (const targetKey of allKeys) {
+    const existing = historyByTarget[targetKey];
+    const current = existing ?? createTargetHistory<DirectorLoanBalance>(null);
+    const reconciled = reconcileTargetHistory(current, incomingByTarget.get(targetKey) ?? null);
+    if (reconciled.effective) balances.push(reconciled.effective);
+    if (reconciled.changed || !existing) {
+      changed = true;
+      nextHistoryByTarget[targetKey] = reconciled.nextHistory;
+    } else {
+      nextHistoryByTarget[targetKey] = existing;
+    }
+  }
+  return { balances, nextHistoryByTarget, changed };
+}
 
 function snapshotIdentity(snapshot: OpeningSnapshot): string {
   return `${snapshot.id ?? ""}:${snapshot.revision ?? ""}`;
-}
-
-function isStaleWalletProp(
-  incoming: OpeningSnapshot,
-  ack: AcknowledgedWalletMutation | null,
-): boolean {
-  if (!ack) return false;
-  if (ack.kind === "saved") {
-    if (incoming.id === null) return true;
-    return (
-      incoming.id === ack.snapshot.id && (incoming.revision ?? 0) < (ack.snapshot.revision ?? 0)
-    );
-  }
-  return incoming.id === ack.id && (incoming.revision ?? 0) <= ack.revision;
-}
-
-function isStaleDirectorProp(
-  incoming: DirectorLoanBalance | undefined,
-  ack: AcknowledgedDirectorMutation,
-): boolean {
-  if (ack.kind === "saved") {
-    if (!incoming) return true;
-    return incoming.id === ack.balance.id && incoming.revision < ack.balance.revision;
-  }
-  return Boolean(incoming && incoming.id === ack.id && incoming.revision <= ack.revision);
 }
 
 function directorTargetKey(partyId: string | undefined, currency: Currency): string {
@@ -126,13 +249,11 @@ function WalletOpeningRow({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const operationRef = useRef<{ key: string; id: string } | null>(null);
-  const [acknowledged, setAcknowledged] = useState<AcknowledgedWalletMutation | null>(null);
-  const rawLatestSnapshot = walletSnapshotFromSaved(wallet, saved);
-  const latestSnapshot = isStaleWalletProp(rawLatestSnapshot, acknowledged)
-    ? acknowledged?.kind === "saved"
-      ? acknowledged.snapshot
-      : { id: null, revision: null, asOfDate: previousDay(wallet.earliestDate), amount: "" }
-    : rawLatestSnapshot;
+  const [history, setHistory] = useState<TargetHistory<WalletBalance>>(() =>
+    createTargetHistory(saved ?? null),
+  );
+  const effectiveSaved = reconcileTargetHistory(history, saved ?? null).effective;
+  const latestSnapshot = walletSnapshotFromSaved(wallet, effectiveSaved ?? undefined);
   const latestKey = snapshotIdentity(latestSnapshot);
   const baseKey = snapshotIdentity(baseSnapshot);
   const [seenServerKey, setSeenServerKey] = useState(latestKey);
@@ -153,13 +274,13 @@ function WalletOpeningRow({
   const latestRevision = latestSnapshot.revision;
   const latestAsOfDate = latestSnapshot.asOfDate;
   const latestAmount = latestSnapshot.amount;
-  const propCaughtUp = Boolean(acknowledged && !isStaleWalletProp(rawLatestSnapshot, acknowledged));
 
   useEffect(() => {
-    if (propCaughtUp) {
-      setAcknowledged(null);
-    }
-  }, [propCaughtUp]);
+    setHistory((current) => {
+      const next = reconcileTargetHistory(current, saved ?? null);
+      return next.changed ? next.nextHistory : current;
+    });
+  }, [saved]);
 
   useEffect(() => {
     if (latestKey === seenServerKey) return;
@@ -191,7 +312,6 @@ function WalletOpeningRow({
   ]);
 
   function adoptLatest() {
-    setAcknowledged(null);
     setSeenServerKey(latestKey);
     setBaseSnapshot(latestSnapshot);
     setDate(latestSnapshot.asOfDate);
@@ -226,13 +346,14 @@ function WalletOpeningRow({
       });
       if ("error" in result) setError(result.error);
       else {
+        const savedBalance = result.data as WalletBalance;
         const next: OpeningSnapshot = {
-          id: result.data.id,
-          revision: result.data.revision,
-          asOfDate: result.data.asOfDate,
-          amount: moneyDecimal(deserializeMoney(result.data.amount)),
+          id: savedBalance.id,
+          revision: savedBalance.revision,
+          asOfDate: savedBalance.asOfDate,
+          amount: moneyDecimal(deserializeMoney(savedBalance.amount)),
         };
-        setAcknowledged({ kind: "saved", snapshot: next });
+        setHistory((current) => recordLocalSave(current, savedBalance));
         setSeenServerKey(snapshotIdentity(next));
         setBaseSnapshot(next);
         setDate(next.asOfDate);
@@ -265,7 +386,7 @@ function WalletOpeningRow({
           asOfDate: previousDay(wallet.earliestDate),
           amount: "",
         };
-        setAcknowledged({ kind: "removed", id: removedId, revision: removedRevision });
+        setHistory((current) => recordLocalRemove(current, removedId));
         setSeenServerKey(snapshotIdentity(cleared));
         setBaseSnapshot(cleared);
         setDate(cleared.asOfDate);
@@ -422,62 +543,40 @@ export function OpeningBalancesSettings({
   const [dlError, setDlError] = useState("");
   const dlOperationRef = useRef<{ key: string; id: string } | null>(null);
 
-  const [acknowledgedDirectorByTarget, setAcknowledgedDirectorByTarget] = useState<
-    Record<string, AcknowledgedDirectorMutation>
-  >({});
+  const [directorHistoryByTarget, setDirectorHistoryByTarget] = useState<
+    Record<string, TargetHistory<DirectorLoanBalance>>
+  >(() => {
+    const initial: Record<string, TargetHistory<DirectorLoanBalance>> = {};
+    for (const item of data.balances) {
+      if (item.accountKind !== "director-loan") continue;
+      initial[directorTargetKey(item.partyId, item.currency)] = createTargetHistory(item);
+    }
+    return initial;
+  });
 
   const walletBalances = data.balances.filter(
-    (item): item is Extract<OpeningBalance, { accountKind: "wallet" }> =>
-      item.accountKind === "wallet",
+    (item): item is WalletBalance => item.accountKind === "wallet",
   );
   const rawDirectorBalances = data.balances.filter(
     (item): item is DirectorLoanBalance => item.accountKind === "director-loan",
   );
-  // Overlay acknowledged local director-loan saves & removals onto incoming props so delayed
-  // intermediate refreshes, currency switches, and immediate removals always use the latest revision.
-  const directorBalances: DirectorLoanBalance[] = (() => {
-    const byTarget = new Map<string, DirectorLoanBalance>();
-    for (const item of rawDirectorBalances) {
-      byTarget.set(directorTargetKey(item.partyId, item.currency), item);
-    }
-    for (const [targetKey, ack] of Object.entries(acknowledgedDirectorByTarget)) {
-      const incoming = byTarget.get(targetKey);
-      if (!isStaleDirectorProp(incoming, ack)) continue;
-      if (ack.kind === "saved") byTarget.set(targetKey, ack.balance);
-      else byTarget.delete(targetKey);
-    }
-    return [...byTarget.values()];
-  })();
-
-  const caughtUpDirectorKeys = (() => {
-    const entries = Object.entries(acknowledgedDirectorByTarget);
-    if (entries.length === 0) return "";
-    const incomingByTarget = new Map<string, DirectorLoanBalance>(
-      rawDirectorBalances.map((item) => [directorTargetKey(item.partyId, item.currency), item]),
-    );
-    return entries
-      .filter(([targetKey, ack]) => !isStaleDirectorProp(incomingByTarget.get(targetKey), ack))
-      .map(([targetKey]) => targetKey)
-      .sort()
-      .join("|");
-  })();
+  // Reconcile incoming director-loan balances against monotonic per-target revision and removal
+  // history so delayed older refreshes, recreations before refresh, and target switches never
+  // restore obsolete balances.
+  const directorBalances = reconcileDirectorTargets(
+    directorHistoryByTarget,
+    rawDirectorBalances,
+  ).balances;
 
   useEffect(() => {
-    if (!caughtUpDirectorKeys) return;
-    const dropKeys = new Set(caughtUpDirectorKeys.split("|"));
-    setAcknowledgedDirectorByTarget((current) => {
-      let changed = false;
-      const next: Record<string, AcknowledgedDirectorMutation> = {};
-      for (const [targetKey, ack] of Object.entries(current)) {
-        if (dropKeys.has(targetKey)) {
-          changed = true;
-        } else {
-          next[targetKey] = ack;
-        }
-      }
-      return changed ? next : current;
+    setDirectorHistoryByTarget((current) => {
+      const incoming = data.balances.filter(
+        (item): item is DirectorLoanBalance => item.accountKind === "director-loan",
+      );
+      const result = reconcileDirectorTargets(current, incoming);
+      return result.changed ? result.nextHistoryByTarget : current;
     });
-  }, [caughtUpDirectorKeys]);
+  }, [data.balances]);
 
   function directorSnapshotFor(partyId: string, currency: Currency): OpeningSnapshot {
     const existing = directorBalances.find(
@@ -607,9 +706,12 @@ export function OpeningBalancesSettings({
           amount: moneyDecimal(deserializeMoney(savedBalance.amount)),
         };
         const targetKey = directorTargetKey(savedBalance.partyId ?? currentPartyKey, dlCurrency);
-        setAcknowledgedDirectorByTarget((current) => ({
+        setDirectorHistoryByTarget((current) => ({
           ...current,
-          [targetKey]: { kind: "saved", balance: savedBalance },
+          [targetKey]: recordLocalSave(
+            current[targetKey] ?? createTargetHistory<DirectorLoanBalance>(null),
+            savedBalance,
+          ),
         }));
         setDlSeenServerKey(`${currentPartyKey}:${dlCurrency}:${snapshotIdentity(nextSnapshot)}`);
         setDlBaseSnapshot(nextSnapshot);
@@ -635,9 +737,12 @@ export function OpeningBalancesSettings({
       if ("error" in result) setDlError(result.error);
       else {
         const targetKey = directorTargetKey(item.partyId, item.currency);
-        setAcknowledgedDirectorByTarget((current) => ({
+        setDirectorHistoryByTarget((current) => ({
           ...current,
-          [targetKey]: { kind: "removed", id: item.id, revision: item.revision },
+          [targetKey]: recordLocalRemove(
+            current[targetKey] ?? createTargetHistory<DirectorLoanBalance>(item),
+            item.id,
+          ),
         }));
         if (dlBaseSnapshot.id === item.id) {
           const cleared: OpeningSnapshot = {

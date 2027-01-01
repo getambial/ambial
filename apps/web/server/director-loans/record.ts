@@ -5,7 +5,11 @@ import type { PoolClient } from "pg";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { findActiveClassification } from "../imports/classification-guard";
-import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
+import {
+  compareCodeUnits,
+  MAX_NEW_RECEIPT_KEY_LENGTH,
+  normalizeTrimmedIdempotencyKey,
+} from "../idempotency-key";
 import { isStatementPayment } from "../imports/statement-payment";
 import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -38,7 +42,7 @@ export async function recordDirectorLoans(
         !item.transactionId.trim() ||
         typeof item.evidenceHash !== "string" ||
         !item.evidenceHash.trim() ||
-        !validateIdempotencyKey(item.approvalId) ||
+        !normalizeTrimmedIdempotencyKey(item.approvalId, MAX_NEW_RECEIPT_KEY_LENGTH) ||
         (item.partyId !== undefined && (typeof item.partyId !== "string" || !item.partyId.trim())),
     ) ||
     new Set(items.map((item) => item.transactionId)).size !== items.length
@@ -48,7 +52,7 @@ export async function recordDirectorLoans(
   const normalizedItems = items.map((item) => ({
     transactionId: item.transactionId,
     evidenceHash: item.evidenceHash,
-    approvalId: validateIdempotencyKey(item.approvalId) ?? "",
+    approvalId: normalizeTrimmedIdempotencyKey(item.approvalId, MAX_NEW_RECEIPT_KEY_LENGTH) ?? "",
     partyId: item.partyId === undefined ? undefined : item.partyId.trim(),
   }));
 

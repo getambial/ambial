@@ -2433,6 +2433,18 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       await openingBalances.loadOpeningBalances(owner, co.id)
     ).balances.filter((b) => b.accountKind === "director-loan" && b.currency === "USD");
     expect(usdLoansAfterReplay).toEqual([]);
+  });
+
+  it("serialises concurrent approvalId reuse across disjoint transactions and protects replacement expense and invoice-match classifications", async () => {
+    const owner = await seedUser(db, "Hardening Owner 2", "hardening-owner-2");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const co = await companies.createCompany(owner, "Hardening Concurrency Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
 
     // 6) Concurrent approvalId reuse across disjoint transactions serialises cleanly on PK (M3)
     //    AND invoice-match / bank-expense reversals protect replacement classifications (H2)!
@@ -2850,6 +2862,22 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       invoiceId: invA.id,
       invoiceVersion: invA.version,
     });
+  });
+
+  it("orders concurrent NFC/NFD batch loan approval IDs deterministically without deadlocks", async () => {
+    const owner = await seedUser(db, "Unicode Lock Owner", "unicode-lock-owner");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const co = await companies.createCompany(owner, "Unicode Lock Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const settle = <T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> =>
+      promise.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      );
 
     // M2: Locale-independent total ordering prevents deadlocks when concurrent batch loan approvals
     // pass Unicode canonically equivalent (NFC vs NFD) approval IDs in opposite input orders!
@@ -2869,30 +2897,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         desc: "Unicode 2",
         amount: "25.00",
         balance: "485.00",
-      },
-      {
-        date: "2026-05-16",
-        id: "hd-lock-exp",
-        type: "CARD_PAYMENT",
-        desc: "Pre-lock expense",
-        amount: "-15.00",
-        balance: "470.00",
-      },
-      {
-        date: "2026-05-17",
-        id: "hd-lock-adv",
-        type: "TOPUP",
-        desc: "Pre-lock advance",
-        amount: "40.00",
-        balance: "510.00",
-      },
-      {
-        date: "2026-05-18",
-        id: "hd-lock-rep",
-        type: "TRANSFER",
-        desc: "Pre-lock repayment",
-        amount: "-10.00",
-        balance: "500.00",
       },
     ]);
     const prev3 = await statements.preview(owner, co.id, csv3);
@@ -2980,6 +2984,150 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     expect(probeDeadlocked).toBe(false);
     expect(uniOutcomes[0]?.status).toBe("fulfilled");
     expect(uniOutcomes[1]?.status).toBe("fulfilled");
+  });
+
+  it("keeps already-completed reversals and approvals idempotent after a period lock covers their dates", async () => {
+    const owner = await seedUser(db, "Period Lock Retry Owner", "period-lock-retry");
+    const companies = companyStore(db);
+    const parties = partyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const expenses = expenseStore(db);
+    const payments = paymentStore(db);
+    const invoices = invoiceStore(db);
+    const treatments = bankTreatmentStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const cats = categoryStore(db);
+    const co = await companies.createCompany(owner, "Lock Retry Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const ownerParty = must(
+      (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
+      "owner party",
+    );
+    const officeCat = must(
+      (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+
+    const csvLock = makeRevolutCsv([
+      {
+        date: "2026-05-12",
+        id: "hd-lock-inv-pay",
+        type: "TOPUP",
+        desc: "Customer payment",
+        amount: "250.00",
+        balance: "250.00",
+      },
+      {
+        date: "2026-05-13",
+        id: "hd-lock-active-exp",
+        type: "CARD_PAYMENT",
+        desc: "Active expense",
+        amount: "-45.00",
+        balance: "205.00",
+      },
+      {
+        date: "2026-05-16",
+        id: "hd-lock-exp",
+        type: "CARD_PAYMENT",
+        desc: "Pre-lock expense",
+        amount: "-15.00",
+        balance: "190.00",
+      },
+      {
+        date: "2026-05-17",
+        id: "hd-lock-adv",
+        type: "TOPUP",
+        desc: "Pre-lock advance",
+        amount: "40.00",
+        balance: "230.00",
+      },
+      {
+        date: "2026-05-18",
+        id: "hd-lock-rep",
+        type: "TRANSFER",
+        desc: "Pre-lock repayment",
+        amount: "-10.00",
+        balance: "220.00",
+      },
+    ]);
+    const prevLock = await statements.preview(owner, co.id, csvLock);
+    await statements.confirm(owner, co.id, csvLock, prevLock.fileHash);
+    const txsLock = await statements.listTransactions(owner, co.id);
+    const tx3 = (src: string) =>
+      must(
+        txsLock.find((r) => r.transactionId === src),
+        src,
+      );
+
+    // Seed an active expense (for verifying a NEW post-lock reversal still rejects) and a reversed
+    // invoice payment match (for verifying completed payment-match reversal retries stay idempotent).
+    const expPayTx = tx3("hd-lock-active-exp");
+    await expenses.recordExpense(owner, co.id, {
+      approvalId: randomUUID(),
+      transactionId: expPayTx.id,
+      evidenceHash: expPayTx.evidenceHash,
+      category: officeCat.id,
+      categoryName: officeCat.name,
+    });
+    const invPayTx = tx3("hd-lock-inv-pay");
+    const invTerms = {
+      customer: BUYER.name,
+      buyer: BUYER,
+      description: "Lock test service",
+      amount: "250.00",
+      currency: "GBP" as const,
+      issueDate: "2026-05-10",
+      dueDate: "2026-06-10",
+      seller: SELLER,
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [
+            {
+              id: "l1",
+              description: "Consulting",
+              quantity: "1",
+              rate: "250.00",
+              unit: "day",
+            },
+          ],
+        },
+      ],
+    };
+    const invDraft = await invoices.createDraft(owner, co.id, invTerms);
+    const invIssued = await invoices.issue(owner, co.id, invDraft.id, invDraft.version, invTerms);
+    await payments.matchPayment(owner, co.id, {
+      approvalId: randomUUID(),
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      invoiceId: invIssued.id,
+      invoiceVersion: invIssued.version,
+    });
+    const matchBId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === invPayTx.id)
+        ?.matchedInvoice?.matchId,
+      "match B id",
+    );
+    await payments.reversePaymentMatch(owner, co.id, {
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      matchId: matchBId,
+      reason: "Switching back to invoice A",
+    });
+
+    // Seed a prior director-loan balance so lockRepTx can repay against it before locking.
+    await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "director-loan",
+      partyId: ownerParty.id,
+      currency: "GBP",
+      amount: "100.00",
+      asOfDate: "2026-05-01",
+      operationId: randomUUID(),
+    });
 
     // M3: Already-completed operations remain idempotent AFTER a period lock covers their dates,
     // while genuinely new mutations on locked dates still reject with conflict!
@@ -3117,7 +3265,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       treatments.reverseExpense(owner, co.id, {
         transactionId: expPayTx.id,
         evidenceHash: expPayTx.evidenceHash,
-        approvalGeneration: 2,
+        approvalGeneration: 1,
         reason: "New reversal after lock",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -3147,17 +3295,13 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("prevents three-way deadlocks across loans, personal expenses and receipt linking, rejects malformed Unicode keys, and preserves archived-director opening retries", async () => {
+  it("prevents three-way deadlocks across loans, personal expenses, and receipt linking or unlinking", async () => {
     const companies = companyStore(db);
     const parties = partyStore(db);
     const statements = statementStore(db);
     const loans = directorLoanStore(db);
     const personal = personalExpenseStore(db);
     const receipts = receiptStore(db);
-    const expenses = expenseStore(db);
-    const payments = paymentStore(db);
-    const openingBalances = openingBalanceStore(db);
-    const bankRules = bankRuleStore(db);
     const cats = categoryStore(db);
 
     const owner = await seedUser(db, "Owner Three-Way", "owner-3way");
@@ -3216,10 +3360,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     );
 
-    // M1: Force the 3-way schedule (Owner loan advance + Bookkeeper personal expense w/ receipt +
-    // Accountant link receipt to statement transaction). Because receipt linking locks
-    // statement_transaction BEFORE receipt, Accountant waits on statement_transaction without
-    // holding receipt, so Bookkeeper finishes cleanly and ZERO 40P01 deadlocks occur!
     const settle = <T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> =>
       promise.then(
         (value) => ({ status: "fulfilled" as const, value }),
@@ -3267,8 +3407,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
 
-      // With Owner and Accountant both waiting on holder's statement_transaction lock, launch
-      // Bookkeeper's personal expense attaching the SAME receipt on the SAME director party.
       const bookkeeperReq = settle(
         personal.recordPersonalExpense(bookkeeper, co.id, {
           approvalId: randomUUID(),
@@ -3282,7 +3420,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
           partyId: ownerParty.id,
         }),
       );
-      // Bookkeeper MUST complete BEFORE holder even commits (proving Accountant did NOT lock receipt first)!
       bookkeeperOutcome = await bookkeeperReq;
       await holder.query("COMMIT");
       [ownerOutcome, accountantOutcome] = await Promise.all([ownerReq, accountantReq]);
@@ -3293,172 +3430,10 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     expect(blockedCount).toBe(2);
     expect(bookkeeperOutcome.status).toBe("fulfilled");
     expect(ownerOutcome.status).toBe("fulfilled");
-    // Accountant cleanly gets domain conflict (receipt already linked to personal expense), NEVER 40P01!
     expect(accountantOutcome).toMatchObject({
       status: "rejected",
       reason: { code: "conflict" },
     });
-
-    // M2: Reject unpaired UTF-16 surrogates and NUL bytes across approval/operation keys!
-    const loneSurrogate = "bad-\uD800-key";
-    const nulKey = "bad-\u0000-key";
-    for (const badKey of [loneSurrogate, nulKey]) {
-      await expect(
-        loans.recordDirectorLoan(owner, co.id, {
-          transactionId: topupTx.id,
-          evidenceHash: topupTx.evidenceHash,
-          approvalId: badKey,
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-      await expect(
-        expenses.recordExpense(owner, co.id, {
-          approvalId: badKey,
-          transactionId: expTx.id,
-          evidenceHash: expTx.evidenceHash,
-          category: "office",
-          categoryName: "Office",
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-      await expect(
-        expenses.recordExpenses(owner, co.id, {
-          approvalId: badKey,
-          category: "office",
-          categoryName: "Office",
-          transactions: [{ transactionId: expTx.id, evidenceHash: expTx.evidenceHash }],
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-      await expect(
-        expenses.changeExpenseCategories(owner, co.id, {
-          approvalId: badKey,
-          category: "payroll",
-          categoryName: "Payroll",
-          transactions: [
-            {
-              transactionId: expTx.id,
-              evidenceHash: expTx.evidenceHash,
-              category: "office",
-              categoryName: "Office",
-              categoryRevision: 0,
-              approvalGeneration: 1,
-            },
-          ],
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-      await expect(
-        payments.matchPayment(owner, co.id, {
-          approvalId: badKey,
-          transactionId: topupTx.id,
-          evidenceHash: topupTx.evidenceHash,
-          invoiceId: randomUUID(),
-          invoiceVersion: 1,
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-      await expect(
-        openingBalances.saveOpeningBalance(owner, co.id, {
-          accountKind: "wallet",
-          provider: "revolut",
-          account: "Main GBP",
-          currency: "GBP",
-          amount: "50.00",
-          asOfDate: "2026-06-01",
-          operationId: badKey,
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-      await expect(
-        bankRules.applyBankRuleBatch(owner, co.id, {
-          approvalId: badKey,
-          items: [
-            {
-              transactionId: expTx.id,
-              evidenceHash: expTx.evidenceHash,
-              ruleId: randomUUID(),
-              category: "office",
-              categoryName: "Office",
-            },
-          ],
-        }),
-      ).rejects.toMatchObject({ code: "validation" });
-    }
-
-    // L2: Completed director opening-balance save remains idempotent even after the director is archived,
-    // while a brand-new operation for that archived director still rejects!
-    const alice = await parties.createParty(owner, co.id, {
-      kind: "director",
-      displayName: "Alice Archivable",
-    });
-    const archivedOpId = randomUUID();
-    const savedAliceOpening = await openingBalances.saveOpeningBalance(owner, co.id, {
-      accountKind: "director-loan",
-      partyId: alice.id,
-      currency: "GBP",
-      amount: "320.00",
-      asOfDate: "2026-06-01",
-      operationId: archivedOpId,
-    });
-    await parties.updateParty(owner, co.id, alice.id, { archived: true });
-
-    // Exact retry with original operationId MUST succeed idempotently!
-    expect(
-      await openingBalances.saveOpeningBalance(owner, co.id, {
-        accountKind: "director-loan",
-        partyId: alice.id,
-        currency: "GBP",
-        amount: "320.00",
-        asOfDate: "2026-06-01",
-        operationId: archivedOpId,
-      }),
-    ).toEqual(savedAliceOpening);
-
-    // Changed counterparty (omitting partyId when original used explicit alice.id) MUST reject with conflict!
-    await expect(
-      openingBalances.saveOpeningBalance(owner, co.id, {
-        accountKind: "director-loan",
-        currency: "GBP",
-        amount: "320.00",
-        asOfDate: "2026-06-01",
-        operationId: archivedOpId,
-      }),
-    ).rejects.toMatchObject({ code: "conflict" });
-
-    // Personal expense changed-counterparty retry (explicit partyId -> omitted partyId) MUST reject with conflict,
-    // and malformed Unicode approvalId MUST reject with validation!
-    const peOpId = randomUUID();
-    await personal.recordPersonalExpense(owner, co.id, {
-      approvalId: peOpId,
-      supplier: "Coffee House",
-      date: "2026-06-05",
-      amount: { currency: "GBP", minorUnits: "800" },
-      category: officeCat.id,
-      categoryName: officeCat.name,
-      purpose: "Client meeting",
-      receiptId: null,
-      partyId: ownerParty.id,
-    });
-    await expect(
-      personal.recordPersonalExpense(owner, co.id, {
-        approvalId: peOpId,
-        supplier: "Coffee House",
-        date: "2026-06-05",
-        amount: { currency: "GBP", minorUnits: "800" },
-        category: officeCat.id,
-        categoryName: officeCat.name,
-        purpose: "Client meeting",
-        receiptId: null,
-      }),
-    ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      personal.recordPersonalExpense(owner, co.id, {
-        approvalId: "bad-\uD800-pe",
-        supplier: "Coffee House",
-        date: "2026-06-05",
-        amount: { currency: "GBP", minorUnits: "800" },
-        category: officeCat.id,
-        categoryName: officeCat.name,
-        purpose: "Client meeting",
-        receiptId: null,
-        partyId: ownerParty.id,
-      }),
-    ).rejects.toMatchObject({ code: "validation" });
 
     // Unlink path lock order: setReceiptLink(receipt, tx, null) MUST lock statement_transaction BEFORE receipt!
     const unlinkReceipt = await receipts.uploadReceipt(
@@ -3492,8 +3467,6 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         if (unlinkBlocked >= 1) break;
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      // Because Accountant is blocked on statement_transaction BEFORE locking receipt, Bookkeeper can
-      // inspect/lock unlinkReceipt immediately without deadlocking!
       const receiptLockCheck = await db.query(
         "SELECT id FROM receipt WHERE id = $1 FOR UPDATE NOWAIT",
         [unlinkReceipt.id],
@@ -3506,8 +3479,215 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       unlinkHolder.release();
     }
     expect(unlinkBlocked).toBe(1);
+  });
 
-    // Fresh operationId targeting the archived director MUST still reject!
+  it("rejects malformed UTF-16 surrogates, NUL bytes, and over-length keys on constrained receipt stores with domain validation errors", async () => {
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const personal = personalExpenseStore(db);
+    const expenses = expenseStore(db);
+    const payments = paymentStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const bankRules = bankRuleStore(db);
+    const cats = categoryStore(db);
+
+    const owner = await seedUser(db, "Key Validation Owner", "key-val-owner");
+    const co = await companies.createCompany(owner, "Key Validation Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const officeCat = must(
+      (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-06-05",
+        id: "kv-topup-1",
+        type: "TOPUP",
+        desc: "Director funding",
+        amount: "200.00",
+        balance: "200.00",
+      },
+      {
+        date: "2026-06-06",
+        id: "kv-exp-1",
+        type: "CARD_PAYMENT",
+        desc: "Office supplies",
+        amount: "-25.00",
+        balance: "175.00",
+      },
+    ]);
+    const prev = await statements.preview(owner, co.id, csv);
+    await statements.confirm(owner, co.id, csv, prev.fileHash);
+    const txs = await statements.listTransactions(owner, co.id);
+    const topupTx = must(
+      txs.find((r) => r.transactionId === "kv-topup-1"),
+      "kv-topup-1",
+    );
+    const expTx = must(
+      txs.find((r) => r.transactionId === "kv-exp-1"),
+      "kv-exp-1",
+    );
+
+    const loneSurrogate = "bad-\uD800-key";
+    const nulKey = "bad-\u0000-key";
+    const over120Key = "x".repeat(121);
+
+    for (const badKey of [loneSurrogate, nulKey]) {
+      await expect(
+        expenses.recordExpenses(owner, co.id, {
+          approvalId: badKey,
+          category: "office",
+          categoryName: "Office",
+          transactions: [{ transactionId: expTx.id, evidenceHash: expTx.evidenceHash }],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        expenses.changeExpenseCategories(owner, co.id, {
+          approvalId: badKey,
+          category: "payroll",
+          categoryName: "Payroll",
+          transactions: [
+            {
+              transactionId: expTx.id,
+              evidenceHash: expTx.evidenceHash,
+              category: "office",
+              categoryName: "Office",
+              categoryRevision: 0,
+              approvalGeneration: 1,
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        bankRules.applyBankRuleBatch(owner, co.id, {
+          approvalId: badKey,
+          items: [
+            {
+              transactionId: expTx.id,
+              evidenceHash: expTx.evidenceHash,
+              ruleId: randomUUID(),
+              category: "office",
+              categoryName: "Office",
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        personal.recordPersonalExpense(owner, co.id, {
+          approvalId: badKey,
+          supplier: "Coffee House",
+          date: "2026-06-05",
+          amount: { currency: "GBP", minorUnits: "800" },
+          category: officeCat.id,
+          categoryName: officeCat.name,
+          purpose: "Client meeting",
+          receiptId: null,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+    }
+
+    // All 4 receipt tables introduced in migration 0040 enforce <= 120 trimmed chars at domain validation
+    // (returning domain "validation" errors rather than leaking PostgreSQL 23514 check violations).
+    for (const badKey of [loneSurrogate, nulKey, over120Key]) {
+      await expect(
+        loans.recordDirectorLoan(owner, co.id, {
+          transactionId: topupTx.id,
+          evidenceHash: topupTx.evidenceHash,
+          approvalId: badKey,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        expenses.recordExpense(owner, co.id, {
+          approvalId: badKey,
+          transactionId: expTx.id,
+          evidenceHash: expTx.evidenceHash,
+          category: officeCat.id,
+          categoryName: officeCat.name,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        payments.matchPayment(owner, co.id, {
+          approvalId: badKey,
+          transactionId: topupTx.id,
+          evidenceHash: topupTx.evidenceHash,
+          invoiceId: randomUUID(),
+          invoiceVersion: 1,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        openingBalances.saveOpeningBalance(owner, co.id, {
+          accountKind: "wallet",
+          provider: "revolut",
+          account: "Main GBP",
+          currency: "GBP",
+          amount: "50.00",
+          asOfDate: "2026-06-01",
+          operationId: badKey,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+    }
+  });
+
+  it("preserves completed opening-balance retries after director archival and rejects mismatched counterparty retries", async () => {
+    const companies = companyStore(db);
+    const parties = partyStore(db);
+    const personal = personalExpenseStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const cats = categoryStore(db);
+
+    const owner = await seedUser(db, "Archive Retry Owner", "arch-retry-owner");
+    const co = await companies.createCompany(owner, "Archive Retry Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const ownerParty = must(
+      (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
+      "owner party",
+    );
+    const officeCat = must(
+      (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+
+    const alice = await parties.createParty(owner, co.id, {
+      kind: "director",
+      displayName: "Alice Archivable",
+    });
+    const archivedOpId = randomUUID();
+    const savedAliceOpening = await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "director-loan",
+      partyId: alice.id,
+      currency: "GBP",
+      amount: "320.00",
+      asOfDate: "2026-06-01",
+      operationId: archivedOpId,
+    });
+    await parties.updateParty(owner, co.id, alice.id, { archived: true });
+
+    expect(
+      await openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        partyId: alice.id,
+        currency: "GBP",
+        amount: "320.00",
+        asOfDate: "2026-06-01",
+        operationId: archivedOpId,
+      }),
+    ).toEqual(savedAliceOpening);
+
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        currency: "GBP",
+        amount: "320.00",
+        asOfDate: "2026-06-01",
+        operationId: archivedOpId,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
     await expect(
       openingBalances.saveOpeningBalance(owner, co.id, {
         accountKind: "director-loan",
@@ -3518,6 +3698,31 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         operationId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "validation" });
+
+    const peOpId = randomUUID();
+    await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: peOpId,
+      supplier: "Coffee House",
+      date: "2026-06-05",
+      amount: { currency: "GBP", minorUnits: "800" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Client meeting",
+      receiptId: null,
+      partyId: ownerParty.id,
+    });
+    await expect(
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: peOpId,
+        supplier: "Coffee House",
+        date: "2026-06-05",
+        amount: { currency: "GBP", minorUnits: "800" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Client meeting",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 
   it("preserves exact personal-expense approval keys under concurrent retries and rejects different explicit counterparties", async () => {
@@ -3882,9 +4087,456 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         { approval_id: " legacy-batch " },
         { approval_id: longBatchKey },
       ]);
+
+      // H2: Bank-rule batch submission using a whitespace-equivalent key against a historical
+      // padded manual batch approval MUST conflict and NOT reactivate the reversed expense!
+      const rules = bankRuleStore(legacyDb);
+      const createdRule = await rules.createBankRule(founder, coId, {
+        name: "Cloud rule",
+        enabled: true,
+        autoApprove: false,
+        matchField: "description",
+        matchOperator: "contains",
+        matchValue: "Cloud",
+        categoryId: "office",
+      });
+      for (const equivalentKey of ["legacy-batch", " legacy-batch ", "\u00A0legacy-batch\u2003"]) {
+        await expect(
+          rules.applyBankRuleBatch(founder, coId, {
+            approvalId: equivalentKey,
+            items: [
+              {
+                transactionId: txId,
+                evidenceHash: evHash,
+                ruleId: createdRule.id,
+                category: "office",
+                categoryName: "Office",
+              },
+            ],
+          }),
+        ).rejects.toMatchObject({ code: "conflict" });
+      }
+      const expAfterRuleReplay = await legacyDb.query<{
+        active: boolean;
+        approval_generation: number;
+      }>(
+        "SELECT active, approval_generation FROM statement_expense WHERE company_id = $1 AND transaction_id = $2",
+        [coId, txId],
+      );
+      expect(expAfterRuleReplay.rows[0]).toEqual({ active: false, approval_generation: 1 });
     } finally {
       await legacyDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${legacySchema} CASCADE`);
+    }
+  });
+
+  it("blocks whitespace-equivalent approval retries from reactivating reversed expenses, loans, payment matches, and deleted opening balances", async () => {
+    const owner = await seedUser(db, "Canonical Key Owner", "canonical-key-owner");
+    const companies = companyStore(db);
+    const statements = statementStore(db);
+    const expenses = expenseStore(db);
+    const loans = directorLoanStore(db);
+    const payments = paymentStore(db);
+    const invoices = invoiceStore(db);
+    const treatments = bankTreatmentStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const cats = categoryStore(db);
+
+    const co = await companies.createCompany(owner, "Canonical Keys Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const officeCat = must(
+      (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-06-10",
+        id: "ck-exp-1",
+        type: "CARD_PAYMENT",
+        desc: "Hosting",
+        amount: "-30.00",
+        balance: "70.00",
+      },
+      {
+        date: "2026-06-11",
+        id: "ck-loan-1",
+        type: "TOPUP",
+        desc: "Director funding",
+        amount: "100.00",
+        balance: "170.00",
+      },
+      {
+        date: "2026-06-12",
+        id: "ck-pay-1",
+        type: "TOPUP",
+        desc: "Customer payment",
+        amount: "200.00",
+        balance: "370.00",
+      },
+    ]);
+    const prev = await statements.preview(owner, co.id, csv);
+    await statements.confirm(owner, co.id, csv, prev.fileHash);
+    const txs = await statements.listTransactions(owner, co.id);
+    const tx = (src: string) =>
+      must(
+        txs.find((r) => r.transactionId === src),
+        src,
+      );
+
+    // 1. Single bank expense: record -> reverse -> whitespace-equivalent retry MUST conflict.
+    const expTx = tx("ck-exp-1");
+    const singleExpKey = `single-exp-${randomUUID()}`;
+    await expenses.recordExpense(owner, co.id, {
+      approvalId: singleExpKey,
+      transactionId: expTx.id,
+      evidenceHash: expTx.evidenceHash,
+      category: officeCat.id,
+      categoryName: officeCat.name,
+    });
+    await treatments.reverseExpense(owner, co.id, {
+      transactionId: expTx.id,
+      evidenceHash: expTx.evidenceHash,
+      approvalGeneration: 1,
+      reason: "Reversed single expense",
+    });
+    await expect(
+      expenses.recordExpense(owner, co.id, {
+        approvalId: `  ${singleExpKey}\u00A0`,
+        transactionId: expTx.id,
+        evidenceHash: expTx.evidenceHash,
+        category: officeCat.id,
+        categoryName: officeCat.name,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const expState = await db.query<{ active: boolean; approval_generation: number }>(
+      "SELECT active, approval_generation FROM statement_expense WHERE company_id = $1 AND transaction_id = $2",
+      [co.id, expTx.id],
+    );
+    expect(expState.rows[0]).toEqual({ active: false, approval_generation: 1 });
+
+    // 2. Director-loan advance: record -> reverse -> whitespace-equivalent retry MUST conflict.
+    const loanTx = tx("ck-loan-1");
+    const loanKey = `loan-adv-${randomUUID()}`;
+    await loans.recordDirectorLoan(owner, co.id, {
+      approvalId: loanKey,
+      transactionId: loanTx.id,
+      evidenceHash: loanTx.evidenceHash,
+    });
+    const loanRecordId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === loanTx.id)
+        ?.directorLoanId ?? undefined,
+      "loan record id",
+    );
+    await loans.reverseDirectorLoanAdvance(owner, co.id, {
+      transactionId: loanTx.id,
+      evidenceHash: loanTx.evidenceHash,
+      recordId: loanRecordId,
+      reason: "Reversed advance",
+    });
+    await expect(
+      loans.recordDirectorLoan(owner, co.id, {
+        approvalId: ` ${loanKey} `,
+        transactionId: loanTx.id,
+        evidenceHash: loanTx.evidenceHash,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const loanActive = await db.query<{ active: boolean }>(
+      "SELECT active FROM director_loan_advance WHERE company_id = $1 AND transaction_id = $2 AND active",
+      [co.id, loanTx.id],
+    );
+    expect(loanActive.rows).toEqual([]);
+
+    // 3. Invoice payment match: record -> reverse -> whitespace-equivalent retry MUST conflict.
+    const payTx = tx("ck-pay-1");
+    const invTerms = {
+      customer: BUYER.name,
+      buyer: BUYER,
+      description: "Canonical payment test",
+      amount: "200.00",
+      currency: "GBP" as const,
+      issueDate: "2026-06-10",
+      dueDate: "2026-07-10",
+      seller: SELLER,
+      sections: [
+        {
+          id: "s1",
+          title: "Services",
+          lines: [{ id: "l1", description: "Work", quantity: "1", rate: "200.00", unit: "day" }],
+        },
+      ],
+    };
+    const invDraft = await invoices.createDraft(owner, co.id, invTerms);
+    const invIssued = await invoices.issue(owner, co.id, invDraft.id, invDraft.version, invTerms);
+    const matchKey = `pay-match-${randomUUID()}`;
+    await payments.matchPayment(owner, co.id, {
+      approvalId: matchKey,
+      transactionId: payTx.id,
+      evidenceHash: payTx.evidenceHash,
+      invoiceId: invIssued.id,
+      invoiceVersion: invIssued.version,
+    });
+    const matchId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === payTx.id)
+        ?.matchedInvoice?.matchId,
+      "match id",
+    );
+    await payments.reversePaymentMatch(owner, co.id, {
+      transactionId: payTx.id,
+      evidenceHash: payTx.evidenceHash,
+      matchId,
+      reason: "Reversed payment match",
+    });
+    await expect(
+      payments.matchPayment(owner, co.id, {
+        approvalId: `\u2003${matchKey} `,
+        transactionId: payTx.id,
+        evidenceHash: payTx.evidenceHash,
+        invoiceId: invIssued.id,
+        invoiceVersion: invIssued.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const matchActive = await db.query(
+      "SELECT 1 FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
+      [co.id, payTx.id],
+    );
+    expect(matchActive.rowCount).toBe(0);
+
+    // 4. Deleted wallet opening balance: save -> delete -> whitespace-equivalent retry MUST conflict.
+    const walletOpKey = `wallet-op-${randomUUID()}`;
+    const savedWallet = await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "wallet",
+      provider: "revolut",
+      account: "Main GBP",
+      currency: "GBP",
+      amount: "150.00",
+      asOfDate: "2026-06-01",
+      operationId: walletOpKey,
+    });
+    await openingBalances.deleteOpeningBalance(owner, co.id, savedWallet.id, savedWallet.revision);
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Main GBP",
+        currency: "GBP",
+        amount: "150.00",
+        asOfDate: "2026-06-01",
+        operationId: ` ${walletOpKey} `,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect((await openingBalances.loadOpeningBalances(owner, co.id)).balances).toEqual([]);
+  });
+
+  it("replays pre-0040 historical category-change confirmations with or without approvalGeneration while requiring it on new changes", async () => {
+    const catSchema = `test_legacy_cat_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const catDb = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${catSchema}`,
+    });
+    try {
+      await admin.query(`CREATE SCHEMA ${catSchema}`);
+      await catDb.query(
+        `CREATE TABLE ambial_migration (
+           name text PRIMARY KEY,
+           checksum text NOT NULL,
+           applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`,
+      );
+      const migrationsDir = new URL("../migrations/", import.meta.url);
+      const files = (await readdir(migrationsDir))
+        .filter((file) => file.endsWith(".sql") && file < "0040-")
+        .sort();
+      for (const file of files) {
+        const sql = await readFile(new URL(file, migrationsDir), "utf8");
+        await catDb.query(sql);
+        await catDb.query("INSERT INTO ambial_migration (name, checksum) VALUES ($1, $2)", [
+          file,
+          createHash("sha256").update(sql).digest("hex"),
+        ]);
+      }
+
+      const founder = await seedUser(catDb, "Legacy Cat Owner", "leg-cat");
+      const coId = randomUUID();
+      await catDb.query(
+        `INSERT INTO company (id, name, country_code, business_type)
+         VALUES ($1, 'Legacy Cat Ltd', 'GB', 'uk-ltd')`,
+        [coId],
+      );
+      await catDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [coId, founder],
+      );
+      await catDb.query(
+        `INSERT INTO company_expense_category (company_id, id, name, description, group_key, position)
+         VALUES
+           ($1, 'office', 'Office', 'Office', 'operating', 0),
+           ($1, 'payroll', 'Payroll', 'Payroll', 'operating', 1),
+           ($1, 'travel', 'Travel', 'Travel', 'operating', 2)`,
+        [coId],
+      );
+
+      const txId = randomUUID();
+      const evHash = "hash-leg-cat-tx";
+      const longHistKey = "c".repeat(129);
+      await catDb.query(
+        `INSERT INTO statement_transaction (
+           id, company_id, provider, account, currency, source_id, completed_date,
+           row_number, evidence, evidence_hash, source_file_hash, imported_by
+         ) VALUES (
+           $1, $2, 'revolut', 'Main GBP', 'GBP', 'src-leg-cat', '2026-04-05', 1,
+           '{"type":"CARD_PAYMENT","completedDate":"2026-04-05","description":"Cloud","amount":{"currency":"GBP","minorUnits":"-3000"},"paymentAmount":{"currency":"GBP","minorUnits":"-3000"},"originalAmount":{"currency":"GBP","minorUnits":"-3000"},"fee":{"currency":"GBP","minorUnits":"0"},"balance":{"currency":"GBP","minorUnits":"7000"}}'::jsonb,
+           $3, 'fh-cat', $4
+         )`,
+        [txId, coId, evHash, founder],
+      );
+      await catDb.query(
+        `INSERT INTO statement_expense (
+           transaction_id, company_id, evidence_hash, category, currency, minor_units,
+           expense_date, description, approved_by
+         ) VALUES ($1, $2, $3, 'office', 'GBP', 3000, '2026-04-05', 'Cloud', $4)`,
+        [txId, coId, evHash, founder],
+      );
+      // Historical pre-0040 confirmation had NO approvalGeneration field and a 129-char key.
+      const legacyConfirmation = JSON.stringify({
+        transactions: [
+          {
+            transactionId: txId,
+            evidenceHash: evHash,
+            category: "office",
+            categoryName: "Office",
+            categoryRevision: 0,
+          },
+        ],
+        category: "payroll",
+        categoryName: "Payroll",
+      });
+      await catDb.query(
+        `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
+         VALUES ($1, $2, $3, $4::jsonb)`,
+        [coId, founder, longHistKey, legacyConfirmation],
+      );
+      await catDb.query(
+        `INSERT INTO statement_expense_category_change (
+           company_id, transaction_id, revision, from_category, from_category_name,
+           to_category, to_category_name, changed_by, approval_id
+         ) VALUES ($1, $2, 1, 'office', 'Office', 'payroll', 'Payroll', $3, $4)`,
+        [coId, txId, founder, longHistKey],
+      );
+
+      await migrate(catDb);
+      const expenses = expenseStore(catDb);
+
+      // 1. Original historical payload (omitting approvalGeneration) MUST replay idempotently!
+      await expenses.changeExpenseCategories(founder, coId, {
+        approvalId: longHistKey,
+        category: "payroll",
+        categoryName: "Payroll",
+        transactions: [
+          {
+            transactionId: txId,
+            evidenceHash: evHash,
+            category: "office",
+            categoryName: "Office",
+            categoryRevision: 0,
+          } as unknown as {
+            transactionId: string;
+            evidenceHash: string;
+            category: string;
+            categoryName: string;
+            categoryRevision: number;
+            approvalGeneration: number;
+          },
+        ],
+      });
+
+      // 2. Equivalent payload with approvalGeneration: 1 supplied MUST also replay idempotently!
+      await expenses.changeExpenseCategories(founder, coId, {
+        approvalId: longHistKey,
+        category: "payroll",
+        categoryName: "Payroll",
+        transactions: [
+          {
+            transactionId: txId,
+            evidenceHash: evHash,
+            category: "office",
+            categoryName: "Office",
+            categoryRevision: 0,
+            approvalGeneration: 1,
+          },
+        ],
+      });
+
+      // 3. Equivalent payload with wrong approvalGeneration: 2 MUST reject with conflict!
+      await expect(
+        expenses.changeExpenseCategories(founder, coId, {
+          approvalId: longHistKey,
+          category: "payroll",
+          categoryName: "Payroll",
+          transactions: [
+            {
+              transactionId: txId,
+              evidenceHash: evHash,
+              category: "office",
+              categoryName: "Office",
+              categoryRevision: 0,
+              approvalGeneration: 2,
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+
+      // 4. Genuinely NEW category change omitting approvalGeneration MUST still reject with validation!
+      await expect(
+        expenses.changeExpenseCategories(founder, coId, {
+          approvalId: randomUUID(),
+          category: "travel",
+          categoryName: "Travel",
+          transactions: [
+            {
+              transactionId: txId,
+              evidenceHash: evHash,
+              category: "payroll",
+              categoryName: "Payroll",
+              categoryRevision: 1,
+            } as unknown as {
+              transactionId: string;
+              evidenceHash: string;
+              category: string;
+              categoryName: string;
+              categoryRevision: number;
+              approvalGeneration: number;
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+
+      // 5. Newly created 129-character category confirmation with approvalGeneration: 1 MUST succeed!
+      const newLongKey = "n".repeat(129);
+      await expenses.changeExpenseCategories(founder, coId, {
+        approvalId: newLongKey,
+        category: "travel",
+        categoryName: "Travel",
+        transactions: [
+          {
+            transactionId: txId,
+            evidenceHash: evHash,
+            category: "payroll",
+            categoryName: "Payroll",
+            categoryRevision: 1,
+            approvalGeneration: 1,
+          },
+        ],
+      });
+      const currentCat = await catDb.query<{ category: string; category_revision: number }>(
+        "SELECT category, category_revision FROM current_statement_expense WHERE company_id = $1 AND transaction_id = $2",
+        [coId, txId],
+      );
+      expect(currentCat.rows[0]).toEqual({ category: "travel", category_revision: 2 });
+    } finally {
+      await catDb.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${catSchema} CASCADE`);
     }
   });
 });
