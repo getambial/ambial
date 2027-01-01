@@ -143,9 +143,10 @@ export function paymentStore(database: Pool) {
           [companyId, userId, approvalId, confirmation],
         );
         const alreadyClaimed = !receipt.rowCount;
+        let priorMatchId: string | null = null;
         if (alreadyClaimed) {
-          const prior = await client.query<{ matches: boolean }>(
-            `SELECT confirmation = $4::jsonb AS matches
+          const prior = await client.query<{ matches: boolean; match_id: string | null }>(
+            `SELECT confirmation = $4::jsonb AS matches, match_id
              FROM invoice_payment_match_approval
              WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
             [companyId, userId, approvalId, confirmation],
@@ -153,6 +154,7 @@ export function paymentStore(database: Pool) {
           if (!prior.rows[0]?.matches) {
             throw new PaymentMatchError("conflict", t("server.transactionAlreadyInvoicePayment"));
           }
+          priorMatchId = prior.rows[0].match_id;
         }
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<PaymentTransaction>(
@@ -163,14 +165,16 @@ export function paymentStore(database: Pool) {
         if (!row) throw new PaymentMatchError("not-found", t("server.transactionUnavailable"));
         if (row.evidence_hash !== input.evidenceHash)
           throw new PaymentMatchError("conflict", t("server.transactionEvidenceChanged"));
-        const matches = await client.query<MatchRow>(
-          "SELECT invoice_id, invoice_version, evidence_hash FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
+        const matches = await client.query<MatchRow & { id: string }>(
+          "SELECT id, invoice_id, invoice_version, evidence_hash FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2",
           [companyId, input.transactionId],
         );
         const saved = matches.rows[0];
         if (alreadyClaimed) {
           if (
             !saved ||
+            !priorMatchId ||
+            saved.id !== priorMatchId ||
             saved.invoice_id !== input.invoiceId ||
             saved.invoice_version !== input.invoiceVersion ||
             saved.evidence_hash !== input.evidenceHash
@@ -232,8 +236,8 @@ export function paymentStore(database: Pool) {
         );
         if (!eligible(row) || !canMatch(invoice, row))
           throw new PaymentMatchError("validation", t("server.invoicePaymentIneligible"));
-        await client.query(
-          "INSERT INTO invoice_payment_match (company_id, transaction_id, invoice_id, evidence_hash, invoice_version, approved_by) VALUES ($1, $2, $3, $4, $5, $6)",
+        const insertedMatch = await client.query<{ id: string }>(
+          "INSERT INTO invoice_payment_match (company_id, transaction_id, invoice_id, evidence_hash, invoice_version, approved_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
           [
             companyId,
             input.transactionId,
@@ -242,6 +246,12 @@ export function paymentStore(database: Pool) {
             input.invoiceVersion,
             userId,
           ],
+        );
+        await client.query(
+          `UPDATE invoice_payment_match_approval
+           SET match_id = $4
+           WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+          [companyId, userId, approvalId, insertedMatch.rows[0]?.id ?? null],
         );
       });
     },
@@ -270,11 +280,6 @@ export function paymentStore(database: Pool) {
         if (tx.evidence_hash !== input.evidenceHash) {
           throw new PaymentMatchError("conflict", t("server.transactionEvidenceChanged"));
         }
-        assertDatesAfterLock(
-          lockDate,
-          tx.completed_date,
-          (message) => new PaymentMatchError("conflict", message),
-        );
 
         const activeResult = await client.query<{ id: string; invoice_id: string }>(
           `SELECT id, invoice_id
@@ -297,6 +302,11 @@ export function paymentStore(database: Pool) {
           }
           throw new PaymentMatchError("conflict", t("server.paymentMatchNotActive"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          tx.completed_date,
+          (message) => new PaymentMatchError("conflict", message),
+        );
 
         await client.query(
           "UPDATE invoice_payment_match SET active = false WHERE company_id = $1 AND id = $2",

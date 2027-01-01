@@ -122,7 +122,7 @@ export type ExpenseRuleAttribution = {
   autoApproved: boolean;
 };
 
-export async function insertExpense(
+export async function insertExpenseRecord(
   client: PoolClient,
   userId: string,
   companyId: string,
@@ -133,7 +133,7 @@ export async function insertExpense(
   ruleAttribution: ExpenseRuleAttribution | undefined,
   role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
-): Promise<ApprovedExpense> {
+): Promise<{ expense: ApprovedExpense; approvalGeneration: number }> {
   const amount = statementExpenseAmount(row.provider, row.evidence);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
   const vat = await resolveExpenseVat(
@@ -153,6 +153,7 @@ export async function insertExpense(
     "SELECT active, category FROM statement_expense WHERE company_id = $1 AND transaction_id = $2 FOR UPDATE",
     [companyId, input.transactionId],
   );
+  let approvalGeneration = 1;
   if (previous.rows[0]) {
     const latestChange = await client.query<{
       revision: number;
@@ -164,7 +165,7 @@ export async function insertExpense(
       [companyId, input.transactionId],
     );
     const latest = latestChange.rows[0];
-    await client.query(
+    const updated = await client.query<{ approval_generation: number }>(
       `UPDATE statement_expense
        SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
            approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
@@ -173,7 +174,8 @@ export async function insertExpense(
            reverse_charge_vat_minor_units = $10, bank_rule_id = $11, bank_rule_name = $12,
            auto_approved = $13, vat_rate_code = $14, vat_rate_name = $15,
            vat_rate_percentage = $16, vat_treatment = $17, vat_recoverable = $18
-       WHERE company_id = $1 AND transaction_id = $2`,
+       WHERE company_id = $1 AND transaction_id = $2
+       RETURNING approval_generation`,
       [
         companyId,
         input.transactionId,
@@ -195,6 +197,7 @@ export async function insertExpense(
         vat?.vatRecoverable ?? null,
       ],
     );
+    approvalGeneration = updated.rows[0]?.approval_generation ?? 1;
     if (latest && latest.to_category !== input.category) {
       const approvalId = `reactivate-${randomUUID()}`;
       await client.query(
@@ -231,14 +234,15 @@ export async function insertExpense(
       );
     }
   } else {
-    await client.query(
+    const inserted = await client.query<{ approval_generation: number }>(
       `INSERT INTO statement_expense (
          transaction_id, company_id, evidence_hash, category, currency, minor_units,
          expense_date, description, approved_by, expense_description,
          vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
          bank_rule_id, bank_rule_name, auto_approved,
          vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+       RETURNING approval_generation`,
       [
         input.transactionId,
         companyId,
@@ -264,15 +268,46 @@ export async function insertExpense(
         vat?.vatRecoverable ?? null,
       ],
     );
+    approvalGeneration = inserted.rows[0]?.approval_generation ?? 1;
   }
   return {
-    transactionId: input.transactionId,
-    description: row.evidence.description,
-    ...(expenseDescription ? { expenseDescription } : {}),
-    date: row.evidence.completedDate,
-    category: input.category,
-    categoryName,
-    amount: serialized,
-    ...(vat ? { vatRateId: vat.vatRateId } : {}),
+    approvalGeneration,
+    expense: {
+      transactionId: input.transactionId,
+      description: row.evidence.description,
+      ...(expenseDescription ? { expenseDescription } : {}),
+      date: row.evidence.completedDate,
+      category: input.category,
+      categoryName,
+      amount: serialized,
+      ...(vat ? { vatRateId: vat.vatRateId } : {}),
+    },
   };
+}
+
+export async function insertExpense(
+  client: PoolClient,
+  userId: string,
+  companyId: string,
+  input: Omit<RecordExpenseInput, "approvalId">,
+  row: ExpenseTransaction,
+  expenseDescription: string | null,
+  categoryName: string,
+  ruleAttribution: ExpenseRuleAttribution | undefined,
+  role: CompanyRole,
+  registry: CountryPackRegistry = countryPackRegistry,
+): Promise<ApprovedExpense> {
+  const { expense } = await insertExpenseRecord(
+    client,
+    userId,
+    companyId,
+    input,
+    row,
+    expenseDescription,
+    categoryName,
+    ruleAttribution,
+    role,
+    registry,
+  );
+  return expense;
 }

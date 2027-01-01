@@ -43,7 +43,7 @@ export async function recordExpenses(
   )
     throw new ExpenseStoreError("validation", t("server.expenseTransactionsRequired"));
   const transactions = [...input.transactions].sort((a, b) =>
-    a.transactionId.localeCompare(b.transactionId),
+    a.transactionId < b.transactionId ? -1 : a.transactionId > b.transactionId ? 1 : 0,
   );
   const vatRateId = input.vatRateId?.trim() || undefined;
   const confirmation = JSON.stringify({

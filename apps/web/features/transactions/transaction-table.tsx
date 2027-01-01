@@ -19,7 +19,7 @@ import {
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import type { BankRuleMatch } from "@/lib/bank-rules";
-import { isActionAllowed } from "@/lib/company-capabilities";
+import { hasCompanyPermission, isActionAllowed } from "@/lib/company-capabilities";
 import { isDateLocked } from "@/lib/period-locks";
 import { type CategorySuggestion, suggestCategoryForSelection } from "@/lib/category-suggestions";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
@@ -67,19 +67,22 @@ export function TransactionTable({
   const lastToggledRef = useRef<string | null>(null);
   const shiftKeyRef = useRef(false);
   const { company, capabilities } = useShell();
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const unlocked = (row: ImportedStatementRow) =>
     !isDateLocked(row.completedDate, company.lockDate);
-  const expenses = review ? rows.filter((row) => unlocked(row) && canReviewExpense(row)) : [];
-  const deposits = isActionAllowed(capabilities.directorLoans.create)
-    ? rows.filter((row) => unlocked(row) && canReviewDeposit(row))
-    : [];
-  const approvedExpenses = review
-    ? []
-    : rows.filter((row) => unlocked(row) && canChangeCategory(row));
+  const expenses =
+    canWriteBooks && review ? rows.filter((row) => unlocked(row) && canReviewExpense(row)) : [];
+  const deposits =
+    canWriteBooks && isActionAllowed(capabilities.directorLoans.create)
+      ? rows.filter((row) => unlocked(row) && canReviewDeposit(row))
+      : [];
+  const approvedExpenses =
+    !canWriteBooks || review ? [] : rows.filter((row) => unlocked(row) && canChangeCategory(row));
   const categorySelection = approvedExpenses.some((row) => checked.has(row.id));
   const depositSelection = deposits.some((row) => checked.has(row.id));
   const eligible = categorySelection ? approvedExpenses : depositSelection ? deposits : expenses;
-  const selectionEnabled = review || deposits.length > 0 || approvedExpenses.length > 0;
+  const selectionEnabled =
+    canWriteBooks && (review || deposits.length > 0 || approvedExpenses.length > 0);
   const selectedRows = eligible.filter((row) => checked.has(row.id));
   const all = eligible.length > 0 && selectedRows.length === eligible.length;
   const bulk = selectedRows.length > 0;

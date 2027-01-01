@@ -300,6 +300,9 @@ CREATE TABLE statement_expense_approval (
   approved_by text NOT NULL REFERENCES "user"(id),
   approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
   confirmation jsonb NOT NULL,
+  approval_generation integer NULL CHECK (
+    approval_generation IS NULL OR approval_generation >= 1
+  ),
   approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (company_id, approved_by, approval_id)
 );
@@ -309,6 +312,7 @@ CREATE TABLE invoice_payment_match_approval (
   approved_by text NOT NULL REFERENCES "user"(id),
   approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
   confirmation jsonb NOT NULL,
+  match_id text NULL,
   approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (company_id, approved_by, approval_id)
 );

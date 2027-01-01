@@ -328,7 +328,9 @@ export function receiptStore(
       }
 
       // Deterministic sorted lock ordering prevents deadlocks across concurrent batch requests.
-      const sortedPairs = [...pairs].sort((a, b) => a.receiptId.localeCompare(b.receiptId));
+      const sortedPairs = [...pairs].sort((a, b) =>
+        a.receiptId < b.receiptId ? -1 : a.receiptId > b.receiptId ? 1 : 0,
+      );
       const receiptIds = sortedPairs.map((pair) => pair.receiptId);
       const transactionIds = [...seenTransactions].sort();
 

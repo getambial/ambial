@@ -14,7 +14,7 @@ import { Badge, Button, Card, Dialog, EmptyState, Feedback, IconButton } from "@
 import { useShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { type BankRule, sortBankRules } from "@/lib/bank-rules";
-import { isActionAllowed } from "@/lib/company-capabilities";
+import { hasCompanyPermission, isActionAllowed } from "@/lib/company-capabilities";
 import { getCountryVatRate } from "@/lib/vat";
 
 function describeConditions(rule: BankRule): string {
@@ -70,6 +70,7 @@ export function BankRulesPanel({
   onChanged: (message: string) => void;
 }) {
   const { company, capabilities } = useShell();
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const canRecordVat = isActionAllowed(capabilities.vat.record);
   const router = useRouter();
   const [isRefreshing, startRefresh] = useTransition();
@@ -173,9 +174,11 @@ export function BankRulesPanel({
         title={t("transactions.bankRulesEmptyTitle")}
         description={t("transactions.bankRulesEmptyDescription")}
         action={
-          <Button variant="primary" leadingIcon={<Plus />} onClick={onCreateRule}>
-            {t("transactions.createBankRule")}
-          </Button>
+          canWriteBooks ? (
+            <Button variant="primary" leadingIcon={<Plus />} onClick={onCreateRule}>
+              {t("transactions.createBankRule")}
+            </Button>
+          ) : undefined
         }
       />
     );
@@ -185,9 +188,11 @@ export function BankRulesPanel({
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-body text-muted-foreground">{t("transactions.bankRulesIntro")}</p>
-        <Button size="sm" variant="primary" leadingIcon={<Plus />} onClick={onCreateRule}>
-          {t("transactions.newBankRule")}
-        </Button>
+        {canWriteBooks ? (
+          <Button size="sm" variant="primary" leadingIcon={<Plus />} onClick={onCreateRule}>
+            {t("transactions.newBankRule")}
+          </Button>
+        ) : null}
       </div>
       {error ? <Feedback tone="danger" title={error} /> : null}
       <Card as="div" className="divide-y divide-border">
@@ -204,24 +209,26 @@ export function BankRulesPanel({
               className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4 sm:px-5"
             >
               <div className="flex min-w-0 flex-1 items-start gap-3">
-                <div className="flex shrink-0 flex-col gap-0.5 pt-0.5">
-                  <IconButton
-                    size="xs"
-                    label={t("transactions.bankRuleMoveUp", { name: rule.name })}
-                    disabled={index === 0 || rowBusy}
-                    onClick={() => void moveRule(index, -1)}
-                  >
-                    <ArrowUp aria-hidden="true" />
-                  </IconButton>
-                  <IconButton
-                    size="xs"
-                    label={t("transactions.bankRuleMoveDown", { name: rule.name })}
-                    disabled={index === ordered.length - 1 || rowBusy}
-                    onClick={() => void moveRule(index, 1)}
-                  >
-                    <ArrowDown aria-hidden="true" />
-                  </IconButton>
-                </div>
+                {canWriteBooks ? (
+                  <div className="flex shrink-0 flex-col gap-0.5 pt-0.5">
+                    <IconButton
+                      size="xs"
+                      label={t("transactions.bankRuleMoveUp", { name: rule.name })}
+                      disabled={index === 0 || rowBusy}
+                      onClick={() => void moveRule(index, -1)}
+                    >
+                      <ArrowUp aria-hidden="true" />
+                    </IconButton>
+                    <IconButton
+                      size="xs"
+                      label={t("transactions.bankRuleMoveDown", { name: rule.name })}
+                      disabled={index === ordered.length - 1 || rowBusy}
+                      onClick={() => void moveRule(index, 1)}
+                    >
+                      <ArrowDown aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                ) : null}
                 <div className="grid min-w-0 flex-1 gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-foreground">{rule.name}</span>
@@ -248,42 +255,44 @@ export function BankRulesPanel({
                   </p>
                 </div>
               </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-9 sm:pl-0">
-                {!rule.categoryArchived ? (
+              {canWriteBooks ? (
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-9 sm:pl-0">
+                  {!rule.categoryArchived ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={rowBusy}
+                      onClick={() => void toggleEnabled(rule)}
+                    >
+                      {rule.enabled
+                        ? t("transactions.bankRulePause")
+                        : t("transactions.bankRuleEnable")}
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
                     variant="ghost"
+                    leadingIcon={<Pencil />}
                     disabled={rowBusy}
-                    onClick={() => void toggleEnabled(rule)}
+                    onClick={() => onEditRule(rule)}
                   >
-                    {rule.enabled
-                      ? t("transactions.bankRulePause")
-                      : t("transactions.bankRuleEnable")}
+                    {t("company.edit")}
                   </Button>
-                ) : null}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  leadingIcon={<Pencil />}
-                  disabled={rowBusy}
-                  onClick={() => onEditRule(rule)}
-                >
-                  {t("company.edit")}
-                </Button>
-                <IconButton
-                  size="xs"
-                  label={`${t("transactions.deleteBankRule")} ${rule.name}`}
-                  disabled={rowBusy}
-                  onClick={() => setDeleteTarget(rule)}
-                >
-                  <Trash2 aria-hidden="true" />
-                </IconButton>
-              </div>
+                  <IconButton
+                    size="xs"
+                    label={`${t("transactions.deleteBankRule")} ${rule.name}`}
+                    disabled={rowBusy}
+                    onClick={() => setDeleteTarget(rule)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
+                </div>
+              ) : null}
             </div>
           );
         })}
       </Card>
-      {deleteTarget ? (
+      {canWriteBooks && deleteTarget ? (
         <Dialog
           eyebrow={company.name}
           title={t("transactions.deleteBankRule")}

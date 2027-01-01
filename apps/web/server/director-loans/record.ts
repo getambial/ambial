@@ -63,13 +63,14 @@ export async function recordDirectorLoans(
     bucket.push(item);
     itemsByApprovalId.set(item.approvalId, bucket);
   }
-  const sortedApprovalIds = [...itemsByApprovalId.keys()].sort((a, b) => a.localeCompare(b));
+  const compareCodeUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const sortedApprovalIds = [...itemsByApprovalId.keys()].sort(compareCodeUnits);
   const previouslyClaimedApprovals = new Set<string>();
   for (const approvalId of sortedApprovalIds) {
     const group = itemsByApprovalId.get(approvalId) ?? [];
     const confirmation = JSON.stringify(
       [...group]
-        .sort((a, b) => a.transactionId.localeCompare(b.transactionId))
+        .sort((a, b) => compareCodeUnits(a.transactionId, b.transactionId))
         .map(({ transactionId, evidenceHash, partyId }) => ({
           transactionId,
           evidenceHash,
@@ -204,7 +205,7 @@ export async function recordDirectorLoans(
       ]),
     ).entries(),
   ]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([, value]) => value);
   for (const { partyId, currency } of lockKeys) {
     await lockLoanAccount(client, companyId, partyId, currency);

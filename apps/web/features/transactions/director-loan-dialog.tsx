@@ -34,10 +34,11 @@ export function DirectorLoanDialog({
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const [partyId, setPartyId] = useState(defaultParty?.id ?? "");
   const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
+  const selectedPartyInvalid = Boolean(partyId) && !selectedParty;
   const partiesLoaded = Boolean(shell?.partiesLoaded);
   const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const showPartyPicker =
-    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const [approvalId] = useState(() => crypto.randomUUID());
   const [confirmed, setConfirmed] = useState(false);
@@ -90,6 +91,9 @@ export function DirectorLoanDialog({
           <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
             <p>{t("transactions.noEligibleDirectorsHelp")}</p>
           </Feedback>
+        )}
+        {selectedPartyInvalid && directorParties.length > 0 && (
+          <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
         )}
         {showPartyPicker && (
           <label htmlFor={`${id}-party`} className="grid gap-2 text-body font-medium">

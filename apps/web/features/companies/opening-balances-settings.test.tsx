@@ -5,7 +5,12 @@ import type { OpeningBalancesData } from "@/lib/opening-balances";
 import type { CompanyParty } from "@/lib/parties";
 import { ConnectedFeeds } from "../bank-accounts/connected-feeds";
 import { DocumentsScreen } from "../documents/documents-screen";
+import { InvoiceDetail } from "../invoices/invoice-detail";
+import { InvoicesScreen } from "../invoices/invoices-screen";
+import { PersonalExpenseDetail } from "../personal-expenses/personal-expense-detail";
 import { ShellProvider } from "../shell/shell-context";
+import { BankRulesPanel } from "../transactions/bank-rules-panel";
+import { TransactionTable } from "../transactions/transaction-table";
 import { OpeningBalancesSettings } from "./opening-balances-settings";
 
 vi.mock("@/app/app/companies/[companyId]/bank-accounts/sync-actions", () => ({
@@ -21,6 +26,21 @@ vi.mock("@/app/app/companies/[companyId]/bank-accounts/sync-actions", () => ({
 vi.mock("@/app/app/companies/[companyId]/transactions/personal-expense-actions", () => ({
   recordPersonalExpenseAction: vi.fn(),
   attachPersonalReceiptAction: vi.fn(),
+  reversePersonalExpenseAction: vi.fn(),
+}));
+vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
+  recordExpenseAction: vi.fn(),
+  recordExpensesAction: vi.fn(),
+  changeExpenseCategoriesAction: vi.fn(),
+  recordDirectorLoanAction: vi.fn(),
+  recordDirectorLoansAction: vi.fn(),
+  previewDirectorLoanRepaymentAction: vi.fn(),
+  recordDirectorLoanRepaymentAction: vi.fn(),
+  createBankRuleAction: vi.fn(),
+  updateBankRuleAction: vi.fn(),
+  deleteBankRuleAction: vi.fn(),
+  reorderBankRulesAction: vi.fn(),
+  applyBankRuleBatchAction: vi.fn(),
 }));
 
 const boundary = vi.hoisted(() => ({
@@ -60,7 +80,7 @@ function makeData(revision: number, minorUnits: string, id = "ob-wallet-1"): Ope
       {
         id,
         accountKind: "wallet",
-        provider: "revolut",
+        provider: "revolut" as const,
         account: "Main GBP",
         currency: "GBP",
         amount: { currency: "GBP", minorUnits },
@@ -89,7 +109,7 @@ beforeEach(() => {
     data: {
       id: "ob-wallet-1",
       accountKind: "wallet",
-      provider: "revolut",
+      provider: "revolut" as const,
       account: "Main GBP",
       currency: "GBP",
       amount: { currency: "GBP", minorUnits: "25000" },
@@ -464,44 +484,190 @@ it("preserves untouched GBP retry operationId when removing an unrelated EUR bal
   const recoveryPicker = screen.getByLabelText("Director") as HTMLSelectElement;
   fireEvent.change(recoveryPicker, { target: { value: aliceParty.id } });
   expect(screen.queryByText(/selected director is no longer active/i)).toBeNull();
+
+  // L1 (empty selection): Start with 2 directors, leave selection empty, refresh to 1 director (who is default) ->
+  // picker MUST stay visible so the user can choose Alice instead of getting stranded with a disabled Save button!
+  cleanup();
+  const emptyView = render(
+    renderWithParties(
+      [
+        { ...aliceParty, linkedUserId: null },
+        { ...bobParty, linkedUserId: null },
+      ],
+      { wallets: [], balances: [] },
+    ),
+  );
+  expect((screen.getByLabelText("Director") as HTMLSelectElement).value).toBe("");
+  emptyView.rerender(renderWithParties([aliceParty], { wallets: [], balances: [] }));
+  const emptyRecoveryPicker = screen.getByLabelText("Director") as HTMLSelectElement;
+  fireEvent.change(emptyRecoveryPicker, { target: { value: aliceParty.id } });
+  fireEvent.change(screen.getByLabelText("Opening balance"), { target: { value: "50.00" } });
+  expect((screen.getByRole("button", { name: "Save balance" }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
 });
 
-it("hides receipt upload, editing and unlinking controls in Documents for viewers while preserving read access", () => {
+it("hides write controls in Documents for viewers, closes open editors on demotion, and shows read-only empty copy", () => {
   window.history.replaceState(null, "", "/app/companies/studio/documents?document=rec-1");
-  render(
+  const sampleReceipt = {
+    id: "rec-1",
+    fileName: "hosting-invoice.pdf",
+    contentType: "application/pdf",
+    uploadedAt: "2026-04-10T10:00:00.000Z",
+    transactionId: "tx-1",
+    personalExpenseId: null,
+    extracted: {
+      source: "pdf-text" as const,
+      supplier: "Cloud Host",
+      date: "2026-04-10",
+      total: { currency: "GBP" as const, minorUnits: "5000" },
+    },
+  };
+  const sampleTx = {
+    id: "tx-1",
+    transactionId: "bank-tx-1",
+    evidenceHash: "hash-tx-1",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "CARD_PAYMENT",
+    completedDate: "2026-04-10",
+    description: "Cloud Host",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "-5000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "95000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: null,
+    expenseCategoryName: null,
+    expenseDescription: null,
+    expenseAmount: { currency: "GBP" as const, minorUnits: "5000" },
+    reviewable: true,
+  };
+  const renderDocs = (role: "owner" | "viewer", receipts = [sampleReceipt]) => (
     <ShellProvider
       value={{
-        company: { ...company, role: "viewer" },
+        company: { ...company, role },
         companies: [company],
-        email: "viewer@example.test",
-        currentUserId: "user-viewer",
+        email: `${role}@example.test`,
+        currentUserId: `user-${role}`,
         parties: [],
       }}
     >
-      <DocumentsScreen
-        receipts={[
-          {
-            id: "rec-1",
-            fileName: "hosting-invoice.pdf",
-            contentType: "application/pdf",
-            uploadedAt: "2026-04-10T10:00:00.000Z",
-            transactionId: "tx-1",
-            personalExpenseId: null,
-            extracted: {
-              source: "pdf-text",
-              supplier: "Cloud Host",
-              date: "2026-04-10",
-              total: { currency: "GBP", minorUnits: "5000" },
-            },
-          },
-        ]}
-        transactions={[
+      <DocumentsScreen receipts={receipts} transactions={[sampleTx]} />
+    </ShellProvider>
+  );
+
+  // L2: Open metadata editor as owner, then demote to viewer -> Save details MUST disappear immediately!
+  const view = render(renderDocs("owner"));
+  fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+  expect(screen.getByRole("button", { name: "Save details" })).toBeTruthy();
+
+  view.rerender(renderDocs("viewer"));
+  expect(screen.getByRole("link", { name: "Open transaction" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save details" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Upload receipts" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit details" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Re-scan file" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Unlink receipt" })).toBeNull();
+
+  // Empty Documents state for viewers shows read-only copy without upload instructions
+  window.history.replaceState(null, "", "/app/companies/studio/documents");
+  view.rerender(renderDocs("viewer", []));
+  expect(screen.getByText("Receipts uploaded by your team will appear here.")).toBeTruthy();
+  expect(screen.queryByText(/Drop PDF, JPG or PNG/i)).toBeNull();
+});
+
+it("hides financial write controls across Invoices, TransactionTable, BankRulesPanel and PersonalExpenseDetail for viewers", () => {
+  const viewerShell = {
+    company: { ...company, role: "viewer" as const },
+    companies: [company],
+    email: "viewer@example.test",
+    currentUserId: "user-viewer",
+    parties: [],
+  };
+  const noopActions = {
+    createDraft: vi.fn(),
+    saveDraft: vi.fn(),
+    issue: vi.fn(),
+    saveCustomer: vi.fn(),
+    saveSeller: vi.fn(),
+    voidInvoice: vi.fn(),
+    issueCreditNote: vi.fn(),
+  };
+  const draftInvoice = {
+    id: "inv-1",
+    companyId: "studio",
+    version: 1,
+    number: null,
+    shareToken: null,
+    voided: null,
+    creditNote: null,
+    createdAt: "2026-04-10T10:00:00.000Z",
+    updatedAt: "2026-04-10T10:00:00.000Z",
+    invoice: {
+      customer: "Acme Client",
+      description: "Design work",
+      amount: "100.00",
+      currency: "GBP" as const,
+      issueDate: "2026-04-10",
+      dueDate: "2026-05-10",
+      seller: {
+        name: "Example Studio",
+        addressLine1: "1 High St",
+        addressLine2: "",
+        city: "London",
+        postalCode: "SW1A 1AA",
+        country: "United Kingdom",
+        email: "billing@example.test",
+      },
+    },
+  };
+
+  // Invoices list + draft detail for viewers
+  render(
+    <ShellProvider value={viewerShell}>
+      <InvoicesScreen
+        companyId="studio"
+        companyName="Example Studio"
+        invoices={[draftInvoice]}
+        defaults={null}
+        selected={undefined}
+        selectedInvoice={null}
+        actions={noopActions}
+      />
+      <InvoiceDetail
+        record={draftInvoice}
+        companyName="Example Studio"
+        customers={[]}
+        seller={draftInvoice.invoice.seller}
+        actions={noopActions}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "New invoice" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit draft" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review and issue" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+
+  // TransactionTable bulk selection hidden for viewers
+  cleanup();
+  render(
+    <ShellProvider value={viewerShell}>
+      <TransactionTable
+        rows={[
           {
             id: "tx-1",
             transactionId: "bank-tx-1",
             evidenceHash: "hash-tx-1",
             rowNumber: 1,
-            provider: "revolut",
+            provider: "revolut" as const,
             account: "Main GBP",
             type: "CARD_PAYMENT",
             completedDate: "2026-04-10",
@@ -521,13 +687,94 @@ it("hides receipt upload, editing and unlinking controls in Documents for viewer
             reviewable: true,
           },
         ]}
+        review={true}
+        hrefFor={() => "#"}
+        dismissDetail={vi.fn()}
+        categories={[{ id: "office", name: "Office" }]}
+        onRecorded={vi.fn()}
       />
     </ShellProvider>,
   );
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
 
-  expect(screen.getByRole("link", { name: "Open transaction" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Upload receipts" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Edit details" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Rescan file" })).toBeNull();
+  // BankRulesPanel management hidden for viewers while read-only rule summary stays visible
+  cleanup();
+  render(
+    <ShellProvider value={viewerShell}>
+      <BankRulesPanel
+        companyId="studio"
+        rules={[
+          {
+            id: "rule-1",
+            companyId: "studio",
+            name: "Cloud hosting",
+            position: 1,
+            enabled: true,
+            autoApprove: false,
+            actionType: "expense",
+            matchField: "description",
+            matchOperator: "contains",
+            matchValue: "Cloud Host",
+            accountFilter: null,
+            currencyFilter: null,
+            minAmountMinor: null,
+            maxAmountMinor: null,
+            categoryId: "office",
+            categoryName: "Office",
+            categoryArchived: false,
+            vatRateId: null,
+            expenseDescription: null,
+            createdAt: "2026-04-01T00:00:00.000Z",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        ]}
+        unreviewedCountByRuleId={new Map()}
+        onCreateRule={vi.fn()}
+        onEditRule={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+  expect(screen.getByText("Cloud hosting")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "New rule" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+
+  // PersonalExpenseDetail reversal and receipt write controls hidden for viewers while read links stay visible
+  cleanup();
+  render(
+    <ShellProvider value={viewerShell}>
+      <PersonalExpenseDetail
+        companyId="studio"
+        expense={{
+          id: "pe-1",
+          supplier: "Trainline",
+          date: "2026-04-10",
+          amount: { currency: "GBP", minorUnits: "4200" },
+          category: "travel",
+          categoryName: "Travel",
+          purpose: "Client visit",
+          partyId: "party-alice",
+          paidByName: "Alice",
+          reversal: null,
+        }}
+        receipts={[
+          {
+            id: "rec-pe-1",
+            fileName: "ticket.pdf",
+            contentType: "application/pdf",
+            uploadedAt: "2026-04-10T12:00:00.000Z",
+            transactionId: null,
+            personalExpenseId: "pe-1",
+            extracted: null,
+          },
+        ]}
+        onClose={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+  expect(screen.getByRole("link", { name: "ticket.pdf" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Reverse expense" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Upload receipt" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Unlink receipt" })).toBeNull();
 });

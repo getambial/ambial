@@ -40,11 +40,6 @@ export async function reverseDirectorLoanAdvance(
   if (tx.evidence_hash !== input.evidenceHash) {
     throw new DirectorLoanError("conflict", t("server.receiptEvidenceChanged"));
   }
-  assertDatesAfterLock(
-    lockDate,
-    tx.completed_date,
-    (message) => new DirectorLoanError("conflict", message),
-  );
 
   const requestedRecordId = typeof input.recordId === "string" ? input.recordId.trim() : "";
   if (!requestedRecordId) {
@@ -76,6 +71,11 @@ export async function reverseDirectorLoanAdvance(
     }
     throw new DirectorLoanError("conflict", t("server.loanAdvanceNotActive"));
   }
+  assertDatesAfterLock(
+    lockDate,
+    tx.completed_date,
+    (message) => new DirectorLoanError("conflict", message),
+  );
 
   await lockLoanAccount(client, companyId, advance.party_id, advance.currency);
 
@@ -144,11 +144,6 @@ export async function reverseDirectorLoanRepayment(
   if (tx.evidence_hash !== input.evidenceHash) {
     throw new DirectorLoanError("conflict", t("server.paymentEvidenceChanged"));
   }
-  assertDatesAfterLock(
-    lockDate,
-    tx.completed_date,
-    (message) => new DirectorLoanError("conflict", message),
-  );
 
   const requestedRecordId = typeof input.recordId === "string" ? input.recordId.trim() : "";
   if (!requestedRecordId) {
@@ -180,6 +175,11 @@ export async function reverseDirectorLoanRepayment(
     }
     throw new DirectorLoanError("conflict", t("server.loanRepaymentNotActive"));
   }
+  assertDatesAfterLock(
+    lockDate,
+    tx.completed_date,
+    (message) => new DirectorLoanError("conflict", message),
+  );
 
   await lockLoanAccount(client, companyId, repayment.party_id, repayment.currency);
 

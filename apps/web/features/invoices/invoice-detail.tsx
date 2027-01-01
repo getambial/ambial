@@ -30,7 +30,7 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { TextField } from "@/components/ui/text-field";
 import { Textarea } from "@/components/ui/textarea";
 import { missingBillingAddressField } from "@/lib/billing-address";
-import { canRecordVatOn } from "@/lib/company-capabilities";
+import { canRecordVatOn, hasCompanyPermission } from "@/lib/company-capabilities";
 import { nativeCurrencies, rescaleExactDecimalInput } from "@/lib/currencies";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
@@ -70,6 +70,9 @@ export function InvoiceDetail({
   onCancelNew: () => void;
 }) {
   const shell = useOptionalShell();
+  const canWriteInvoices = shell
+    ? hasCompanyPermission(shell.capabilities.role, "invoices.write")
+    : true;
   const lockDate = shell?.company.lockDate ?? null;
   const defaultCurrency = shell?.company.reportingCurrency ?? "GBP";
   const today = new Date().toISOString().slice(0, 10);
@@ -222,7 +225,7 @@ export function InvoiceDetail({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {editing && status === "draft" ? (
+          {canWriteInvoices && editing && status === "draft" ? (
             <>
               <Button disabled={pending} onClick={cancelEdits}>
                 {t("invoices.cancelEdits")}
@@ -231,7 +234,7 @@ export function InvoiceDetail({
                 {t("invoices.saveDraft")}
               </Button>
             </>
-          ) : status === "draft" ? (
+          ) : canWriteInvoices && status === "draft" ? (
             <>
               <Button
                 leadingIcon={<Pencil />}
@@ -336,7 +339,7 @@ export function InvoiceDetail({
         </Feedback>
       ) : null}
 
-      {editing && status === "draft" ? (
+      {canWriteInvoices && editing && status === "draft" ? (
         <form
           id={EDIT_FORM_ID}
           className="grid min-w-0 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]"
@@ -555,7 +558,8 @@ export function InvoiceDetail({
                     {t("invoices.copyLink")}
                   </Button>
                   <p className="text-caption text-muted-foreground">{t("invoices.sharingHelp")} </p>
-                  {!creditNote &&
+                  {canWriteInvoices &&
+                  !creditNote &&
                   (status === "issued" || status === "paid") &&
                   record &&
                   (actions.issueCreditNote || (status === "issued" && actions.voidInvoice)) ? (
@@ -611,7 +615,7 @@ export function InvoiceDetail({
           {t("invoices.reloadSavedInvoice")}
         </Button>
       ) : null}
-      {confirmation ? (
+      {canWriteInvoices && confirmation ? (
         <InvoiceConfirmation
           companyName={companyName}
           terms={confirmation.invoice}
@@ -626,7 +630,7 @@ export function InvoiceDetail({
           }}
         />
       ) : null}
-      {crediting && record && actions.issueCreditNote ? (
+      {canWriteInvoices && crediting && record && actions.issueCreditNote ? (
         <Dialog
           eyebrow={companyName}
           title={t("invoices.issueCreditNoteTitle", { number: record.number ?? "" })}
@@ -725,7 +729,7 @@ export function InvoiceDetail({
           </div>
         </Dialog>
       ) : null}
-      {voiding && record && actions.voidInvoice ? (
+      {canWriteInvoices && voiding && record && actions.voidInvoice ? (
         <Dialog
           eyebrow={companyName}
           title={t("invoices.voidInvoiceTitle", { number: record.number ?? "" })}

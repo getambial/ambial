@@ -296,11 +296,6 @@ export function bankTreatmentStore(
         if (tx.rows[0].evidence_hash !== input.evidenceHash) {
           throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
         }
-        assertDatesAfterLock(
-          lockDate,
-          tx.rows[0].completed_date,
-          (message) => new BankTreatmentError("conflict", message),
-        );
         const existing = await client.query<{
           id: string;
           kind: BankTreatmentKind;
@@ -311,8 +306,23 @@ export function bankTreatmentStore(
         );
         const treatment = existing.rows[0];
         if (!treatment?.active) {
+          const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
+            `SELECT reversed_by, reason
+             FROM statement_treatment_reversal
+             WHERE company_id = $1 AND treatment_id = $2 AND transaction_id = $3`,
+            [companyId, input.treatmentId, input.transactionId],
+          );
+          const prior = priorReversal.rows[0];
+          if (prior && prior.reversed_by === userId && prior.reason === reason) {
+            return;
+          }
           throw new BankTreatmentError("conflict", t("server.treatmentNotFound"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          tx.rows[0].completed_date,
+          (message) => new BankTreatmentError("conflict", message),
+        );
         await client.query(
           "UPDATE statement_treatment SET active = false WHERE company_id = $1 AND id = $2",
           [companyId, treatment.id],
@@ -359,11 +369,6 @@ export function bankTreatmentStore(
         if (tx.rows[0].evidence_hash !== input.evidenceHash) {
           throw new BankTreatmentError("conflict", t("server.transactionEvidenceChanged"));
         }
-        assertDatesAfterLock(
-          lockDate,
-          tx.rows[0].completed_date,
-          (message) => new BankTreatmentError("conflict", message),
-        );
         const requestedGeneration = input.approvalGeneration;
         if (!Number.isInteger(requestedGeneration) || requestedGeneration < 1) {
           throw new BankTreatmentError("validation", t("server.expenseReversalGenerationRequired"));
@@ -392,6 +397,11 @@ export function bankTreatmentStore(
           }
           throw new BankTreatmentError("conflict", t("server.expenseNotFoundToReverse"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          tx.rows[0].completed_date,
+          (message) => new BankTreatmentError("conflict", message),
+        );
         const current = await client.query<{
           category: string;
           category_name: string | null;

@@ -211,7 +211,9 @@ export async function applyAutoApproveBankRules(
   };
   const lockDate = company.books_locked_through;
 
-  const ordered = [...params.insertedTransactions].sort((a, b) => a.id.localeCompare(b.id));
+  const ordered = [...params.insertedTransactions].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
   let autoApprovedCount = 0;
 
   for (const tx of ordered) {
@@ -506,7 +508,9 @@ export function bankRuleStore(database: Pool) {
               expenseDescription: item.expenseDescription,
             }),
           }))
-          .sort((a, b) => a.transactionId.localeCompare(b.transactionId));
+          .sort((a, b) =>
+            a.transactionId < b.transactionId ? -1 : a.transactionId > b.transactionId ? 1 : 0,
+          );
       } catch (error) {
         if (error instanceof ExpenseStoreError) {
           throw new BankRuleError(error.code, error.message);

@@ -29,6 +29,9 @@ export default {
   linkStatus: "Link status",
   noDocumentsMatchTheseFilters: "No documents match these filters",
   noReceiptsUploaded: "No receipts uploaded",
+  noReceiptsUploadedViewer: "Receipts uploaded by your team will appear here.",
+  unlinkedReceiptViewer: "Not linked to a transaction yet.",
+  noExtractedDetailsViewer: "No details extracted yet.",
   tryADifferentSearchOrLinkStatus: "Try a different search or link status.",
   dropPdfJpgOrPngFilesHereOr:
     "Drop PDF, JPG or PNG files here, or choose Upload receipts. Each file can be up to 5 MB.",

@@ -325,11 +325,6 @@ export function openingBalanceStore(database: Pool) {
 
         // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
         const lockDate = await readCompanyLockDate(client, companyId);
-        assertDatesAfterLock(
-          lockDate,
-          input.asOfDate,
-          (message) => new OpeningBalanceError("conflict", message),
-        );
 
         if (input.accountKind === "wallet") {
           const provider = input.provider.trim();
@@ -374,7 +369,7 @@ export function openingBalanceStore(database: Pool) {
             }
             assertDatesAfterLock(
               lockDate,
-              currentWallet.as_of_date,
+              [currentWallet.as_of_date, input.asOfDate],
               (message) => new OpeningBalanceError("conflict", message),
             );
             const updated = await client.query<StoredOpeningRow>(
@@ -405,6 +400,11 @@ export function openingBalanceStore(database: Pool) {
           if (expectedId !== null || expectedRevision !== null) {
             throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
           }
+          assertDatesAfterLock(
+            lockDate,
+            input.asOfDate,
+            (message) => new OpeningBalanceError("conflict", message),
+          );
           const inserted = await client.query<StoredOpeningRow>(
             `INSERT INTO company_opening_balance
                (id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by)
@@ -479,7 +479,7 @@ export function openingBalanceStore(database: Pool) {
           }
           assertDatesAfterLock(
             lockDate,
-            currentLoan.as_of_date,
+            [currentLoan.as_of_date, input.asOfDate],
             (message) => new OpeningBalanceError("conflict", message),
           );
           const updated = await client.query<StoredOpeningRow>(
@@ -513,6 +513,11 @@ export function openingBalanceStore(database: Pool) {
         if (expectedId !== null || expectedRevision !== null) {
           throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }
+        assertDatesAfterLock(
+          lockDate,
+          input.asOfDate,
+          (message) => new OpeningBalanceError("conflict", message),
+        );
         const insertedLoan = await client.query<StoredOpeningRow>(
           `INSERT INTO company_opening_balance
              (id, company_id, account_kind, payer_user_id, party_id, currency, minor_units, as_of_date, recorded_by)

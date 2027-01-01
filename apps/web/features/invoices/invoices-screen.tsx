@@ -25,7 +25,7 @@ import {
 import { CompanyPage } from "@/features/shell/company-page";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
-import { isActionAllowed } from "@/lib/company-capabilities";
+import { hasCompanyPermission, isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import type { InvoiceEditorDefaults, InvoiceRecord, InvoiceSummary } from "@/lib/invoices";
 import { getCountryVatRates } from "@/lib/vat";
@@ -62,6 +62,9 @@ export function InvoicesScreen({
 }) {
   const router = useRouter();
   const shell = useOptionalShell();
+  const canWriteInvoices = shell
+    ? hasCompanyPermission(shell.capabilities.role, "invoices.write")
+    : true;
   const base = `/app/companies/${companyId}/invoices`;
   const companyVatRates = getCountryVatRates(shell?.company.businessProfile?.countryCode);
   const vatRates = shell && isActionAllowed(shell.capabilities.vat.record) ? companyVatRates : [];
@@ -123,7 +126,7 @@ export function InvoicesScreen({
           >
             {t("invoices.invoices")}
           </ButtonLink>
-          {record || selected === "new" ? (
+          {record || (selected === "new" && canWriteInvoices) ? (
             <InvoiceDetail
               key={record ? `${record.id}-${Boolean(record.invoice.issuedAt)}` : "new"}
               record={record ?? null}
@@ -149,14 +152,16 @@ export function InvoicesScreen({
           <PageHeader
             title={t("invoices.invoices")}
             actions={
-              <ButtonLink
-                href={`${base}?invoice=new`}
-                size="sm"
-                variant="primary"
-                leadingIcon={<Plus />}
-              >
-                {t("invoices.newInvoice")}
-              </ButtonLink>
+              canWriteInvoices ? (
+                <ButtonLink
+                  href={`${base}?invoice=new`}
+                  size="sm"
+                  variant="primary"
+                  leadingIcon={<Plus />}
+                >
+                  {t("invoices.newInvoice")}
+                </ButtonLink>
+              ) : undefined
             }
           />
           {invoices.length > 0 && (
@@ -249,9 +254,11 @@ export function InvoicesScreen({
               title={t("invoices.noInvoicesYet")}
               description={t("invoices.emptyInvoicesHelp")}
               action={
-                <ButtonLink href={`${base}?invoice=new`} variant="primary" leadingIcon={<Plus />}>
-                  {t("invoices.newInvoice")}
-                </ButtonLink>
+                canWriteInvoices ? (
+                  <ButtonLink href={`${base}?invoice=new`} variant="primary" leadingIcon={<Plus />}>
+                    {t("invoices.newInvoice")}
+                  </ButtonLink>
+                ) : undefined
               }
             />
           )}

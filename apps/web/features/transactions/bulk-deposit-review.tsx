@@ -34,8 +34,9 @@ export function BulkDepositReview({
   const defaultParty = defaultCounterpartyForActor(parties, currentUserId);
   const [partyId, setPartyId] = useState(defaultParty?.id ?? "");
   const selectedParty = directorParties.find((party) => party.id === partyId) ?? null;
+  const selectedPartyInvalid = Boolean(partyId) && !selectedParty;
   const showPartyPicker =
-    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
   const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const actorIsSelectedParty = Boolean(
@@ -145,6 +146,9 @@ export function BulkDepositReview({
             <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
               <p>{t("transactions.noEligibleDirectorsHelp")}</p>
             </Feedback>
+          )}
+          {source === "personal" && selectedPartyInvalid && directorParties.length > 0 && (
+            <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
           )}
           {source === "personal" && showPartyPicker && (
             <div className="grid gap-2">

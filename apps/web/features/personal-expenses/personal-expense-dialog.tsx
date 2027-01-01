@@ -49,8 +49,6 @@ export function PersonalExpenseDialog({
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const partiesLoaded = Boolean(shell?.partiesLoaded);
   const noEligibleParties = partiesLoaded && directorParties.length === 0;
-  const showPartyPicker =
-    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
   const today = new Date().toISOString().slice(0, 10);
   const extracted = receipt?.extracted;
   const extractedCurrency = extracted?.total
@@ -79,6 +77,9 @@ export function PersonalExpenseDialog({
     partyId: defaultParty?.id ?? "",
   });
   const selectedParty = directorParties.find((party) => party.id === fields.partyId) ?? null;
+  const selectedPartyInvalid = Boolean(fields.partyId) && !selectedParty;
+  const showPartyPicker =
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
   const dateVatEligible = shell
     ? canRecordVatOn(shell.company, fields.date, shell.capabilities.role)
     : false;
@@ -278,6 +279,9 @@ export function PersonalExpenseDialog({
               required
               onChange={(event) => setFields({ ...fields, supplier: event.currentTarget.value })}
             />
+            {selectedPartyInvalid && directorParties.length > 0 && (
+              <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+            )}
             {showPartyPicker && (
               <label className="grid gap-2 text-body font-medium" htmlFor={`${id}-party`}>
                 {t("personal.paidBy")}

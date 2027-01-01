@@ -2800,5 +2800,341 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     );
     expect(afterStaleExpenseReversal?.expenseCategory).toBe(payrollCat.id);
     expect(afterStaleExpenseReversal?.expenseApprovalGeneration).toBe(2);
+
+    // M1: Original gen 1 office expense approvalId MUST NOT acknowledge replacement gen 2 payroll expense!
+    await expect(
+      expenses.recordExpense(owner, co.id, {
+        approvalId: expGen1ApprovalId,
+        transactionId: expPayTx.id,
+        evidenceHash: expPayTx.evidenceHash,
+        category: officeCat.id,
+        categoryName: officeCat.name,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // M1: Reverse match B -> rematch the SAME invoice A under fresh approvalId -> retrying original
+    // matchAApprovalId MUST REJECT because active matchId differs from original matchAId!
+    const matchBId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === invPayTx.id)
+        ?.matchedInvoice?.matchId,
+      "match B id",
+    );
+    await payments.reversePaymentMatch(owner, co.id, {
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      matchId: matchBId,
+      reason: "Switching back to invoice A",
+    });
+    const rematchAApprovalId = randomUUID();
+    await payments.matchPayment(owner, co.id, {
+      approvalId: rematchAApprovalId,
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      invoiceId: invA.id,
+      invoiceVersion: invA.version,
+    });
+    await expect(
+      payments.matchPayment(owner, co.id, {
+        approvalId: matchAApprovalId,
+        transactionId: invPayTx.id,
+        evidenceHash: invPayTx.evidenceHash,
+        invoiceId: invA.id,
+        invoiceVersion: invA.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    // Exact retry of the active rematch approvalId still succeeds idempotently!
+    await payments.matchPayment(owner, co.id, {
+      approvalId: rematchAApprovalId,
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      invoiceId: invA.id,
+      invoiceVersion: invA.version,
+    });
+
+    // M2: Locale-independent total ordering prevents deadlocks when concurrent batch loan approvals
+    // pass Unicode canonically equivalent (NFC vs NFD) approval IDs in opposite input orders!
+    const csv3 = makeRevolutCsv([
+      {
+        date: "2026-05-14",
+        id: "hd-unicode-1",
+        type: "TOPUP",
+        desc: "Unicode 1",
+        amount: "20.00",
+        balance: "460.00",
+      },
+      {
+        date: "2026-05-15",
+        id: "hd-unicode-2",
+        type: "TOPUP",
+        desc: "Unicode 2",
+        amount: "25.00",
+        balance: "485.00",
+      },
+      {
+        date: "2026-05-16",
+        id: "hd-lock-exp",
+        type: "CARD_PAYMENT",
+        desc: "Pre-lock expense",
+        amount: "-15.00",
+        balance: "470.00",
+      },
+      {
+        date: "2026-05-17",
+        id: "hd-lock-adv",
+        type: "TOPUP",
+        desc: "Pre-lock advance",
+        amount: "40.00",
+        balance: "510.00",
+      },
+      {
+        date: "2026-05-18",
+        id: "hd-lock-rep",
+        type: "TRANSFER",
+        desc: "Pre-lock repayment",
+        amount: "-10.00",
+        balance: "500.00",
+      },
+    ]);
+    const prev3 = await statements.preview(owner, co.id, csv3);
+    await statements.confirm(owner, co.id, csv3, prev3.fileHash);
+    const txs3 = await statements.listTransactions(owner, co.id);
+    const tx3 = (src: string) =>
+      must(
+        txs3.find((r) => r.transactionId === src),
+        src,
+      );
+    const u1 = tx3("hd-unicode-1");
+    const u2 = tx3("hd-unicode-2");
+    const nfcId = `batch-\u00e9-${randomUUID()}`;
+    const nfdId = nfcId.replace("\u00e9", "e\u0301");
+    expect(nfcId.localeCompare(nfdId)).toBe(0);
+    expect(nfcId === nfdId).toBe(false);
+    // Lock u1 so the first batch claims both approval IDs in strict code-unit order and blocks on
+    // statement_transaction, while the second batch (opposite input order) blocks cleanly on the
+    // FIRST approval ID rather than deadlocking on the pair!
+    const uniLockClient = await db.connect();
+    let uniP1Pid = 0;
+    let uniP2Pid = 0;
+    let uniOutcomes: PromiseSettledResult<void>[];
+    try {
+      await uniLockClient.query("BEGIN");
+      const { rows: uPidRows } = await uniLockClient.query<{ pid: number }>(
+        "SELECT pg_backend_pid()::int AS pid",
+      );
+      const uniLockPid = must(uPidRows[0]?.pid, "uniLockClient pid");
+      await uniLockClient.query("SELECT id FROM statement_transaction WHERE id = $1 FOR UPDATE", [
+        u1.id,
+      ]);
+      const up1 = settle(
+        loans.recordDirectorLoans(owner, co.id, [
+          { transactionId: u1.id, evidenceHash: u1.evidenceHash, approvalId: nfcId },
+          { transactionId: u2.id, evidenceHash: u2.evidenceHash, approvalId: nfdId },
+        ]),
+      );
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const waiting = await admin.query<{ pid: number }>(
+          "SELECT pid::int AS pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+          [uniLockPid],
+        );
+        if (waiting.rows[0]?.pid) {
+          uniP1Pid = waiting.rows[0].pid;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const up2 = settle(
+        loans.recordDirectorLoans(owner, co.id, [
+          { transactionId: u2.id, evidenceHash: u2.evidenceHash, approvalId: nfdId },
+          { transactionId: u1.id, evidenceHash: u1.evidenceHash, approvalId: nfcId },
+        ]),
+      );
+      if (uniP1Pid > 0) {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          const blocked = await admin.query<{ pid: number }>(
+            "SELECT pid::int AS pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            [uniP1Pid],
+          );
+          if (blocked.rows[0]?.pid) {
+            uniP2Pid = blocked.rows[0].pid;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
+      await uniLockClient.query("COMMIT");
+      uniOutcomes = await Promise.all([up1, up2]);
+    } finally {
+      await uniLockClient.query("ROLLBACK").catch(() => {});
+      uniLockClient.release();
+    }
+    expect(uniP1Pid).toBeGreaterThan(0);
+    expect(uniP2Pid).toBeGreaterThan(0);
+    expect(uniOutcomes[0]?.status).toBe("fulfilled");
+    expect(uniOutcomes[1]?.status).toBe("fulfilled");
+
+    // M3: Already-completed operations remain idempotent AFTER a period lock covers their dates,
+    // while genuinely new mutations on locked dates still reject with conflict!
+    const lockExpTx = tx3("hd-lock-exp");
+    const lockAdvTx = tx3("hd-lock-adv");
+    const lockRepTx = tx3("hd-lock-rep");
+    await expenses.recordExpense(owner, co.id, {
+      approvalId: randomUUID(),
+      transactionId: lockExpTx.id,
+      evidenceHash: lockExpTx.evidenceHash,
+      category: officeCat.id,
+      categoryName: officeCat.name,
+    });
+    await treatments.reverseExpense(owner, co.id, {
+      transactionId: lockExpTx.id,
+      evidenceHash: lockExpTx.evidenceHash,
+      approvalGeneration: 1,
+      reason: "Reversed before lock",
+    });
+
+    await loans.recordDirectorLoan(owner, co.id, {
+      transactionId: lockAdvTx.id,
+      evidenceHash: lockAdvTx.evidenceHash,
+      approvalId: randomUUID(),
+    });
+    const lockAdvRecordId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === lockAdvTx.id)
+        ?.directorLoanId ?? undefined,
+      "lock adv recordId",
+    );
+    await loans.reverseDirectorLoanAdvance(owner, co.id, {
+      transactionId: lockAdvTx.id,
+      evidenceHash: lockAdvTx.evidenceHash,
+      recordId: lockAdvRecordId,
+      reason: "Advance reversed before lock",
+    });
+
+    const repPreview = await loans.previewDirectorLoanRepayment(owner, co.id, {
+      transactionId: lockRepTx.id,
+      evidenceHash: lockRepTx.evidenceHash,
+      partyId: ownerParty.id,
+    });
+    await loans.recordDirectorLoanRepayment(owner, co.id, {
+      transactionId: lockRepTx.id,
+      evidenceHash: lockRepTx.evidenceHash,
+      partyId: ownerParty.id,
+      expectedBefore: repPreview.before,
+      previewToken: repPreview.previewToken,
+    });
+    const lockRepRecordId = must(
+      (await statements.listTransactions(owner, co.id)).find((r) => r.id === lockRepTx.id)
+        ?.directorLoanRepaymentId ?? undefined,
+      "lock rep recordId",
+    );
+    await loans.reverseDirectorLoanRepayment(owner, co.id, {
+      transactionId: lockRepTx.id,
+      evidenceHash: lockRepTx.evidenceHash,
+      recordId: lockRepRecordId,
+      reason: "Repayment reversed before lock",
+    });
+
+    const preLockWalletOpId = randomUUID();
+    const preLockWallet = await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "wallet",
+      provider: "revolut",
+      account: "Lock Retry GBP",
+      currency: "GBP",
+      amount: "75.00",
+      asOfDate: "2026-05-01",
+      operationId: preLockWalletOpId,
+    });
+    const preLockDlOpId = randomUUID();
+    const preLockDl = await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "director-loan",
+      partyId: ownerParty.id,
+      currency: "CAD",
+      amount: "90.00",
+      asOfDate: "2026-05-01",
+      operationId: preLockDlOpId,
+    });
+
+    // Now lock the books through 2026-05-31!
+    const periodLocks = periodLockStore(db);
+    await periodLocks.updateLockDate(owner, co.id, { lockDate: "2026-05-31" });
+
+    // All 6 exact retries MUST succeed idempotently despite the period lock!
+    await treatments.reverseExpense(owner, co.id, {
+      transactionId: lockExpTx.id,
+      evidenceHash: lockExpTx.evidenceHash,
+      approvalGeneration: 1,
+      reason: "Reversed before lock",
+    });
+    await payments.reversePaymentMatch(owner, co.id, {
+      transactionId: invPayTx.id,
+      evidenceHash: invPayTx.evidenceHash,
+      matchId: matchBId,
+      reason: "Switching back to invoice A",
+    });
+    await loans.reverseDirectorLoanAdvance(owner, co.id, {
+      transactionId: lockAdvTx.id,
+      evidenceHash: lockAdvTx.evidenceHash,
+      recordId: lockAdvRecordId,
+      reason: "Advance reversed before lock",
+    });
+    await loans.reverseDirectorLoanRepayment(owner, co.id, {
+      transactionId: lockRepTx.id,
+      evidenceHash: lockRepTx.evidenceHash,
+      recordId: lockRepRecordId,
+      reason: "Repayment reversed before lock",
+    });
+    expect(
+      await openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Lock Retry GBP",
+        currency: "GBP",
+        amount: "75.00",
+        asOfDate: "2026-05-01",
+        operationId: preLockWalletOpId,
+      }),
+    ).toEqual(preLockWallet);
+    expect(
+      await openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        partyId: ownerParty.id,
+        currency: "CAD",
+        amount: "90.00",
+        asOfDate: "2026-05-01",
+        operationId: preLockDlOpId,
+      }),
+    ).toEqual(preLockDl);
+
+    // Genuinely NEW mutations inside the locked period MUST still be rejected!
+    await expect(
+      treatments.reverseExpense(owner, co.id, {
+        transactionId: expPayTx.id,
+        evidenceHash: expPayTx.evidenceHash,
+        approvalGeneration: 2,
+        reason: "New reversal after lock",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "New Locked Wallet GBP",
+        currency: "GBP",
+        amount: "10.00",
+        asOfDate: "2026-05-01",
+        operationId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Lock Retry GBP",
+        currency: "GBP",
+        amount: "80.00",
+        asOfDate: "2026-05-01",
+        expectedId: preLockWallet.id,
+        expectedRevision: preLockWallet.revision,
+        operationId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 });

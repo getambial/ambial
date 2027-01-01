@@ -23,7 +23,7 @@ import { statementExpenseAmount } from "../imports/expense-amount";
 import {
   activeExpenseCategory,
   ExpenseStoreError,
-  insertExpense,
+  insertExpenseRecord,
   validateExpenseDetails,
 } from "./approval";
 import { recordExpenses } from "./record-expenses";
@@ -103,9 +103,13 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
           [companyId, userId, approvalId, confirmation],
         );
         const alreadyClaimed = !receipt.rowCount;
+        let priorGeneration: number | null = null;
         if (alreadyClaimed) {
-          const prior = await client.query<{ matches: boolean }>(
-            `SELECT confirmation = $4::jsonb AS matches
+          const prior = await client.query<{
+            matches: boolean;
+            approval_generation: number | null;
+          }>(
+            `SELECT confirmation = $4::jsonb AS matches, approval_generation
              FROM statement_expense_approval
              WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
             [companyId, userId, approvalId, confirmation],
@@ -113,6 +117,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
           if (!prior.rows[0]?.matches) {
             throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
           }
+          priorGeneration = prior.rows[0].approval_generation;
         }
         const lockDate = await readCompanyLockDate(client, companyId);
         const transaction = await client.query<{
@@ -127,13 +132,15 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
         if (!row) throw new ExpenseStoreError("not-found", t("server.transactionUnavailable"));
         if (row.evidence_hash !== input.evidenceHash)
           throw new ExpenseStoreError("conflict", t("server.transactionEvidenceChanged"));
-        const existing = await client.query<ExpenseRow & { original_category: string }>(
-          "SELECT e.transaction_id, e.description, e.expense_description, e.expense_date::text, e.category, e.original_category, c.name AS category_name, e.currency, e.minor_units, e.evidence_hash, e.vat_rate_id FROM current_statement_expense e LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category WHERE e.transaction_id = $1 AND e.company_id = $2",
+        const existing = await client.query<
+          ExpenseRow & { original_category: string; approval_generation: number }
+        >(
+          "SELECT e.transaction_id, e.description, e.expense_description, e.expense_date::text, e.category, e.original_category, e.approval_generation, c.name AS category_name, e.currency, e.minor_units, e.evidence_hash, e.vat_rate_id FROM current_statement_expense e LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category WHERE e.transaction_id = $1 AND e.company_id = $2",
           [input.transactionId, companyId],
         );
         const saved = existing.rows[0];
         if (alreadyClaimed) {
-          if (!saved) {
+          if (!saved || priorGeneration === null || saved.approval_generation !== priorGeneration) {
             throw new ExpenseStoreError("conflict", t("server.expenseApprovalAlreadyReversed"));
           }
           return approved(saved);
@@ -160,7 +167,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
               : t("server.treatmentAlreadyClassified"),
           );
         const categoryName = await activeExpenseCategory(client, companyId, input);
-        return insertExpense(
+        const recorded = await insertExpenseRecord(
           client,
           userId,
           companyId,
@@ -172,6 +179,13 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
           role,
           registry,
         );
+        await client.query(
+          `UPDATE statement_expense_approval
+           SET approval_generation = $4
+           WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+          [companyId, userId, approvalId, recorded.approvalGeneration],
+        );
+        return recorded.expense;
       });
     },
     async recordExpenses(

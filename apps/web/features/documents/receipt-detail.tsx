@@ -450,8 +450,8 @@ export function ReceiptDetail({
             ) : undefined
           }
         >
-          {metadataError && <Feedback tone="danger" title={metadataError} />}
-          {editingMetadata ? (
+          {canWriteBooks && metadataError && <Feedback tone="danger" title={metadataError} />}
+          {canWriteBooks && editingMetadata ? (
             <div className="grid gap-3">
               <div className="grid gap-1.5">
                 <label htmlFor={`${id}-kind`} className="text-caption font-medium">
@@ -565,7 +565,9 @@ export function ReceiptDetail({
             </>
           ) : (
             <p className="text-caption text-muted-foreground">
-              {t("documents.noExtractedDetails")}
+              {canWriteBooks
+                ? t("documents.noExtractedDetails")
+                : t("documents.noExtractedDetailsViewer")}
             </p>
           )}
         </DetailSection>
@@ -619,18 +621,20 @@ export function ReceiptDetail({
               />
             ) : (
               <p className="text-body text-muted-foreground">
-                {hasTransactions
-                  ? t("documents.chooseThePaymentThisReceiptBelongsTo")
-                  : rich("documents.importStatementPrompt", {
-                      link: (
-                        <a
-                          className="text-foreground underline underline-offset-4"
-                          href={path("/bank-accounts/import")}
-                        >
-                          {t("documents.importStatement")}
-                        </a>
-                      ),
-                    })}
+                {!canWriteBooks
+                  ? t("documents.unlinkedReceiptViewer")
+                  : hasTransactions
+                    ? t("documents.chooseThePaymentThisReceiptBelongsTo")
+                    : rich("documents.importStatementPrompt", {
+                        link: (
+                          <a
+                            className="text-foreground underline underline-offset-4"
+                            href={path("/bank-accounts/import")}
+                          >
+                            {t("documents.importStatement")}
+                          </a>
+                        ),
+                      })}
               </p>
             )}
           </DetailSection>
@@ -689,7 +693,7 @@ export function ReceiptDetail({
             </DetailSection>
           )}
       </DetailPanel>
-      {review && (
+      {canWriteBooks && review && (
         <PersonalReceiptDialog
           companyId={companyId}
           expense={review.expense}

@@ -322,8 +322,7 @@ export function OpeningBalancesSettings({
   const selectedParty = directorParties.find((party) => party.id === dlPartyId) ?? null;
   const selectedPartyInvalid = Boolean(dlPartyId) && !selectedParty;
   const showPartyPicker =
-    directorParties.length > 1 ||
-    (directorParties.length > 0 && (!defaultParty || selectedPartyInvalid));
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
   const missingParty = (partiesLoaded || directorParties.length > 0) && !selectedParty;
   const [notice, setNotice] = useState("");
   const defaultDlDate = data.wallets[0]

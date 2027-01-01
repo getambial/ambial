@@ -351,7 +351,9 @@ export function DocumentsScreen({
                 description={
                   merged.length
                     ? t("documents.tryADifferentSearchOrLinkStatus")
-                    : t("documents.dropPdfJpgOrPngFilesHereOr")
+                    : canWriteBooks
+                      ? t("documents.dropPdfJpgOrPngFilesHereOr")
+                      : t("documents.noReceiptsUploadedViewer")
                 }
                 action={
                   merged.length ? (
@@ -486,7 +488,7 @@ export function DocumentsScreen({
             </div>
           )}
         </div>
-        {selected && (dialog === "link" || dialog === "unlink") && (
+        {canWriteBooks && selected && (dialog === "link" || dialog === "unlink") && (
           <ReceiptLinkDialog
             key={`${selected.id}:${dialog}`}
             receipt={selected}
@@ -499,7 +501,7 @@ export function DocumentsScreen({
             onChanged={changed}
           />
         )}
-        {dialog === "batch" && (
+        {canWriteBooks && dialog === "batch" && (
           <ReceiptBatchMatchDialog
             companyId={companyId}
             companyName={companyName}
@@ -520,7 +522,9 @@ export function DocumentsScreen({
             }}
           />
         )}
-        {selected &&
+        {canWriteBooks &&
+          canRecordPersonalExpense &&
+          selected &&
           !selected.transactionId &&
           !selected.personalExpenseId &&
           dialog === "personal" && (

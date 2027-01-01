@@ -43,7 +43,7 @@ export async function changeExpenseCategories(
   )
     throw new ExpenseStoreError("validation", t("server.expenseCategoryChangeRequired"));
   const transactions = [...input.transactions].sort((a, b) =>
-    a.transactionId.localeCompare(b.transactionId),
+    a.transactionId < b.transactionId ? -1 : a.transactionId > b.transactionId ? 1 : 0,
   );
   const confirmation = JSON.stringify({
     transactions: transactions.map(
