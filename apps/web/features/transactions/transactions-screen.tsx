@@ -37,8 +37,8 @@ import { planReceiptAutoMatches } from "@/lib/receipt-matching";
 import type { Receipt, ReceiptMatchDismissal } from "@/lib/receipts";
 import {
   encodeWalletKey,
+  findMatchingWallets,
   type ImportedStatementRow,
-  matchesWalletFilter,
 } from "@/lib/statement-import";
 import { BankRuleBatchDialog, type BankRuleBatchRow } from "./bank-rule-batch-dialog";
 import { BankRuleDialog, type BankRuleDialogSeed } from "./bank-rule-dialog";
@@ -153,38 +153,38 @@ function describeLegacyWalletParam(raw: string, suffix?: string): string {
 
 export function resolveTransactionWalletFilter(
   rawWalletParam: string,
-  options: readonly TransactionWalletOption[],
+  periodOptions: readonly TransactionWalletOption[],
+  allOptions: readonly TransactionWalletOption[] = periodOptions,
 ): ResolvedTransactionWalletFilter {
   if (!rawWalletParam) {
     return { selectedValue: "", matchingKeys: null, fallbackOption: null };
   }
-  // 1. Exact durable wallet key match always takes precedence.
-  const exact = options.find((option) => option.key === rawWalletParam);
-  if (exact) {
-    return { selectedValue: exact.key, matchingKeys: [exact.key], fallbackOption: null };
-  }
-  // 2. Resolve legacy 3-part or 2-part wallet URL parameters to the canonical durable wallet ID
-  //    when unambiguous so linked sources stay together and the selector reflects the active filter.
-  const legacyMatches = options.filter((option) =>
-    matchesWalletFilter(rawWalletParam, {
-      walletId: option.walletId,
-      provider: option.sources[0]?.provider,
-      account: option.displayName,
-      currency: option.currency,
-      sources: option.sources,
-    }),
-  );
-  if (legacyMatches.length === 1 && legacyMatches[0]) {
+  const periodKeys = new Set(periodOptions.map((option) => option.key));
+  const candidates = allOptions.map((option) => ({
+    option,
+    walletId: option.walletId,
+    provider: option.sources[0]?.provider,
+    account: option.displayName,
+    currency: option.currency,
+    sources: option.sources,
+  }));
+  // Resolve wallet identity against ALL known company wallets (independent of period visibility)
+  // using strict precedence: exact durable key -> exact 3-part source tuple -> 2-part source -> 2-part display name.
+  const matched = findMatchingWallets(rawWalletParam, candidates);
+  if (matched.length === 1 && matched[0]) {
+    const target = matched[0].option;
     return {
-      selectedValue: legacyMatches[0].key,
-      matchingKeys: [legacyMatches[0].key],
-      fallbackOption: null,
+      selectedValue: target.key,
+      matchingKeys: [target.key],
+      fallbackOption: periodKeys.has(target.key)
+        ? null
+        : { value: target.key, label: target.label },
     };
   }
-  if (legacyMatches.length > 1) {
+  if (matched.length > 1) {
     return {
       selectedValue: rawWalletParam,
-      matchingKeys: legacyMatches.map((option) => option.key),
+      matchingKeys: matched.map((item) => item.option.key),
       fallbackOption: {
         value: rawWalletParam,
         label: describeLegacyWalletParam(rawWalletParam, "multiple wallets"),
@@ -282,13 +282,17 @@ export function TransactionsScreen({
       }),
     [periodTransactions, bankRules, categories, company.lockDate, company.vatSettings],
   );
+  const allWalletOptions = useMemo(
+    () => buildTransactionWalletOptions(transactions, transactions),
+    [transactions],
+  );
   const walletOptions = useMemo(
     () => buildTransactionWalletOptions(periodTransactions, transactions),
     [periodTransactions, transactions],
   );
   const resolvedWallet = useMemo(
-    () => resolveTransactionWalletFilter(wallet, walletOptions),
-    [wallet, walletOptions],
+    () => resolveTransactionWalletFilter(wallet, walletOptions, allWalletOptions),
+    [wallet, walletOptions, allWalletOptions],
   );
   const pendingCount = periodTransactions.filter(needsTransactionReview).length;
   const status = parseTransactionStatus(params.get("status"));

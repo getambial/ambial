@@ -727,6 +727,30 @@ describe("readGenericBankCsv", () => {
         amountColumn: "Amount",
       }),
     ).toThrow(/Valuta/);
+
+    // Mixed date separators ("2026/03-01") and non-exact month names ("1 Marchusd 2026") must fail closed
+    for (const badValuta of ["2026/03-01", "1 Marchusd 2026"]) {
+      const badDateCsv = [
+        "Date;Description;Valuta;Amount",
+        `2026-03-01;Item;${badValuta};10.00`,
+      ].join("\n");
+      const badInspect = inspectBankCsv(badDateCsv);
+      expect(badInspect.suggested.currency).toBeUndefined();
+      expect(badInspect.currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(badDateCsv, {
+          accountName: "Malformed Valuta Date",
+          currency: "GBP",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount",
+        }),
+      ).toThrow(/Valuta/);
+    }
   });
 
   it("validates currency symbols against resolved row currencies and never suggests GBP for euro, yen, or dollar symbols", () => {
@@ -829,5 +853,62 @@ describe("readGenericBankCsv", () => {
         balanceColumn: "Balance",
       }),
     ).toThrow(/Balance/);
+
+    // Currency symbols in monetary column headers must also be detected and enforced
+    const euroHeaderCsv = ["Date;Description;Amount (€)", "2026-03-01;Supplier;1.234,56"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(euroHeaderCsv).suggested.currency).toBe("EUR");
+    expect(() =>
+      readGenericBankCsv(euroHeaderCsv, {
+        accountName: "Euro Header As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (€)",
+      }),
+    ).toThrow(/supported currency/);
+
+    const dollarHeaderCsv = ["Date;Description;Amount ($)", "2026-03-01;Vendor;123.45"].join("\n");
+    const dollarInspect = inspectBankCsv(dollarHeaderCsv);
+    expect(dollarInspect.suggested.currency).toBeUndefined();
+    expect(dollarInspect.currencyAmbiguous).toBe(true);
+    expect(() =>
+      readGenericBankCsv(dollarHeaderCsv, {
+        accountName: "Dollar Header As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount ($)",
+      }),
+    ).toThrow(/supported currency/);
+
+    const euroBalanceHeaderCsv = [
+      "Date;Description;Amount;Balance (€)",
+      "2026-03-01;Vendor;23.45;23.45",
+    ].join("\n");
+    expect(inspectBankCsv(euroBalanceHeaderCsv).suggested.currency).toBe("EUR");
+    expect(() =>
+      readGenericBankCsv(euroBalanceHeaderCsv, {
+        accountName: "Euro Balance Header As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+        balanceColumn: "Balance (€)",
+      }),
+    ).toThrow(/supported currency/);
   });
 });

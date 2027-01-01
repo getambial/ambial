@@ -41,7 +41,37 @@ export function encodeWalletKey(wallet: {
   return JSON.stringify([wallet.provider ?? "revolut", wallet.account, wallet.currency]);
 }
 
-/** Matches durable `walletId`, canonical 3-part `[provider, account, currency]`, or legacy 2-part `[account, currency]` filter. */
+function parseLegacyWalletKey(
+  walletParam: string,
+):
+  | { kind: "source3"; provider: string; account: string; currency: string }
+  | { kind: "account2"; account: string; currency: string }
+  | null {
+  try {
+    const parsed = JSON.parse(walletParam);
+    if (Array.isArray(parsed) && parsed.length === 3) {
+      const [provider, account, currency] = parsed;
+      if (
+        typeof provider === "string" &&
+        typeof account === "string" &&
+        typeof currency === "string"
+      ) {
+        return { kind: "source3", provider, account, currency };
+      }
+    }
+    if (Array.isArray(parsed) && parsed.length === 2) {
+      const [account, currency] = parsed;
+      if (typeof account === "string" && typeof currency === "string") {
+        return { kind: "account2", account, currency };
+      }
+    }
+  } catch {
+    // Non-JSON durable wallet ID
+  }
+  return null;
+}
+
+/** Matches durable `walletId`, canonical 3-part `[provider, account, currency]` source tuples, or legacy 2-part `[account, currency]` filter. */
 export function matchesWalletFilter(
   walletParam: string,
   row: {
@@ -54,18 +84,74 @@ export function matchesWalletFilter(
 ): boolean {
   if (!walletParam) return true;
   if (row.walletId && walletParam === row.walletId) return true;
-  if (
-    walletParam === JSON.stringify([row.provider ?? "revolut", row.account, row.currency]) ||
-    walletParam === JSON.stringify([row.account, row.currency])
-  ) {
-    return true;
+  const legacy = parseLegacyWalletKey(walletParam);
+  if (!legacy) return false;
+  if (legacy.currency !== row.currency) return false;
+  if (legacy.kind === "source3") {
+    // When explicit source tuples are available, 3-part legacy keys match ONLY actual sources
+    // and never a renamed display name.
+    if (row.sources && row.sources.length > 0) {
+      return row.sources.some(
+        (source) => source.provider === legacy.provider && source.account === legacy.account,
+      );
+    }
+    return (row.provider ?? "revolut") === legacy.provider && row.account === legacy.account;
   }
-  return Boolean(
-    row.sources?.some(
-      (source) =>
-        walletParam === JSON.stringify([source.provider, source.account, row.currency]) ||
-        walletParam === JSON.stringify([source.account, row.currency]),
-    ),
+  if (row.sources && row.sources.length > 0) {
+    return (
+      row.sources.some((source) => source.account === legacy.account) ||
+      row.account === legacy.account
+    );
+  }
+  return row.account === legacy.account;
+}
+
+/**
+ * Resolves a wallet filter parameter against a list of wallets with strict precedence:
+ * 1. Exact durable key (`walletId` or encoded key)
+ * 2. Exact 3-part `[provider, account, currency]` source tuple (never display name)
+ * 3. Legacy 2-part `[account, currency]` matching an actual source account
+ * 4. Legacy 2-part `[account, currency]` matching display name
+ */
+export function findMatchingWallets<
+  T extends {
+    walletId?: string;
+    provider?: StatementProvider | string;
+    account: string;
+    currency: Currency | string;
+    sources?: ReadonlyArray<{ provider: StatementProvider | string; account: string }>;
+  },
+>(walletParam: string, wallets: readonly T[]): T[] {
+  if (!walletParam) return [...wallets];
+  const exact = wallets.filter(
+    (wallet) =>
+      (wallet.walletId && wallet.walletId === walletParam) ||
+      (!wallet.walletId && !wallet.sources?.length && encodeWalletKey(wallet) === walletParam),
+  );
+  if (exact.length > 0) return exact;
+  const legacy = parseLegacyWalletKey(walletParam);
+  if (!legacy) return [];
+  if (legacy.kind === "source3") {
+    return wallets.filter((wallet) => {
+      if (wallet.currency !== legacy.currency) return false;
+      if (wallet.sources && wallet.sources.length > 0) {
+        return wallet.sources.some(
+          (source) => source.provider === legacy.provider && source.account === legacy.account,
+        );
+      }
+      return (
+        (wallet.provider ?? "revolut") === legacy.provider && wallet.account === legacy.account
+      );
+    });
+  }
+  const source2Matches = wallets.filter(
+    (wallet) =>
+      wallet.currency === legacy.currency &&
+      Boolean(wallet.sources?.some((source) => source.account === legacy.account)),
+  );
+  if (source2Matches.length > 0) return source2Matches;
+  return wallets.filter(
+    (wallet) => wallet.currency === legacy.currency && wallet.account === legacy.account,
   );
 }
 
@@ -77,7 +163,7 @@ export type CsvNumberFormat = "auto" | "dot" | "comma";
 
 export type CsvColumnMapping = {
   accountName: string;
-  currency: Currency;
+  currency: Currency | "";
   currencyColumn?: string;
   delimiter?: CsvDelimiter;
   numberFormat?: CsvNumberFormat;
@@ -98,6 +184,8 @@ export type CsvHeaderInspection = {
   sampleRows: string[][];
   detectedDelimiter: CsvDetectedDelimiter;
   suggested: Partial<CsvColumnMapping>;
+  /** True when the file contains ambiguous or conflicting currency cues requiring explicit selection. */
+  currencyAmbiguous?: boolean;
 };
 
 export type SerializedStatementRow = {

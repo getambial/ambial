@@ -1706,22 +1706,34 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
 
     const txRows = await stmts.listTransactions(owner, coRace.id);
     const finalWallets = await wStore.listWallets(owner, coRace.id);
+    const txWalletMap = Object.fromEntries(txRows.map((row) => [row.transactionId, row.walletId]));
+    const walletSourcesMap = Object.fromEntries(
+      finalWallets.map((w) => [w.id, w.sources.map((s) => s.accountName).sort()]),
+    );
     if (linkOutcome.status === "fulfilled") {
       expect(importOutcome.status).toBe("rejected");
       if (importOutcome.status === "rejected") {
         expect(importOutcome.reason).toMatchObject({ code: "conflict" });
       }
-      expect(txRows.map((row) => row.transactionId).sort()).toEqual(["ra1", "rb1"]);
-      expect(finalWallets).toHaveLength(1);
-      expect(finalWallets[0]?.sources.map((s) => s.accountName).sort()).toEqual([
-        "Race A",
-        "Race B",
-      ]);
+      expect(txWalletMap).toEqual({
+        ra1: walRaceA?.id,
+        rb1: walRaceA?.id,
+      });
+      expect(walletSourcesMap).toEqual({
+        [walRaceA?.id ?? ""]: ["Race A", "Race B"],
+      });
     } else {
       expect(linkOutcome.reason).toMatchObject({ code: "conflict" });
       expect(importOutcome.status).toBe("fulfilled");
-      expect(txRows.map((row) => row.transactionId).sort()).toEqual(["ra1", "ra2", "rb1"]);
-      expect(finalWallets).toHaveLength(2);
+      expect(txWalletMap).toEqual({
+        ra1: walRaceA?.id,
+        ra2: walRaceA?.id,
+        rb1: walRaceB?.id,
+      });
+      expect(walletSourcesMap).toEqual({
+        [walRaceA?.id ?? ""]: ["Race A"],
+        [walRaceB?.id ?? ""]: ["Race B"],
+      });
     }
   });
 

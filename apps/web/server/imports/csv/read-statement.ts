@@ -247,6 +247,33 @@ const UNAMBIGUOUS_SYMBOL_CURRENCY: Readonly<Record<string, Currency>> = {
 const OPTIONAL_STRICT_TIME =
   /^(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
 
+const STRICT_MONTH_NAMES: Readonly<Record<string, string>> = {
+  jan: "01",
+  january: "01",
+  feb: "02",
+  february: "02",
+  mar: "03",
+  march: "03",
+  apr: "04",
+  april: "04",
+  may: "05",
+  jun: "06",
+  june: "06",
+  jul: "07",
+  july: "07",
+  aug: "08",
+  august: "08",
+  sep: "09",
+  sept: "09",
+  september: "09",
+  oct: "10",
+  october: "10",
+  nov: "11",
+  november: "11",
+  dec: "12",
+  december: "12",
+};
+
 function parseStrictValutaDate(
   raw: string,
   format: "iso" | "eu-dot" | "uk" | "us" | "named",
@@ -254,9 +281,9 @@ function parseStrictValutaDate(
   const value = raw.trim();
   if (!value) return null;
   if (format === "iso") {
-    const m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(.*)$/.exec(value);
-    if (!m || !OPTIONAL_STRICT_TIME.test(m[4] ?? "")) return null;
-    return validCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]));
+    const m = /^(\d{4})([/-])(\d{1,2})\2(\d{1,2})(.*)$/.exec(value);
+    if (!m || !OPTIONAL_STRICT_TIME.test(m[5] ?? "")) return null;
+    return validCalendarDate(Number(m[1]), Number(m[3]), Number(m[4]));
   }
   if (format === "eu-dot") {
     const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(.*)$/.exec(value);
@@ -264,20 +291,30 @@ function parseStrictValutaDate(
     return validCalendarDate(Number(m[3]), Number(m[2]), Number(m[1]));
   }
   if (format === "uk" || format === "us") {
-    const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(.*)$/.exec(value);
-    if (!m || !OPTIONAL_STRICT_TIME.test(m[4] ?? "")) return null;
+    const m = /^(\d{1,2})([/-])(\d{1,2})\2(\d{4})(.*)$/.exec(value);
+    if (!m || !OPTIONAL_STRICT_TIME.test(m[5] ?? "")) return null;
     const first = Number(m[1]);
-    const second = Number(m[2]);
-    const year = Number(m[3]);
+    const second = Number(m[3]);
+    const year = Number(m[4]);
     return format === "uk"
       ? validCalendarDate(year, second, first)
       : validCalendarDate(year, first, second);
   }
-  const named = /^(\d{1,2})[\s-]+([A-Za-z]{3})[a-z]*[\s-]+(\d{4})$/.exec(value);
-  if (!named?.[2]) return null;
-  const month = monthNames[named[2].toLowerCase()];
+  const named = /^(\d{1,2})([\s-]+)([A-Za-z]+)\2(\d{4})$/.exec(value);
+  if (!named?.[3]) return null;
+  const month = STRICT_MONTH_NAMES[named[3].toLowerCase()];
   if (!month) return null;
-  return validCalendarDate(Number(named[3]), Number(month), Number(named[1]));
+  return validCalendarDate(Number(named[4]), Number(month), Number(named[1]));
+}
+
+function headerCurrencySymbols(header: string): string[] {
+  const found: string[] = [];
+  for (const ch of header) {
+    if ((ch === "£" || ch === "€" || ch === "$" || ch === "¥") && !found.includes(ch)) {
+      found.push(ch);
+    }
+  }
+  return found;
 }
 
 function headerCurrencyCodes(header: string): string[] {
@@ -347,7 +384,7 @@ function detectCurrencySuggestion(
   rows: string[][],
   dateColumnIndex = -1,
   monetaryColumnIndices: readonly number[] = [],
-): { currency?: Currency; currencyColumn?: string } {
+): { currency?: Currency; currencyColumn?: string; currencyAmbiguous?: boolean } {
   const currencyCols = currencyColumnIndices(headers, rows, dateColumnIndex);
   if (currencyCols.length > 0) {
     const found = new Set<string>();
@@ -359,7 +396,7 @@ function detectCurrencySuggestion(
     }
     if (found.size === 1) {
       const only = [...found][0];
-      return only && isCurrency(only) ? { currency: only } : {};
+      return only && isCurrency(only) ? { currency: only } : { currencyAmbiguous: true };
     }
     if (found.size > 1) {
       // Suggest per-row currencyColumn only when there is a single unambiguous currency header
@@ -368,46 +405,54 @@ function detectCurrencySuggestion(
       const firstCol = currencyCols[0];
       if (currencyCols.length === 1 && firstCol !== undefined && allSupported) {
         const colName = headers[firstCol];
-        return colName ? { currencyColumn: colName } : {};
+        return colName ? { currencyColumn: colName } : { currencyAmbiguous: true };
       }
-      return {};
+      return { currencyAmbiguous: true };
     }
   }
+
   const headerCurrencies = new Set<string>();
+  const headerSymbols = new Set<string>();
   for (const header of headers) {
     for (const code of headerCurrencyCodes(header)) {
       headerCurrencies.add(code);
     }
+    for (const sym of headerCurrencySymbols(header)) {
+      headerSymbols.add(sym);
+    }
   }
+  const cellSymbols = new Set<string>();
+  let sawMalformedSymbol = false;
+  for (const row of rows) {
+    for (const idx of monetaryColumnIndices) {
+      const raw = (row[idx] ?? "").trim();
+      if (!raw) continue;
+      const stripped = stripMoneyDecorators(raw);
+      if (!stripped) {
+        if (/[£€$¥]/.test(raw)) sawMalformedSymbol = true;
+        continue;
+      }
+      if (stripped.symbol) cellSymbols.add(stripped.symbol);
+    }
+  }
+  const allSymbols = new Set<string>([...headerSymbols, ...cellSymbols]);
+
+  if (sawMalformedSymbol) return { currencyAmbiguous: true };
+  if (headerCurrencies.size > 1) return { currencyAmbiguous: true };
   if (headerCurrencies.size === 1) {
     const only = [...headerCurrencies][0];
-    return only && isCurrency(only) ? { currency: only } : {};
+    if (!only || !isCurrency(only)) return { currencyAmbiguous: true };
+    // Reject contradictory symbols in headers or monetary cells alongside a header code.
+    for (const sym of allSymbols) {
+      if (!SYMBOL_ALLOWED_CURRENCIES[sym]?.has(only)) return { currencyAmbiguous: true };
+    }
+    return { currency: only };
   }
-  if (headerCurrencies.size > 1) return {};
-
-  // Inspect explicit currency symbols in monetary columns before falling back to GBP so euro,
-  // yen, or dollar statements are never suggested as GBP.
-  if (monetaryColumnIndices.length > 0) {
-    const symbols = new Set<string>();
-    let sawMalformedSymbol = false;
-    for (const row of rows) {
-      for (const idx of monetaryColumnIndices) {
-        const raw = (row[idx] ?? "").trim();
-        if (!raw) continue;
-        const stripped = stripMoneyDecorators(raw);
-        if (!stripped) {
-          if (/[£€$¥]/.test(raw)) sawMalformedSymbol = true;
-          continue;
-        }
-        if (stripped.symbol) symbols.add(stripped.symbol);
-      }
-    }
-    if (sawMalformedSymbol || symbols.size > 1) return {};
-    if (symbols.size === 1) {
-      const onlySymbol = [...symbols][0];
-      const unambiguous = onlySymbol ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySymbol] : undefined;
-      return unambiguous ? { currency: unambiguous } : {};
-    }
+  if (allSymbols.size > 1) return { currencyAmbiguous: true };
+  if (allSymbols.size === 1) {
+    const onlySymbol = [...allSymbols][0];
+    const unambiguous = onlySymbol ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySymbol] : undefined;
+    return unambiguous ? { currency: unambiguous } : { currencyAmbiguous: true };
   }
   return { currency: "GBP" };
 }
@@ -678,7 +723,14 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     ...(balanceColumn ? { balanceColumn } : {}),
   };
 
-  return { isRevolut, headers, sampleRows, detectedDelimiter, suggested };
+  return {
+    isRevolut,
+    headers,
+    sampleRows,
+    detectedDelimiter,
+    suggested,
+    ...(currencySuggestion.currencyAmbiguous ? { currencyAmbiguous: true } : {}),
+  };
 }
 
 function validCalendarDate(year: number, month: number, day: number): string | null {
@@ -853,8 +905,9 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     creditIdx = colIndex(mapping.creditColumn);
   }
 
-  // Collect explicit currency tokens in mapped numeric column headers.
+  // Collect explicit currency codes and currency symbols in mapped numeric column headers.
   const mappedHeaderCurrencyCodes = new Set<string>();
+  const mappedHeaderCurrencySymbols = new Set<string>();
   for (const colName of [
     mapping.amountColumn,
     mapping.debitColumn,
@@ -865,11 +918,25 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     for (const code of headerCurrencyCodes(colName)) {
       mappedHeaderCurrencyCodes.add(code);
     }
+    for (const sym of headerCurrencySymbols(colName)) {
+      mappedHeaderCurrencySymbols.add(sym);
+    }
   }
-  if (!hasCurrencyColumn) {
-    if ([...mappedHeaderCurrencyCodes].some((code) => code !== mapping.currency)) {
+  const assertCompatibleWithMappedHeaders = (currency: Currency) => {
+    if ([...mappedHeaderCurrencyCodes].some((code) => code !== currency)) {
       throw new Error(t("server.genericCsvCurrencyRequired"));
     }
+    if (
+      [...mappedHeaderCurrencySymbols].some((sym) => !SYMBOL_ALLOWED_CURRENCIES[sym]?.has(currency))
+    ) {
+      throw new Error(t("server.genericCsvCurrencyRequired"));
+    }
+  };
+  if (!hasCurrencyColumn) {
+    if (!isCurrency(mapping.currency)) {
+      throw new Error(t("server.genericCsvCurrencyRequired"));
+    }
+    assertCompatibleWithMappedHeaders(mapping.currency);
   }
 
   // Resolve per-row currency first so number format detection and money parsing respect exact currency decimals.
@@ -890,10 +957,11 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
         );
       }
       rowCurrency = code;
-      if ([...mappedHeaderCurrencyCodes].some((headerCode) => headerCode !== rowCurrency)) {
+      assertCompatibleWithMappedHeaders(rowCurrency);
+    } else {
+      if (!isCurrency(mapping.currency)) {
         throw new Error(t("server.genericCsvCurrencyRequired"));
       }
-    } else {
       rowCurrency = mapping.currency;
     }
     for (const idx of currencyCols) {

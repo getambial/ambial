@@ -10,7 +10,7 @@ import { useOptionalShell } from "@/features/shell/shell-context";
 import type { BankConnectionView, BankConnectorDescriptor } from "@/lib/bank-sync";
 import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
-import { matchesWalletFilter, type ImportedWallet } from "@/lib/statement-import";
+import { findMatchingWallets, type ImportedWallet } from "@/lib/statement-import";
 import { ConnectedFeeds, type FeedNotice } from "./connected-feeds";
 import { WalletManagementControls } from "./wallet-management-controls";
 import { WalletTable, walletKey } from "./wallet-table";
@@ -43,9 +43,8 @@ export function BankAccountsScreen({
     : false;
   const base = `/app/companies/${companyId}`;
   const selected =
-    (selectedWalletKey
-      ? wallets.find((wallet) => matchesWalletFilter(selectedWalletKey, wallet))
-      : undefined) ?? wallets[0];
+    (selectedWalletKey ? findMatchingWallets(selectedWalletKey, wallets)[0] : undefined) ??
+    wallets[0];
   return (
     <CompanyPage>
       <PageHeader

@@ -86,6 +86,9 @@ export default {
   csvNumberFormatComma: "1.234,56 (decimal comma)",
   currencyColumnOptional: "Currency column (optional)",
   currencyFromColumnHelp: "Using the currency from each row in the mapped currency column.",
+  csvChooseCurrency: "Choose currency",
+  csvCurrencyAmbiguousHelp:
+    "This file contains an ambiguous or mixed currency indicator. Select the currency or map a currency column before previewing.",
   dateColumn: "Date column",
   dateFormat: "Date format",
   dateFormatAuto: "Auto-detect",

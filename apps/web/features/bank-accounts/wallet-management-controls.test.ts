@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SuggestedWalletOpening } from "@/lib/opening-balances";
-import type { ImportedStatementRow, ImportedWallet } from "@/lib/statement-import";
+import {
+  findMatchingWallets,
+  type ImportedStatementRow,
+  type ImportedWallet,
+} from "@/lib/statement-import";
+import { inspectBankCsv } from "@/server/imports/csv/read-statement";
 
 vi.mock("@/app/app/companies/[companyId]/bank-accounts/wallet-actions", () => ({
   linkWalletSourceAction: vi.fn(),
@@ -38,6 +43,7 @@ import {
   buildTransactionWalletOptions,
   resolveTransactionWalletFilter,
 } from "@/features/transactions/transactions-screen";
+import { initialCsvMapping, isCsvMappingReady } from "./csv-column-mapper";
 import { formatLinkableWalletOptionLabel } from "./wallet-management-controls";
 
 function wallet(overrides: Partial<ImportedWallet>): ImportedWallet {
@@ -205,5 +211,71 @@ describe("wallet disambiguation in Transactions and Opening balances", () => {
     expect(subA).toContain("1 Jan 2026");
     expect(subB).toContain("Monzo CSV");
     expect(subB).toContain("1 Feb 2026");
+  });
+
+  it("resolves 3-part legacy wallet URLs against actual sources independent of period visibility and never collides with display names", () => {
+    const janRow = txRow({
+      id: "t-old-jan",
+      walletId: "wal_0",
+      walletName: "Main",
+      provider: "csv",
+      account: "Old",
+      completedDate: "2026-01-10",
+    });
+    const febRow = txRow({
+      id: "t-other-feb",
+      walletId: "wal_1",
+      walletName: "Old",
+      provider: "csv",
+      account: "Other",
+      completedDate: "2026-02-10",
+    });
+    const allOptions = buildTransactionWalletOptions([janRow, febRow], [janRow, febRow]);
+    const febOnlyOptions = buildTransactionWalletOptions([febRow], [janRow, febRow]);
+    const legacyParam = JSON.stringify(["csv", "Old", "GBP"]);
+
+    // With both wallets present, 3-part legacy key resolves unambiguously to wal_0 (actual source)
+    expect(resolveTransactionWalletFilter(legacyParam, allOptions, allOptions)).toEqual({
+      selectedValue: "wal_0",
+      matchingKeys: ["wal_0"],
+      fallbackOption: null,
+    });
+
+    // When only wal_1 appears in the selected period, legacy key still resolves to wal_0 (0 rows in Feb), never wal_1
+    const febResolved = resolveTransactionWalletFilter(legacyParam, febOnlyOptions, allOptions);
+    expect(febResolved.selectedValue).toBe("wal_0");
+    expect(febResolved.matchingKeys).toEqual(["wal_0"]);
+    expect(febResolved.fallbackOption?.value).toBe("wal_0");
+
+    // Shared Bank Accounts selector helper resolves to wal_0 exclusively as well
+    const bankWallets = [
+      wallet({
+        walletId: "wal_0",
+        account: "Main",
+        sources: [{ provider: "csv", account: "Old" }],
+      }),
+      wallet({
+        walletId: "wal_1",
+        account: "Old",
+        sources: [{ provider: "csv", account: "Other" }],
+      }),
+    ];
+    expect(findMatchingWallets(legacyParam, bankWallets).map((w) => w.walletId)).toEqual(["wal_0"]);
+  });
+
+  it("requires explicit currency selection on ambiguous CSV symbols instead of inheriting company reporting currency", () => {
+    const dollarInspect = inspectBankCsv("Date,Description,Amount\n2026-03-01,Vendor,$12.00");
+    expect(dollarInspect.currencyAmbiguous).toBe(true);
+    const cadMapping = initialCsvMapping("us-card.csv", dollarInspect, "CAD");
+    expect(cadMapping.currency).toBe("");
+    expect(isCsvMappingReady(cadMapping)).toBe(false);
+    expect(isCsvMappingReady({ ...cadMapping, currency: "USD" })).toBe(true);
+
+    const yenInspect = inspectBankCsv("Date,Description,Amount\n2026-03-01,Vendor,¥1000");
+    expect(yenInspect.currencyAmbiguous).toBe(true);
+    const cnyMapping = initialCsvMapping("tokyo.csv", yenInspect, "CNY");
+    expect(cnyMapping.currency).toBe("");
+    expect(isCsvMappingReady(cnyMapping)).toBe(false);
+    expect(isCsvMappingReady({ ...cnyMapping, currency: "JPY" })).toBe(true);
   });
 });

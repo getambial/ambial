@@ -1,6 +1,6 @@
 "use client";
 
-import type { Currency } from "@ambial/core/money";
+import { type Currency, isCurrency } from "@ambial/core/money";
 
 import {
   Button,
@@ -49,9 +49,13 @@ export function initialCsvMapping(
   defaultCurrency: Currency = "GBP",
 ): CsvColumnMapping {
   const s = inspection.suggested;
+  // Require explicit currency resolution when the file contains ambiguous or conflicting currency
+  // evidence (e.g. "$" or "¥" symbols) instead of silently inheriting the company reporting currency.
+  const currency: Currency | "" =
+    s.currency ?? (inspection.currencyAmbiguous && !s.currencyColumn ? "" : defaultCurrency);
   return {
     accountName: defaultAccountName(fileName),
-    currency: s.currency ?? defaultCurrency,
+    currency,
     currencyColumn: s.currencyColumn ?? "",
     delimiter: s.delimiter ?? "auto",
     numberFormat: s.numberFormat ?? "auto",
@@ -69,6 +73,9 @@ export function initialCsvMapping(
 
 export function isCsvMappingReady(mapping: CsvColumnMapping): boolean {
   if (!mapping.accountName.trim() || !mapping.dateColumn || !mapping.descriptionColumn) {
+    return false;
+  }
+  if (!mapping.currencyColumn && !isCurrency(mapping.currency)) {
     return false;
   }
   if (mapping.amountMode === "signed") return Boolean(mapping.amountColumn);
@@ -117,8 +124,11 @@ export function CsvColumnMapper({
             id={`${idPrefix}-currency`}
             value={mapping.currency}
             disabled={hasCurrencyColumn}
-            onChange={(event) => onChange("currency", event.currentTarget.value as Currency)}
+            onChange={(event) => onChange("currency", event.currentTarget.value as Currency | "")}
           >
+            {!mapping.currency || inspection.currencyAmbiguous ? (
+              <option value="">{t("banking.csvChooseCurrency")}</option>
+            ) : null}
             {nativeCurrencies.map((code) => (
               <option key={code} value={code}>
                 {formatCurrencyLabel(code)}
@@ -128,6 +138,10 @@ export function CsvColumnMapper({
           {hasCurrencyColumn ? (
             <p className="text-caption text-muted-foreground">
               {t("banking.currencyFromColumnHelp")}
+            </p>
+          ) : inspection.currencyAmbiguous && !mapping.currency ? (
+            <p className="text-caption text-muted-foreground">
+              {t("banking.csvCurrencyAmbiguousHelp")}
             </p>
           ) : null}
         </div>
