@@ -1939,11 +1939,83 @@ describe("readGenericBankCsv", () => {
       ).toThrow();
     }
 
-    // Competing monetary columns (Net Amount vs Amount (Gross)) must withhold automatic selection
+    // Competing monetary columns (Net Amount vs Amount (Gross), Amount (Gross) vs Net Amount After Fees,
+    // Amount vs Value (GBP)) and competing split pairs must withhold automatic selection.
     const netVsGrossCsv = [
       "Date,Description,Net Amount,Amount (Gross),Currency",
       "2026-03-01,Supplier,97,100,EUR",
     ].join("\n");
     expect(inspectBankCsv(netVsGrossCsv).suggested.amountColumn).toBeUndefined();
+
+    const grossVsAfterFeesCsv = [
+      "Date,Description,Amount (Gross),Net Amount After Fees",
+      "2026-03-01,Supplier,100,97",
+    ].join("\n");
+    expect(inspectBankCsv(grossVsAfterFeesCsv).suggested.amountColumn).toBeUndefined();
+
+    const amountVsValueCsv = [
+      "Date,Description,Amount,Value (GBP)",
+      "2026-03-01,Supplier,-12,-12",
+    ].join("\n");
+    expect(inspectBankCsv(amountVsValueCsv).suggested.amountColumn).toBeUndefined();
+
+    const competingSplitsCsv = [
+      "Date,Description,Amount,Debit,Credit,Money Out,Money In",
+      "2026-03-01,Supplier,12,12,0,12,0",
+    ].join("\n");
+    const competingSplitsInfo = inspectBankCsv(competingSplitsCsv);
+    expect(competingSplitsInfo.suggested.amountColumn).toBeUndefined();
+    expect(competingSplitsInfo.suggested.debitColumn).toBeUndefined();
+    expect(competingSplitsInfo.suggested.creditColumn).toBeUndefined();
+
+    // Qualified unsupported currencies ("Amount (net in GBX)", "Amount [net in BTC]", "Amount (gross in CNH)") fail closed
+    for (const qualHeader of [
+      "Amount (net in GBX)",
+      "Amount [net in BTC]",
+      "Amount (gross in CNH)",
+    ]) {
+      const qualCsv = [`Date,Description,${qualHeader}`, "2026-03-01,Supplier,12"].join("\n");
+      expect(inspectBankCsv(qualCsv).suggested.currency).toBeUndefined();
+      expect(inspectBankCsv(qualCsv).currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(qualCsv, {
+          accountName: "Qualified Unsupported",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: qualHeader,
+        }),
+      ).toThrow(/supported currency/);
+    }
+
+    // Compact direction headers must be recognised regardless of casing (CREDITDEBITINDICATOR, creditdebitindicator)
+    for (const compactDir of [
+      "CREDITDEBITINDICATOR",
+      "creditdebitindicator",
+      "CreditDebitIndicator",
+    ]) {
+      const compactCsv = [
+        `Date,Description,Amount,${compactDir}`,
+        "2026-03-01,Supplier,12,DBIT",
+      ].join("\n");
+      expect(inspectBankCsv(compactCsv).suggested.amountColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(compactCsv, {
+          accountName: "Compact Dir",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount",
+        }),
+      ).toThrow();
+    }
   });
 });
