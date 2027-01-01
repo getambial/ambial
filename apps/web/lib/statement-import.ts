@@ -178,6 +178,11 @@ export type CsvColumnMapping = {
   balanceColumn?: string;
 };
 
+export type CsvColumnCurrencyEvidence = {
+  currency?: Currency;
+  ambiguous?: boolean;
+};
+
 export type CsvHeaderInspection = {
   isRevolut: boolean;
   headers: string[];
@@ -186,6 +191,8 @@ export type CsvHeaderInspection = {
   suggested: Partial<CsvColumnMapping>;
   /** True when the file contains ambiguous or conflicting currency cues requiring explicit selection. */
   currencyAmbiguous?: boolean;
+  /** Per-column currency evidence across all rows so remapping monetary columns re-evaluates currency cleanly. */
+  columnCurrencyEvidence?: Record<string, CsvColumnCurrencyEvidence>;
 };
 
 export type SerializedStatementRow = {

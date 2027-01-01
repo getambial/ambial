@@ -43,7 +43,7 @@ import {
   buildTransactionWalletOptions,
   resolveTransactionWalletFilter,
 } from "@/features/transactions/transactions-screen";
-import { initialCsvMapping, isCsvMappingReady } from "./csv-column-mapper";
+import { applyCsvMappingChange, initialCsvMapping, isCsvMappingReady } from "./csv-column-mapper";
 import { formatLinkableWalletOptionLabel } from "./wallet-management-controls";
 
 function wallet(overrides: Partial<ImportedWallet>): ImportedWallet {
@@ -348,5 +348,45 @@ describe("wallet disambiguation in Transactions and Opening balances", () => {
     expect(cnyMapping.currency).toBe("");
     expect(isCsvMappingReady(cnyMapping)).toBe(false);
     expect(isCsvMappingReady({ ...cnyMapping, currency: "JPY" })).toBe(true);
+
+    // Remapping active monetary columns must re-evaluate inferred currency (e.g. clearing CAD
+    // when moving from Converted amount (CAD) or removing Balance (CAD) alongside Amount ($)).
+    const remapInspect = inspectBankCsv(
+      "Date;Description;Amount ($);Balance (CAD)\n2026-03-01;Supplier;100;100",
+    );
+    expect(remapInspect.suggested.currency).toBe("CAD");
+    const initialWithBal = initialCsvMapping("cad.csv", remapInspect, "GBP");
+    expect(initialWithBal.currency).toBe("CAD");
+    const afterClearBal = applyCsvMappingChange(
+      initialWithBal,
+      "balanceColumn",
+      "",
+      remapInspect,
+      false,
+      "GBP",
+    );
+    expect(afterClearBal.mapping.currency).toBe("");
+    expect(afterClearBal.currencyAmbiguous).toBe(true);
+    expect(isCsvMappingReady(afterClearBal.mapping)).toBe(false);
+
+    // Deliberate user currency selection is preserved across subsequent monetary column edits
+    const userPicked = applyCsvMappingChange(
+      afterClearBal.mapping,
+      "currency",
+      "USD",
+      remapInspect,
+      false,
+      "GBP",
+    );
+    expect(userPicked.currencyTouchedByUser).toBe(true);
+    const afterReaddBal = applyCsvMappingChange(
+      userPicked.mapping,
+      "balanceColumn",
+      "Balance (CAD)",
+      remapInspect,
+      userPicked.currencyTouchedByUser,
+      "GBP",
+    );
+    expect(afterReaddBal.mapping.currency).toBe("USD");
   });
 });

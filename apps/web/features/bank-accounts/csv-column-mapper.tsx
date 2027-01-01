@@ -82,10 +82,102 @@ export function isCsvMappingReady(mapping: CsvColumnMapping): boolean {
   return Boolean(mapping.debitColumn && mapping.creditColumn);
 }
 
+const MONETARY_MAPPING_KEYS = new Set<keyof CsvColumnMapping>([
+  "amountMode",
+  "amountColumn",
+  "debitColumn",
+  "creditColumn",
+  "balanceColumn",
+]);
+
+/**
+ * Updates a CSV column mapping while re-evaluating inferred currency whenever active monetary
+ * columns change. Deliberate user currency selections are preserved separately from automatic
+ * suggestions so remapping from e.g. `Converted amount (CAD)` to `Amount ($)` never retains
+ * an obsolete inferred currency.
+ */
+export function applyCsvMappingChange<K extends keyof CsvColumnMapping>(
+  current: CsvColumnMapping,
+  key: K,
+  value: CsvColumnMapping[K],
+  inspection: CsvHeaderInspection,
+  currencyTouchedByUser: boolean,
+  defaultCurrency: Currency = "GBP",
+): { mapping: CsvColumnMapping; currencyTouchedByUser: boolean; currencyAmbiguous: boolean } {
+  const next: CsvColumnMapping = { ...current, [key]: value };
+  if (key === "currency") {
+    return {
+      mapping: next,
+      currencyTouchedByUser: Boolean(value),
+      currencyAmbiguous: !value && Boolean(inspection.currencyAmbiguous),
+    };
+  }
+  if (key === "currencyColumn") {
+    const hasCol = Boolean(value);
+    return {
+      mapping: next,
+      currencyTouchedByUser: hasCol ? true : currencyTouchedByUser,
+      currencyAmbiguous: hasCol ? false : !next.currency && Boolean(inspection.currencyAmbiguous),
+    };
+  }
+  if (!MONETARY_MAPPING_KEYS.has(key) || currencyTouchedByUser || next.currencyColumn) {
+    return {
+      mapping: next,
+      currencyTouchedByUser,
+      currencyAmbiguous:
+        !next.currency && !next.currencyColumn && Boolean(inspection.currencyAmbiguous),
+    };
+  }
+
+  const evidenceMap = inspection.columnCurrencyEvidence;
+  if (!evidenceMap) {
+    return {
+      mapping: next,
+      currencyTouchedByUser,
+      currencyAmbiguous: !next.currency && Boolean(inspection.currencyAmbiguous),
+    };
+  }
+  const activeCols = (
+    next.amountMode === "split"
+      ? [next.debitColumn, next.creditColumn, next.balanceColumn]
+      : [next.amountColumn, next.balanceColumn]
+  ).filter((col): col is string => Boolean(col));
+
+  const currencies = new Set<Currency>();
+  let ambiguous = false;
+  for (const col of activeCols) {
+    const info = evidenceMap[col];
+    if (!info) continue;
+    if (info.ambiguous) ambiguous = true;
+    if (info.currency) currencies.add(info.currency);
+  }
+  if (ambiguous || currencies.size > 1) {
+    return {
+      mapping: { ...next, currency: "" },
+      currencyTouchedByUser: false,
+      currencyAmbiguous: true,
+    };
+  }
+  if (currencies.size === 1) {
+    const only = [...currencies][0] ?? defaultCurrency;
+    return {
+      mapping: { ...next, currency: only },
+      currencyTouchedByUser: false,
+      currencyAmbiguous: false,
+    };
+  }
+  return {
+    mapping: { ...next, currency: defaultCurrency },
+    currencyTouchedByUser: false,
+    currencyAmbiguous: false,
+  };
+}
+
 export function CsvColumnMapper({
   idPrefix,
   inspection,
   mapping,
+  currencyAmbiguous,
   pending,
   onChange,
   onDelimiterChange,
@@ -94,12 +186,14 @@ export function CsvColumnMapper({
   idPrefix: string;
   inspection: CsvHeaderInspection;
   mapping: CsvColumnMapping;
+  currencyAmbiguous?: boolean;
   pending: boolean;
   onChange: <K extends keyof CsvColumnMapping>(key: K, value: CsvColumnMapping[K]) => void;
   onDelimiterChange?: (delimiter: CsvDelimiter) => void;
   onPreview: () => void;
 }) {
   const hasCurrencyColumn = Boolean(mapping.currencyColumn);
+  const showAmbiguous = currencyAmbiguous ?? Boolean(inspection.currencyAmbiguous);
 
   return (
     <Panel className="grid gap-5 p-5">
@@ -126,7 +220,7 @@ export function CsvColumnMapper({
             disabled={hasCurrencyColumn}
             onChange={(event) => onChange("currency", event.currentTarget.value as Currency | "")}
           >
-            {!mapping.currency || inspection.currencyAmbiguous ? (
+            {!mapping.currency || showAmbiguous ? (
               <option value="">{t("banking.csvChooseCurrency")}</option>
             ) : null}
             {nativeCurrencies.map((code) => (
@@ -139,7 +233,7 @@ export function CsvColumnMapper({
             <p className="text-caption text-muted-foreground">
               {t("banking.currencyFromColumnHelp")}
             </p>
-          ) : inspection.currencyAmbiguous && !mapping.currency ? (
+          ) : showAmbiguous && !mapping.currency ? (
             <p className="text-caption text-muted-foreground">
               {t("banking.csvCurrencyAmbiguousHelp")}
             </p>

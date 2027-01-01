@@ -11,6 +11,7 @@ import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import { isKnownIso4217Currency } from "../../../lib/currencies";
 import type {
+  CsvColumnCurrencyEvidence,
   CsvColumnMapping,
   CsvDateFormat,
   CsvDelimiter,
@@ -211,7 +212,26 @@ function normalizeCurrencySymbol(ch: string): string {
   return ch;
 }
 
+const COMPOUND_SYMBOL_ALLOWED_CURRENCIES: Readonly<Record<string, ReadonlySet<Currency>>> = {
+  A$: new Set<Currency>(["AUD"]),
+  AU$: new Set<Currency>(["AUD"]),
+  C$: new Set<Currency>(["CAD"]),
+  CA$: new Set<Currency>(["CAD"]),
+  "CN¥": new Set<Currency>(["CNY"]),
+  "E£": new Set<Currency>(["EGP"]),
+  HK$: new Set<Currency>(["HKD"]),
+  "JP¥": new Set<Currency>(["JPY"]),
+  MX$: new Set<Currency>(["MXN"]),
+  NT$: new Set<Currency>(["TWD"]),
+  NZ$: new Set<Currency>(["NZD"]),
+  R$: new Set<Currency>(["BRL"]),
+  S$: new Set<Currency>(["SGD"]),
+  SG$: new Set<Currency>(["SGD"]),
+  US$: new Set<Currency>(["USD"]),
+};
+
 const SYMBOL_ALLOWED_CURRENCIES: Readonly<Record<string, ReadonlySet<Currency>>> = {
+  ...COMPOUND_SYMBOL_ALLOWED_CURRENCIES,
   "£": new Set<Currency>(["GBP"]),
   "€": new Set<Currency>(["EUR"]),
   "¥": new Set<Currency>(["JPY", "CNY"]),
@@ -235,9 +255,27 @@ const SYMBOL_ALLOWED_CURRENCIES: Readonly<Record<string, ReadonlySet<Currency>>>
   "₪": new Set<Currency>(["ILS"]),
   "₱": new Set<Currency>(["PHP"]),
   "฿": new Set<Currency>(["THB"]),
+  "₦": new Set<Currency>(["NGN"]),
+  "₴": new Set<Currency>(["UAH"]),
+  "₫": new Set<Currency>(["VND"]),
 };
 
 const UNAMBIGUOUS_SYMBOL_CURRENCY: Readonly<Record<string, Currency>> = {
+  A$: "AUD",
+  AU$: "AUD",
+  C$: "CAD",
+  CA$: "CAD",
+  "CN¥": "CNY",
+  "E£": "EGP",
+  HK$: "HKD",
+  "JP¥": "JPY",
+  MX$: "MXN",
+  NT$: "TWD",
+  NZ$: "NZD",
+  R$: "BRL",
+  S$: "SGD",
+  SG$: "SGD",
+  US$: "USD",
   "£": "GBP",
   "€": "EUR",
   "₹": "INR",
@@ -246,6 +284,9 @@ const UNAMBIGUOUS_SYMBOL_CURRENCY: Readonly<Record<string, Currency>> = {
   "₪": "ILS",
   "₱": "PHP",
   "฿": "THB",
+  "₦": "NGN",
+  "₴": "UAH",
+  "₫": "VND",
 };
 
 const DIRECTION_INDICATOR_HEADER_PATTERNS = [
@@ -285,25 +326,39 @@ function classifyDirectionToken(raw: string): "debit" | "credit" | null {
   return null;
 }
 
-function findDirectionIndicatorColumn(
+/**
+ * Shared direction-column validator used by BOTH inspection and authoritative parsing.
+ * Checks EVERY recognised direction-indicator column (regardless of description/reference mapping)
+ * and fails closed on unfamiliar tokens (e.g. "DBIT"/"CRDT"), positive debits, negative credits,
+ * or unsigned amounts paired with a direction column.
+ */
+function findConflictingDirectionColumn(
   headers: string[],
   rows: string[][],
+  amountColIdx: number,
   excludedIndices: ReadonlySet<number>,
 ): number {
+  if (amountColIdx < 0) return -1;
   for (let i = 0; i < headers.length; i += 1) {
-    if (excludedIndices.has(i)) continue;
+    if (i === amountColIdx || excludedIndices.has(i)) continue;
     const header = (headers[i] ?? "").trim();
     if (!DIRECTION_INDICATOR_HEADER_PATTERNS.some((pattern) => pattern.test(header))) continue;
-    let sawIndicator = false;
+    let sawNonEmptyDirection = false;
+    let sawNegativeAmount = false;
     for (const row of rows) {
-      const val = (row[i] ?? "").trim();
-      if (!val) continue;
-      if (classifyDirectionToken(val) !== null) {
-        sawIndicator = true;
-        break;
-      }
+      const rawDir = (row[i] ?? "").trim();
+      const rawAmt = (row[amountColIdx] ?? "").trim();
+      const stripped = rawAmt ? stripMoneyDecorators(rawAmt) : null;
+      if (stripped?.negative) sawNegativeAmount = true;
+      if (!rawDir) continue;
+      sawNonEmptyDirection = true;
+      const dir = classifyDirectionToken(rawDir);
+      // Unfamiliar tokens in a recognised direction header (e.g. DBIT/CRDT) must fail closed.
+      if (dir === null) return i;
+      if (dir === "debit" && stripped && !stripped.negative) return i;
+      if (dir === "credit" && stripped?.negative) return i;
     }
-    if (sawIndicator) return i;
+    if (sawNonEmptyDirection && !sawNegativeAmount) return i;
   }
   return -1;
 }
@@ -371,15 +426,23 @@ function parseStrictValutaDate(
   return validCalendarDate(Number(named[4]), Number(month), Number(named[1]));
 }
 
-function headerCurrencySymbols(header: string): string[] {
+function extractCurrencySymbols(text: string): string[] {
   const found: string[] = [];
-  for (const match of header.matchAll(/\p{Sc}/gu)) {
-    const sym = normalizeCurrencySymbol(match[0]);
-    if (!found.includes(sym)) {
-      found.push(sym);
+  // Recognise compound currency symbols (e.g. E£, CA$, R$, AU$, NZ$, HK$, MX$, NT$, S$, US$, CN¥)
+  // before standalone Unicode currency characters so identifying prefixes are never discarded.
+  for (const match of text.matchAll(/(?<![A-Za-z])([A-Za-z]{1,3})?(\p{Sc})/gu)) {
+    const prefix = (match[1] ?? "").toUpperCase();
+    const sym = normalizeCurrencySymbol(match[2] ?? "");
+    const token = prefix ? `${prefix}${sym}` : sym;
+    if (token && !found.includes(token)) {
+      found.push(token);
     }
   }
   return found;
+}
+
+function headerCurrencySymbols(header: string): string[] {
+  return extractCurrencySymbols(header);
 }
 
 function headerCurrencyCodes(header: string): string[] {
@@ -562,6 +625,56 @@ function detectCurrencySuggestion(
   return { currency: "GBP" };
 }
 
+function buildColumnCurrencyEvidence(
+  headers: string[],
+  rows: string[][],
+): Record<string, CsvColumnCurrencyEvidence> {
+  const result: Record<string, CsvColumnCurrencyEvidence> = {};
+  for (let idx = 0; idx < headers.length; idx += 1) {
+    const header = headers[idx] ?? "";
+    if (!header) continue;
+    const codes = new Set<string>(headerCurrencyCodes(header));
+    const symbols = new Set<string>(headerCurrencySymbols(header));
+    let sawMalformed = false;
+    for (const row of rows) {
+      const raw = (row[idx] ?? "").trim();
+      if (!raw) continue;
+      const stripped = stripMoneyDecorators(raw);
+      if (!stripped) {
+        if (/\p{Sc}/u.test(raw)) sawMalformed = true;
+        continue;
+      }
+      if (stripped.symbol) symbols.add(stripped.symbol);
+    }
+    if (sawMalformed || codes.size > 1) {
+      result[header] = { ambiguous: true };
+      continue;
+    }
+    if (codes.size === 1) {
+      const only = [...codes][0];
+      if (!only || !isCurrency(only)) {
+        result[header] = { ambiguous: true };
+        continue;
+      }
+      const compatible = [...symbols].every((sym) =>
+        Boolean(SYMBOL_ALLOWED_CURRENCIES[sym]?.has(only)),
+      );
+      result[header] = compatible ? { currency: only } : { ambiguous: true };
+      continue;
+    }
+    if (symbols.size > 1) {
+      result[header] = { ambiguous: true };
+      continue;
+    }
+    if (symbols.size === 1) {
+      const onlySym = [...symbols][0];
+      const unambiguous = onlySym ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySym] : undefined;
+      result[header] = unambiguous ? { currency: unambiguous } : { ambiguous: true };
+    }
+  }
+  return result;
+}
+
 function stripMoneyDecorators(
   raw: string,
 ): { core: string; negative: boolean; symbol: string | null } | null {
@@ -576,16 +689,18 @@ function stripMoneyDecorators(
   }
   const foundSymbols = new Set<string>();
   const stripEdgeSymbols = (input: string): string => {
-    const leading = /^[\p{Sc}\s]+/u.exec(input)?.[0] ?? "";
-    for (const match of leading.matchAll(/\p{Sc}/gu)) {
-      foundSymbols.add(normalizeCurrencySymbol(match[0]));
+    let rest = input;
+    const leading = /^(?:\s*(?:[A-Za-z]{1,3})?\p{Sc})+\s*/u.exec(rest)?.[0] ?? "";
+    if (leading) {
+      for (const sym of extractCurrencySymbols(leading)) foundSymbols.add(sym);
+      rest = rest.slice(leading.length);
     }
-    const withoutLeading = input.slice(leading.length);
-    const trailing = /[\p{Sc}\s]+$/u.exec(withoutLeading)?.[0] ?? "";
-    for (const match of trailing.matchAll(/\p{Sc}/gu)) {
-      foundSymbols.add(normalizeCurrencySymbol(match[0]));
+    const trailing = /\s*(?:(?:[A-Za-z]{1,3})?\p{Sc}\s*)+$/u.exec(rest)?.[0] ?? "";
+    if (trailing) {
+      for (const sym of extractCurrencySymbols(trailing)) foundSymbols.add(sym);
+      rest = rest.slice(0, rest.length - trailing.length);
     }
-    return withoutLeading.slice(0, withoutLeading.length - trailing.length);
+    return rest.trim();
   };
   value = stripEdgeSymbols(value);
   let hasLeadingSign = false;
@@ -607,9 +722,10 @@ function stripMoneyDecorators(
     if (hasParens || hasLeadingSign) return null;
     value = value.slice(0, -1).trim();
   }
-  // Strip currency symbol if placed between sign and digits (e.g. "-£48.50" or "-€ 1.234,56").
+  // Strip currency symbol if placed between sign and digits (e.g. "-£48.50", "-CA$100.00", "-€ 1.234,56").
   value = stripEdgeSymbols(value);
-  if (!value || foundSymbols.size > 1) return null;
+  // Reject residual embedded currency symbols (e.g. "1€2", "1₽2") so inspection and parsing agree.
+  if (!value || foundSymbols.size > 1 || /\p{Sc}/u.test(value)) return null;
   return { core: value, negative, symbol: [...foundSymbols][0] ?? null };
 }
 
@@ -763,24 +879,29 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     /^haben$/i,
     /^bij$/i,
   ]);
-  // Never let a split debit/credit header (e.g. "Debit Amount (€)") shadow split mode by
-  // matching as a signed amount column.
-  const nonSplitHeaders =
-    debitColumn && creditColumn
-      ? headers.filter((header) => header !== debitColumn && header !== creditColumn)
-      : headers;
-  const amountColumn = matchHeader(nonSplitHeaders, [
-    /^amount\s*\([A-Z]{3}\)$/i,
+  const isDirectionColumnHeader = (header: string) =>
+    /^(?:debit|d[eé]bit|credit|cr[eé]dit|money out|paid out|money in|paid in|outflow|inflow|withdrawal|deposit)\b/i.test(
+      header.trim(),
+    );
+  // Never match debit/credit-labelled headers (e.g. standalone "Debit Amount (€)") as signed amounts.
+  const signedCandidateHeaders = headers.filter(
+    (header) =>
+      header !== debitColumn && header !== creditColumn && !isDirectionColumnHeader(header),
+  );
+  // Prefer direct amount headers (e.g. "Amount ($)") ahead of weak matches (e.g. "Converted amount (CAD)").
+  const amountColumn = matchHeader(signedCandidateHeaders, [
+    /^amount\s*\([^)]*\)$/i,
     /^total amount$/i,
     /^amount$/i,
     /^value$/i,
-    /^betrag/i,
-    /^bedrag/i,
-    /^montant/i,
+    /^betrag(?:\s*\([^)]*\))?$/i,
+    /^bedrag(?:\s*\([^)]*\))?$/i,
+    /^montant(?:\s*\([^)]*\))?$/i,
+    /^(?!converted\b).*(?:amount|betrag|bedrag|montant)/i,
     /amount|betrag|bedrag|montant/i,
   ]);
   const balanceColumn = matchHeader(headers, [
-    /^balance\s*\([A-Z]{3}\)$/i,
+    /^balance\s*\([^)]*\)$/i,
     /^running balance$/i,
     /^balance$/i,
     /^saldo/i,
@@ -790,34 +911,16 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   ]);
 
   const dataRows = rows.slice(1);
-  const useSplit = Boolean(debitColumn && creditColumn && !amountColumn);
+  // Give a recognised split debit/credit pair precedence over competing weak or unsigned amount
+  // columns (such as "Converted amount (CAD)" or an unsigned magnitude column).
+  const useSplit = Boolean(debitColumn && creditColumn);
   const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
-  const descColIdx = descriptionColumn ? headers.indexOf(descriptionColumn) : -1;
-  const refColIdx = referenceColumn ? headers.indexOf(referenceColumn) : -1;
-  const balColIdx = balanceColumn ? headers.indexOf(balanceColumn) : -1;
   const amountColIdx = !useSplit && amountColumn ? headers.indexOf(amountColumn) : -1;
-  const excludedForDirection = new Set(
-    [dateColIdx, descColIdx, refColIdx, balColIdx, amountColIdx].filter((idx) => idx >= 0),
-  );
-  // If a signed-amount file carries a separate debit/credit direction indicator column (e.g.
-  // Dutch "Af Bij" or "Debit/Credit"), withhold auto-mapping amountColumn so unsigned debits
-  // are never previewed as positive credits.
-  const directionColIdx = !useSplit
-    ? findDirectionIndicatorColumn(headers, dataRows, excludedForDirection)
-    : -1;
-  const hasBlockingDirectionColumn = (() => {
-    if (directionColIdx < 0 || amountColIdx < 0) return false;
-    let sawNegative = false;
-    for (const row of dataRows) {
-      const rawAmt = (row[amountColIdx] ?? "").trim();
-      if (!rawAmt) continue;
-      const stripped = stripMoneyDecorators(rawAmt);
-      if (stripped?.negative) sawNegative = true;
-      const dir = classifyDirectionToken(row[directionColIdx] ?? "");
-      if (dir === "debit" && stripped && !stripped.negative) return true;
-    }
-    return !sawNegative;
-  })();
+  const excludedForDirection = new Set([dateColIdx].filter((idx) => idx >= 0));
+  const hasBlockingDirectionColumn =
+    !useSplit &&
+    amountColIdx >= 0 &&
+    findConflictingDirectionColumn(headers, dataRows, amountColIdx, excludedForDirection) >= 0;
   const effectiveAmountColumn = hasBlockingDirectionColumn ? undefined : amountColumn;
   const monetaryColumnIndices = [
     ...(useSplit ? [debitColumn, creditColumn] : [effectiveAmountColumn]),
@@ -832,6 +935,7 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     dateColIdx,
     monetaryColumnIndices,
   );
+  const columnCurrencyEvidence = buildColumnCurrencyEvidence(headers, dataRows);
   const sampleDates =
     dateColIdx >= 0 ? sampleRows.map((row) => (row[dateColIdx] ?? "").trim()).filter(Boolean) : [];
   const allEuDotDates =
@@ -856,9 +960,7 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
       ? { debitColumn, creditColumn }
       : effectiveAmountColumn
         ? { amountColumn: effectiveAmountColumn }
-        : !hasBlockingDirectionColumn && debitColumn && creditColumn
-          ? { amountMode: "split", debitColumn, creditColumn }
-          : {}),
+        : {}),
     ...(balanceColumn ? { balanceColumn } : {}),
   };
 
@@ -869,6 +971,7 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     detectedDelimiter,
     suggested,
     ...(currencySuggestion.currencyAmbiguous ? { currencyAmbiguous: true } : {}),
+    ...(Object.keys(columnCurrencyEvidence).length > 0 ? { columnCurrencyEvidence } : {}),
   };
 }
 
@@ -1023,40 +1126,17 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   let creditIdx = -1;
   if (mapping.amountMode === "signed") {
     amountIdx = colIndex(mapping.amountColumn);
-    // Fail closed when an unmapped debit/credit direction column (e.g. "Af Bij") accompanies
-    // unsigned or direction-conflicting signed amounts, preventing silent sign reversals.
-    const excluded = new Set(
-      [dateIdx, descIdx, refIdx, balanceIdx, mappedCurrencyIdx, amountIdx].filter(
-        (idx) => idx >= 0,
-      ),
-    );
-    const directionIdx = findDirectionIndicatorColumn(headers, dataRows, excluded);
-    if (directionIdx >= 0) {
-      let sawNegative = false;
-      for (const row of dataRows) {
-        const rawAmt = (row[amountIdx] ?? "").trim();
-        if (!rawAmt) continue;
-        const stripped = stripMoneyDecorators(rawAmt);
-        if (stripped?.negative) sawNegative = true;
-        const dir = classifyDirectionToken(row[directionIdx] ?? "");
-        if (
-          (dir === "debit" && stripped && !stripped.negative) ||
-          (dir === "credit" && stripped?.negative)
-        ) {
-          throw new Error(
-            t("server.genericCsvDirectionColumnUnsupported", {
-              column: headers[directionIdx] ?? "Direction",
-            }),
-          );
-        }
-      }
-      if (!sawNegative) {
-        throw new Error(
-          t("server.genericCsvDirectionColumnUnsupported", {
-            column: headers[directionIdx] ?? "Direction",
-          }),
-        );
-      }
+    // Validate ALL recognised direction-indicator columns independently of description/reference
+    // mappings so mapping "Af Bij" as referenceColumn or using unfamiliar tokens (e.g. DBIT/CRDT)
+    // can never bypass sign protection.
+    const excluded = new Set([dateIdx, mappedCurrencyIdx].filter((idx) => idx >= 0));
+    const conflictIdx = findConflictingDirectionColumn(headers, dataRows, amountIdx, excluded);
+    if (conflictIdx >= 0) {
+      throw new Error(
+        t("server.genericCsvDirectionColumnUnsupported", {
+          column: headers[conflictIdx] ?? "Direction",
+        }),
+      );
     }
   } else {
     debitIdx = colIndex(mapping.debitColumn);

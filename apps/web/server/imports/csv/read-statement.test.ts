@@ -1014,6 +1014,62 @@ describe("readGenericBankCsv", () => {
     const convertedEuroInfo = inspectBankCsv(convertedEuroCsv);
     expect(convertedEuroInfo.suggested.amountColumn).toBe("Amount");
     expect(convertedEuroInfo.suggested.currency).toBe("GBP");
+
+    // Compound currency symbols (E£, CA$, R$) keep their narrower currency compatibility
+    const egpCsv = ["Date;Description;Amount (E£)", "2026-03-01;Cairo;100"].join("\n");
+    expect(inspectBankCsv(egpCsv).suggested.currency).toBe("EGP");
+    expect(() =>
+      readGenericBankCsv(egpCsv, {
+        accountName: "EGP As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (E£)",
+      }),
+    ).toThrow(/supported currency/);
+
+    for (const [header, badCurrency] of [
+      ["Amount (CA$)", "USD"],
+      ["Amount (R$)", "CAD"],
+    ] as const) {
+      const compoundCsv = [
+        `Date;Description;${header};Currency`,
+        `2026-03-01;Vendor;100;${badCurrency}`,
+      ].join("\n");
+      const compInfo = inspectBankCsv(compoundCsv);
+      expect(compInfo.suggested.currency).toBeUndefined();
+      expect(compInfo.currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(compoundCsv, {
+          accountName: "Compound Conflict",
+          currency: badCurrency,
+          currencyColumn: "Currency",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: header,
+        }),
+      ).toThrow(/supported currency/);
+    }
+
+    // Embedded currency symbols inside numeric cores (e.g. "1€2", "1₽2", "1₽3") must flag ambiguity during inspection
+    for (const embeddedCsv of [
+      "Date;Description;Amount\n2026-03-01;Bad;1€2",
+      "Date;Description;Amount (€)\n2026-03-01;Bad;1₽2",
+      "Date;Description;Currency;Amount\n2026-03-01;A;EUR;10\n2026-03-02;B;GBP;1₽3",
+    ]) {
+      const embInfo = inspectBankCsv(embeddedCsv);
+      expect(embInfo.suggested.currency).toBeUndefined();
+      expect(embInfo.suggested.currencyColumn).toBeUndefined();
+      expect(embInfo.currencyAmbiguous).toBe(true);
+    }
   });
 
   it("auto-maps split Debit/Credit Amount columns and rejects separate debit/credit direction indicator columns", () => {
@@ -1066,6 +1122,110 @@ describe("readGenericBankCsv", () => {
         descriptionColumn: "Naam / Omschrijving",
         amountMode: "signed",
         amountColumn: "Bedrag (EUR)",
+      }),
+    ).toThrow(/Af Bij/);
+
+    // Competing conversion or unsigned Amount columns must never override a recognised Debit/Credit pair
+    const splitWithConverted = [
+      "Date;Description;Debit Amount (€);Credit Amount (€);Converted amount (CAD)",
+      "2026-03-01;Supplier;12;0;18",
+      "2026-03-02;Client;0;50;75",
+    ].join("\n");
+    expect(inspectBankCsv(splitWithConverted).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Debit Amount (€)",
+      creditColumn: "Credit Amount (€)",
+      currency: "EUR",
+    });
+
+    // Standalone Debit Amount column must never auto-map as a signed amount
+    const standaloneDebit = ["Date;Description;Debit Amount (€)", "2026-03-01;Supplier;12"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(standaloneDebit).suggested.amountColumn).toBeUndefined();
+
+    // Unfamiliar direction tokens (DBIT/CRDT) must fail closed in both inspection and parsing
+    const unfamiliarDirCsv = [
+      "Date;Description;Amount (€);Debit/Credit",
+      "2026-03-01;Supplier;12;DBIT",
+      "2026-03-02;Client;50;CRDT",
+    ].join("\n");
+    expect(inspectBankCsv(unfamiliarDirCsv).suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(unfamiliarDirCsv, {
+        accountName: "Unfamiliar Dir",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (€)",
+      }),
+    ).toThrow(/Debit\/Credit/);
+
+    // Mapping Af Bij as referenceColumn must NOT bypass direction validation
+    expect(() =>
+      readGenericBankCsv(ingCsv, {
+        accountName: "ING Ref Bypass",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Datum",
+        dateFormat: "eu-dot",
+        descriptionColumn: "Naam / Omschrijving",
+        referenceColumn: "Af Bij",
+        amountMode: "signed",
+        amountColumn: "Bedrag (EUR)",
+      }),
+    ).toThrow(/Af Bij/);
+
+    // Negative credit in any recognised direction header family must be blocked in BOTH inspection and parsing
+    for (const [header, creditToken] of [
+      ["Af Bij", "Bij"],
+      ["Debit/Credit", "Credit"],
+      ["D/C", "C"],
+      ["Soll/Haben", "H"],
+      ["Dr/Cr", "CR"],
+    ] as const) {
+      const negCreditCsv = [
+        `Date;Description;Amount (€);${header}`,
+        `2026-03-01;Client;-12;${creditToken}`,
+      ].join("\n");
+      expect(inspectBankCsv(negCreditCsv).suggested.amountColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(negCreditCsv, {
+          accountName: "Neg Credit",
+          currency: "EUR",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount (€)",
+        }),
+      ).toThrow();
+    }
+
+    // Multiple direction columns: contradictory evidence in a second direction column is still caught
+    const multiDirCsv = [
+      "Date;Description;Amount (€);D/C;Af Bij",
+      "2026-03-01;Supplier;-12;D;Bij",
+    ].join("\n");
+    expect(inspectBankCsv(multiDirCsv).suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(multiDirCsv, {
+        accountName: "Multi Dir",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (€)",
       }),
     ).toThrow(/Af Bij/);
   });

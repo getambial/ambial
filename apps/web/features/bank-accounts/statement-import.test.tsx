@@ -156,3 +156,59 @@ it("opens the column mapper for a non-Revolut bank CSV and confirms via confirmC
   );
   expect(confirm).not.toHaveBeenCalled();
 });
+
+it("keeps the last successfully inspected delimiter when reinspecting with a different delimiter fails", async () => {
+  const company = { id: "studio", name: "Example Studio" };
+  const inspect = vi.fn(async (form: FormData) => {
+    if (form.get("delimiter") === ";") {
+      return { error: "This CSV file needs a header row with at least two columns." };
+    }
+    return {
+      data: {
+        isRevolut: false,
+        detectedDelimiter: "," as const,
+        headers: ["Date", "Description", "Amount (GBP)"],
+        sampleRows: [["2026-04-01", "Coffee", "-3.50"]],
+        suggested: {
+          currency: "GBP" as const,
+          delimiter: "auto" as const,
+          dateColumn: "Date",
+          dateFormat: "iso" as const,
+          descriptionColumn: "Description",
+          amountMode: "signed" as const,
+          amountColumn: "Amount (GBP)",
+        },
+      },
+    };
+  });
+
+  render(
+    <ShellProvider value={{ company, companies: [company], email: "studio@example.test" }}>
+      <StatementImport
+        companyId={company.id}
+        companyName={company.name}
+        actions={{
+          inspect,
+          preview: vi.fn(),
+          confirm: vi.fn(),
+          previewCsv: vi.fn(),
+          confirmCsv: vi.fn(),
+        }}
+      />
+    </ShellProvider>,
+  );
+
+  fireEvent.change(screen.getByLabelText("Statement file"), {
+    target: {
+      files: [new File(["Date,Description,Amount (GBP)\n2026-04-01,Coffee,-3.50"], "bank.csv")],
+    },
+  });
+  await screen.findByText("Map CSV columns");
+
+  const delimiterSelect = screen.getByLabelText("Column delimiter") as HTMLSelectElement;
+  expect(delimiterSelect.value).toBe("auto");
+
+  fireEvent.change(delimiterSelect, { target: { value: ";" } });
+  await screen.findByText("This CSV file needs a header row with at least two columns.");
+  expect(delimiterSelect.value).toBe("auto");
+});
