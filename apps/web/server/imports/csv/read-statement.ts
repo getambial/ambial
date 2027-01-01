@@ -155,6 +155,38 @@ const NON_CURRENCY_PARENTHESIZED = new Set([
   "SUM",
   "AMT",
   "BAL",
+  "OUT",
+  "DEB",
+  "CRD",
+  "SOL",
+  "HAB",
+  "BIJ",
+  "AUS",
+  "EIN",
+  "UIT",
+  "DIR",
+  "IND",
+  "FLG",
+  "SGN",
+  "EXP",
+  "REV",
+  "SAV",
+  "CHK",
+  "CUR",
+  "NEW",
+  "OLD",
+  "VAL",
+  "TXN",
+  "PAY",
+  "REC",
+  "DUE",
+  "STD",
+  "EXT",
+  "INT",
+  "ORG",
+  "SRC",
+  "DST",
+  "LOC",
   "DAY",
   "MON",
   "TUE",
@@ -325,6 +357,8 @@ const DEBIT_QUALIFIER_TOKENS = new Set([
   "debit",
   "débit",
   "debet",
+  "dbit",
+  "dbt",
   "dr",
   "db",
   "deb",
@@ -341,6 +375,8 @@ const DEBIT_QUALIFIER_TOKENS = new Set([
 const CREDIT_QUALIFIER_TOKENS = new Set([
   "credit",
   "crédit",
+  "crdt",
+  "cdt",
   "cr",
   "cred",
   "inflow",
@@ -375,16 +411,31 @@ const CREDIT_PHRASES: ReadonlyArray<readonly [string, string]> = [
 
 const DIRECTION_INDICATOR_STANDALONE_TOKENS = new Set([
   "direction",
+  "sign",
+  "vorzeichen",
+  "teken",
+  "sens",
   "dc",
   "cd",
+  "dbcr",
+  "crdb",
   "drcr",
   "crdr",
+  "crdtdbit",
+  "dbitcrdt",
+  "cdtdbtind",
+  "dbtcdtind",
+  "cdind",
+  "dcind",
   "afbij",
   "sollhaben",
+  "sollhabenkz",
   "inout",
   "outin",
   "sh",
   "hs",
+  "shk",
+  "shkz",
 ]);
 
 const DIRECTION_INDICATOR_NOUN_TOKENS = new Set([
@@ -610,6 +661,7 @@ function hasAncillaryNonAmountToken(header: string): boolean {
 }
 
 function isDirectionIndicatorHeader(header: string): boolean {
+  if (/^[+-]\s*\/\s*[+-]$/.test(header.trim())) return true;
   const tokens = tokenizeHeader(header);
   if (tokens.length === 0) return false;
   const tokenSet = new Set(tokens);
@@ -872,39 +924,49 @@ function headerCurrencySymbols(header: string): string[] {
 function headerCurrencyCodes(header: string): string[] {
   const normalized = stripHeaderCurrencySymbols(header);
   const found: string[] = [];
-  // 1. Explicit parenthesised 3-letter ISO 4217 codes (including unsupported ISO codes like
-  //    "(CLF)", "(XAU)", "(PKR)", "(RUB)"), ignoring non-ISO qualifiers like "(Out)" or "(Net)".
-  for (const match of normalized.matchAll(/\(\s*([A-Za-z]{3})\s*\)/g)) {
+  // 1. Explicit parenthesised or bracketed 3-letter currency labels (including non-ISO codes like
+  //    "(BTC)", "(GBX)", "(CNH)", "(CLF)", "(XAU)", "[try]"), excluding only known non-currency
+  //    qualifiers such as "(Out)", "(Net)", "(Tax)".
+  for (const match of normalized.matchAll(/[([]\s*([A-Za-z]{3})\s*[)\]]/g)) {
     const code = (match[1] ?? "").toUpperCase();
-    if (
-      code &&
-      !NON_CURRENCY_PARENTHESIZED.has(code) &&
-      isIsoCurrencyCode(code) &&
-      !found.includes(code)
-    ) {
+    if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
       found.push(code);
     }
   }
   // 2. Separator-delimited 3-letter ISO currency tokens anywhere in the header, including
   //    underscore-separated headers (e.g. "Amount_Debit_USD", "Amount_try", "Soll_try",
-  //    "Amount_CLF"), camelCase suffixes ("amountUSD"), and multi-word qualifiers.
+  //    "Amount_CLF"), camelCase suffixes ("amountUSD"), and multi-word qualifiers ("Amount (in try)",
+  //    "Amount in pen (net)").
   const separated = normalized.replace(/([a-z])([A-Z]{3})(?=$|[^A-Za-z0-9])/g, "$1 $2");
   for (const match of separated.matchAll(/(^|[^A-Za-z0-9])([A-Za-z]{3})(?=$|[^A-Za-z0-9])/g)) {
     const sep = match[1] ?? "";
     const raw = match[2] ?? "";
     const upper = raw.toUpperCase();
     if (!isIsoCurrencyCode(upper)) continue;
+    const matchStart = (match.index ?? 0) + sep.length;
     const matchEnd = (match.index ?? 0) + match[0].length;
-    const isTrailingToken = separated.slice(matchEnd).trim().length === 0;
-    const isExplicitCodeSeparator = sep === "_" || sep === "-" || sep === "/" || sep === "(";
+    const before = separated.slice(0, matchStart);
+    const after = separated.slice(matchEnd);
+    const isTrailingToken = after.trim().length === 0;
+    const isExplicitCodeSeparator =
+      sep === "_" ||
+      sep === "-" ||
+      sep === "/" ||
+      sep === "(" ||
+      sep === "[" ||
+      /^[)\]_/-]/.test(after);
+    const hasExplicitCurrencyPrefix =
+      /(?:^|[\s([_/-])(?:in|amount|debit|credit|balance|betrag|bedrag|montant|saldo|solde|soll|haben)\s+$/i.test(
+        before,
+      );
     // Skip lowercase English prose collisions (e.g. "All transactions", "Top balance") only when
-    // they appear as non-trailing space-separated words; preserve underscore/hyphen/trailing suffixes
-    // like "Amount_try", "Amount_pen", and "Soll_try".
+    // they appear as non-trailing prose words outside explicit currency contexts.
     if (
       LOWERCASE_ENGLISH_COLLISIONS.has(upper) &&
       raw !== upper &&
       !isExplicitCodeSeparator &&
-      !isTrailingToken
+      !isTrailingToken &&
+      !hasExplicitCurrencyPrefix
     ) {
       continue;
     }
@@ -1382,36 +1444,8 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   const creditSplitCandidates = monetaryCandidateHeaders.filter((header) =>
     isTransactionSplitCandidate(header, "credit", splitOptions),
   );
-  const matchUniqueHeader = (candidates: string[], patterns: RegExp[]): string | undefined => {
-    for (const pattern of patterns) {
-      const matches = candidates.filter((header) => pattern.test(header.trim()));
-      if (matches.length === 1) return matches[0];
-      if (matches.length > 1) return undefined;
-    }
-    return undefined;
-  };
-  const debitColumn =
-    matchUniqueHeader(debitSplitCandidates, [
-      /^money[\s_-]+out/i,
-      /^paid[\s_-]+out/i,
-      /^debit/i,
-      /^d[eé]bit/i,
-      /^outflow/i,
-      /^withdrawal/i,
-      /^soll$/i,
-      /^af$/i,
-    ]) ?? (debitSplitCandidates.length === 1 ? debitSplitCandidates[0] : undefined);
-  const creditColumn =
-    matchUniqueHeader(creditSplitCandidates, [
-      /^money[\s_-]+in/i,
-      /^paid[\s_-]+in/i,
-      /^credit/i,
-      /^cr[eé]dit/i,
-      /^inflow/i,
-      /^deposit/i,
-      /^haben$/i,
-      /^bij$/i,
-    ]) ?? (creditSplitCandidates.length === 1 ? creditSplitCandidates[0] : undefined);
+  const debitColumn = debitSplitCandidates.length === 1 ? debitSplitCandidates[0] : undefined;
+  const creditColumn = creditSplitCandidates.length === 1 ? creditSplitCandidates[0] : undefined;
   const balanceColumn = matchHeader(
     monetaryCandidateHeaders.filter(
       (header) =>
@@ -1433,8 +1467,8 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   );
   // Never match debit/credit-qualified headers, ancillary monetary fields (e.g. "Amount (Fees)",
   // "Fee Amount", "Montant des frais", "Gebührenbetrag", "Converted amount (CAD)"), or the
-  // balance column as signed transaction amounts. Withhold automatic selection when multiple
-  // plausible fallback monetary columns remain.
+  // balance column as signed transaction amounts. Withhold automatic selection whenever multiple
+  // plausible signed monetary columns remain (e.g. "Net Amount" vs "Amount (Gross)").
   const signedCandidateHeaders = monetaryCandidateHeaders.filter(
     (header) =>
       header !== dateColumn &&
@@ -1447,19 +1481,11 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
       !hasCreditQualifier(header, splitOptions) &&
       !hasAncillaryNonAmountToken(header),
   );
-  const amountColumn = matchUniqueHeader(signedCandidateHeaders, [
-    /^amount$/i,
-    /^total amount$/i,
-    /^transaction amount$/i,
-    /^buchungsbetrag$/i,
-    /^montant de la transaction$/i,
-    /^amount\s*\([^)]*\)$/i,
-    /^value$/i,
-    /^betrag(?:\s*\([^)]*\))?$/i,
-    /^bedrag(?:\s*\([^)]*\))?$/i,
-    /^montant(?:\s*\([^)]*\))?$/i,
-    /amount|betrag|bedrag|montant/i,
-  ]);
+  const plausibleSignedAmountHeaders = signedCandidateHeaders.filter((header) =>
+    /amount|betrag|bedrag|montant|^value$/i.test(header.trim()),
+  );
+  const amountColumn =
+    plausibleSignedAmountHeaders.length === 1 ? plausibleSignedAmountHeaders[0] : undefined;
 
   const dataRows = rows.slice(1);
   // Give a recognised split debit/credit pair precedence over competing weak or unsigned amount

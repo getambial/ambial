@@ -1855,5 +1855,95 @@ describe("readGenericBankCsv", () => {
         creditColumn: "Amount (In)",
       })[0]?.amount,
     ).toEqual({ currency: "GBP", minorUnits: -1200n });
+
+    // Non-ISO currency-like parenthesised labels (BTC, GBX, CNH) must still fail closed and never import as GBP
+    for (const nonIsoCode of ["BTC", "GBX", "CNH"]) {
+      const nonIsoCsv = [`Date,Description,Amount (${nonIsoCode})`, "2026-03-01,Supplier,1"].join(
+        "\n",
+      );
+      const info = inspectBankCsv(nonIsoCsv);
+      expect(info.suggested.currency).toBeUndefined();
+      expect(info.currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(nonIsoCsv, {
+          accountName: "Non-ISO",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: `Amount (${nonIsoCode})`,
+        }),
+      ).toThrow(/supported currency/);
+    }
+
+    // Lowercase currency codes inside parentheses/brackets/qualifiers (Amount (in try), Amount in pen (net), Amount [try], Debit (in try)/Credit (in try))
+    for (const [header, expectedCurrency] of [
+      ["Amount (in try)", "TRY"],
+      ["Amount in pen (net)", "PEN"],
+      ["Amount [try]", "TRY"],
+    ] as const) {
+      const ctxCsv = [`Date,Description,${header}`, "2026-03-01,Supplier,100"].join("\n");
+      expect(inspectBankCsv(ctxCsv).suggested.currency).toBe(expectedCurrency);
+      expect(() =>
+        readGenericBankCsv(ctxCsv, {
+          accountName: "Lowercase Ctx",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: header,
+        }),
+      ).toThrow(/supported currency/);
+    }
+    const splitLowerTry = [
+      "Date,Description,Debit (in try),Credit (in try)",
+      "2026-03-01,Supplier,12,0",
+    ].join("\n");
+    expect(inspectBankCsv(splitLowerTry).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Debit (in try)",
+      creditColumn: "Credit (in try)",
+      currency: "TRY",
+    });
+
+    // Standalone Sign, ISO 20022 CdtDbtInd, and CRDT/DBIT direction indicators must block unsigned amounts
+    for (const [dirHdr, dirVal] of [
+      ["Sign", "-"],
+      ["CdtDbtInd", "DBIT"],
+      ["CRDT/DBIT", "DBIT"],
+    ] as const) {
+      const indCsv = [
+        `Date,Description,Amount,${dirHdr},Currency`,
+        `2026-03-01,Supplier,12,${dirVal},EUR`,
+      ].join("\n");
+      expect(inspectBankCsv(indCsv).suggested.amountColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(indCsv, {
+          accountName: "Direction Indicator",
+          currency: "EUR",
+          currencyColumn: "Currency",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount",
+        }),
+      ).toThrow();
+    }
+
+    // Competing monetary columns (Net Amount vs Amount (Gross)) must withhold automatic selection
+    const netVsGrossCsv = [
+      "Date,Description,Net Amount,Amount (Gross),Currency",
+      "2026-03-01,Supplier,97,100,EUR",
+    ].join("\n");
+    expect(inspectBankCsv(netVsGrossCsv).suggested.amountColumn).toBeUndefined();
   });
 });
