@@ -262,7 +262,7 @@ export function StatementImport({
           const latestAccountName = current?.accountName;
           return {
             ...nextMapping,
-            ...(latestAccountName ? { accountName: latestAccountName } : {}),
+            ...(latestAccountName !== undefined ? { accountName: latestAccountName } : {}),
             delimiter: nextDelimiter,
           };
         });

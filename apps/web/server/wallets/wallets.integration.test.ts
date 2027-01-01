@@ -1909,6 +1909,28 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
           }),
         ]),
       );
+      // Preserved pre-0041 opening balances without statement/feed history must still appear in
+      // loadOpeningBalances().wallets so Settings renders editable and removable rows for them.
+      expect(loaded.wallets).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            provider: "Bank A",
+            account: "Legacy Main",
+            currency: "GBP",
+            earliestDate: "2026-01-01",
+            impliedOpening: null,
+          }),
+          expect.objectContaining({
+            walletId: expect.any(String),
+            provider: "csv",
+            account: "Operating",
+            currency: "GBP",
+            earliestDate: "2026-01-01",
+            impliedOpening: null,
+          }),
+        ]),
+      );
+      expect(loaded.wallets.find((w) => w.provider === "Bank A")?.walletId).toBeUndefined();
 
       // Pre-0041 identical retry for ordinary `csv` provider must succeed post-0041
       const replayedCsv = await obStore.saveOpeningBalance(legacyUser, legacyCompany, {

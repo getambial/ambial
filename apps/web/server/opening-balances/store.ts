@@ -288,6 +288,37 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
             ...(sources && sources.length > 0 ? { sources } : {}),
           };
         });
+        // Include any saved wallet opening balances without corresponding statement or feed rows
+        // (including preserved pre-0041 legacy non-slug providers) so they remain editable/removable in Settings.
+        for (const row of storedRows) {
+          if (row.account_kind !== "wallet") continue;
+          const provider = row.provider ?? "revolut";
+          const account = row.account ?? "";
+          const alreadyListed = wallets.some((wallet) =>
+            row.wallet_id && wallet.walletId
+              ? wallet.walletId === row.wallet_id
+              : !row.wallet_id &&
+                !wallet.walletId &&
+                wallet.provider === provider &&
+                wallet.account === account &&
+                wallet.currency === row.currency,
+          );
+          if (!alreadyListed) {
+            const sources = row.wallet_id ? sourcesByWallet.get(row.wallet_id) : undefined;
+            wallets.push({
+              ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
+              provider,
+              account,
+              currency: row.currency,
+              earliestDate: row.as_of_date,
+              impliedOpening: null,
+              ...(sources && sources.length > 0 ? { sources } : {}),
+            });
+          }
+        }
+        wallets.sort(
+          (a, b) => a.account.localeCompare(b.account) || a.currency.localeCompare(b.currency),
+        );
         return {
           balances: storedRows.map((row) => mapRow(row)),
           wallets,

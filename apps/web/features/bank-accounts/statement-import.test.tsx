@@ -226,7 +226,8 @@ it("disables column mapper edits during delimiter reinspection and preserves the
   };
   const deferred = { resolve: null as ((value: InspectData) => void) | null };
   const inspect = vi.fn(async (form: FormData) => {
-    if (form.get("delimiter") === ";") {
+    const requestedDelimiter = form.get("delimiter");
+    if (requestedDelimiter === ";" || requestedDelimiter === "\t") {
       return await new Promise<InspectData>((resolve) => {
         deferred.resolve = resolve;
       });
@@ -301,4 +302,30 @@ it("disables column mapper edits during delimiter reinspection and preserves the
     expect(accountInput.disabled).toBe(false);
   });
   expect(accountInput.value).toBe("Treasury EUR");
+
+  // Intentionally clearing the wallet name must stay empty after delimiter reinspection
+  fireEvent.change(accountInput, { target: { value: "" } });
+  fireEvent.change(delimiterSelect, { target: { value: "\t" } });
+  expect(accountInput.disabled).toBe(true);
+  deferred.resolve?.({
+    data: {
+      isRevolut: false,
+      detectedDelimiter: ";",
+      headers: ["Date", "Description", "Amount (GBP)"],
+      sampleRows: [["2026-04-01", "Coffee", "-3.50"]],
+      suggested: {
+        currency: "GBP",
+        delimiter: "\t",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (GBP)",
+      },
+    },
+  });
+  await vi.waitFor(() => {
+    expect(accountInput.disabled).toBe(false);
+  });
+  expect(accountInput.value).toBe("");
 });

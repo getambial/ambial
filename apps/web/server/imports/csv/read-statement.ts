@@ -344,6 +344,8 @@ const DEBIT_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ["cash", "out"],
   ["pay", "out"],
   ["amount", "out"],
+  ["betrag", "aus"],
+  ["bedrag", "uit"],
 ];
 
 const CREDIT_PHRASES: ReadonlyArray<readonly [string, string]> = [
@@ -351,6 +353,8 @@ const CREDIT_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ["paid", "in"],
   ["cash", "in"],
   ["pay", "in"],
+  ["betrag", "ein"],
+  ["bedrag", "in"],
 ];
 
 const DIRECTION_INDICATOR_STANDALONE_TOKENS = new Set([
@@ -495,28 +499,65 @@ function classifyDirectionToken(raw: string): "debit" | "credit" | null {
   return null;
 }
 
+function isPrepositionalCurrencyIn(
+  header: string,
+  tokens: readonly string[],
+  inIdx: number,
+): boolean {
+  const nextTok = tokens[inIdx + 1];
+  if (nextTok?.length !== 3 || !isIsoCurrencyCode(nextTok.toUpperCase())) {
+    return false;
+  }
+  const normalized = header.normalize("NFKC");
+  for (const match of normalized.matchAll(/(?:^|[\s(])in\s+([A-Za-z]{3})(?=$|[^A-Za-z0-9])/g)) {
+    if ((match[1] ?? "").toLowerCase() === nextTok) return true;
+  }
+  return false;
+}
+
+function hasStandaloneLetterQualifier(header: string, letter: "d" | "c"): boolean {
+  // Strip French/elided contractions (e.g. "Date d'opération") before checking standalone D/C tokens.
+  const withoutContractions = header.normalize("NFKC").replace(/\b[dc]['’]/gi, " ");
+  return tokenizeHeader(withoutContractions).includes(letter);
+}
+
 function hasDebitQualifier(header: string): boolean {
   const tokens = tokenizeHeader(header);
   return (
+    tokens[0] === "out" ||
     tokens.some((tok) => DEBIT_QUALIFIER_TOKENS.has(tok)) ||
-    DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b))
+    DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b)) ||
+    hasStandaloneLetterQualifier(header, "d")
   );
 }
 
 function hasCreditQualifier(header: string): boolean {
   const tokens = tokenizeHeader(header);
-  return (
-    tokens.some((tok) => CREDIT_QUALIFIER_TOKENS.has(tok)) ||
-    CREDIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b))
-  );
+  if (tokens[0] === "in") return true;
+  if (tokens.some((tok) => CREDIT_QUALIFIER_TOKENS.has(tok))) return true;
+  if (CREDIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b))) return true;
+  for (let i = 0; i + 1 < tokens.length; i += 1) {
+    if (
+      tokens[i] === "amount" &&
+      tokens[i + 1] === "in" &&
+      !isPrepositionalCurrencyIn(header, tokens, i + 1)
+    ) {
+      return true;
+    }
+  }
+  return hasStandaloneLetterQualifier(header, "c");
+}
+
+function hasAncillaryNonAmountToken(header: string): boolean {
+  return tokenizeHeader(header).some((tok) => ANCILLARY_NON_AMOUNT_TOKENS.has(tok));
 }
 
 function isDirectionIndicatorHeader(header: string): boolean {
   const tokens = tokenizeHeader(header);
   if (tokens.length === 0) return false;
-  const tokenSet = new Set(tokens);
   if (tokens.some((tok) => DIRECTION_INDICATOR_STANDALONE_TOKENS.has(tok))) return true;
-  const hasDAndC = tokenSet.has("d") && tokenSet.has("c");
+  const hasDAndC =
+    hasStandaloneLetterQualifier(header, "d") && hasStandaloneLetterQualifier(header, "c");
   const hasDebit = hasDebitQualifier(header);
   const hasCredit = hasCreditQualifier(header);
   if (hasDAndC || (hasDebit && hasCredit)) return true;
@@ -541,15 +582,27 @@ function isTransactionSplitCandidate(header: string, side: "debit" | "credit"): 
 
   const sideTokens = side === "debit" ? DEBIT_QUALIFIER_TOKENS : CREDIT_QUALIFIER_TOKENS;
   const sidePhrases = side === "debit" ? DEBIT_PHRASES : CREDIT_PHRASES;
+  const sideLetter = side === "debit" ? "d" : "c";
+  const sideEdgeWord = side === "debit" ? "out" : "in";
   const consumed = new Set<number>();
+  if (tokens[0] === sideEdgeWord) consumed.add(0);
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i] ?? "";
-    if (sideTokens.has(tok)) consumed.add(i);
+    if (sideTokens.has(tok) || tok === sideLetter) consumed.add(i);
     for (const [first, second] of sidePhrases) {
       if (tok === first && tokens[i + 1] === second) {
         consumed.add(i);
         consumed.add(i + 1);
       }
+    }
+    if (
+      side === "credit" &&
+      tok === "amount" &&
+      tokens[i + 1] === "in" &&
+      !isPrepositionalCurrencyIn(header, tokens, i + 1)
+    ) {
+      consumed.add(i);
+      consumed.add(i + 1);
     }
   }
   for (let i = 0; i < tokens.length; i += 1) {
@@ -558,8 +611,7 @@ function isTransactionSplitCandidate(header: string, side: "debit" | "credit"): 
     if (BENIGN_SPLIT_AMOUNT_TOKENS.has(tok)) continue;
     if (tok.length === 3 && isIsoCurrencyCode(tok.toUpperCase())) continue;
     // Allow preposition "in" immediately preceding an ISO currency code (e.g. "Debit (in EUR)").
-    const nextTok = tokens[i + 1] ?? "";
-    if (tok === "in" && nextTok.length === 3 && isIsoCurrencyCode(nextTok.toUpperCase())) continue;
+    if (tok === "in" && isPrepositionalCurrencyIn(header, tokens, i)) continue;
     return false;
   }
   return true;
@@ -757,9 +809,11 @@ function headerCurrencyCodes(header: string): string[] {
       found.push(code);
     }
   }
-  // 2. Standalone 3-letter ISO currency tokens anywhere in the header (including inside multi-word
-  //    parenthesised qualifiers such as "Amount (USD net)" or "Amount (in JPY)").
-  for (const match of normalized.matchAll(/\b([A-Za-z]{3})\b/g)) {
+  // 2. Separator-delimited 3-letter ISO currency tokens anywhere in the header, including
+  //    underscore-separated headers (e.g. "Amount_Debit_USD", "Soll_USD", "Amount_CLF"),
+  //    camelCase suffixes ("amountUSD"), and multi-word parenthesised qualifiers.
+  const separated = normalized.replace(/([a-z])([A-Z]{3})(?=$|[^A-Za-z0-9])/g, "$1 $2");
+  for (const match of separated.matchAll(/(?:^|[^A-Za-z0-9])([A-Za-z]{3})(?=$|[^A-Za-z0-9])/g)) {
     const raw = match[1] ?? "";
     const upper = raw.toUpperCase();
     if (!isIsoCurrencyCode(upper)) continue;
@@ -952,7 +1006,9 @@ function detectCurrencySuggestion(
     const unambiguous = onlySymbol ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySymbol] : undefined;
     return unambiguous ? { currency: unambiguous } : { currencyAmbiguous: true };
   }
-  return { currency: "GBP" };
+  // Leave currency unset when the statement carries no currency evidence so the UI applies the
+  // company's default reporting currency consistently on both initial load and column remapping.
+  return {};
 }
 
 function buildColumnCurrencyEvidence(
@@ -994,20 +1050,38 @@ function buildColumnCurrencyEvidence(
         : { ambiguous: true };
       continue;
     }
-    if (symbols.size > 1) {
-      result[header] = { ambiguous: true };
-      continue;
-    }
-    if (symbols.size === 1) {
-      const onlySym = [...symbols][0];
-      const allowed = onlySym ? SYMBOL_ALLOWED_CURRENCIES[onlySym] : undefined;
-      const unambiguous = onlySym ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySym] : undefined;
-      if (unambiguous) {
-        result[header] = { currency: unambiguous, compatibleCurrencies: [unambiguous] };
-      } else if (allowed && allowed.size > 0) {
-        result[header] = { ambiguous: true, compatibleCurrencies: [...allowed] };
-      } else {
+    if (symbols.size >= 1) {
+      let intersection: Set<Currency> | undefined;
+      let hasUnknownSymbol = false;
+      for (const sym of symbols) {
+        const allowed = SYMBOL_ALLOWED_CURRENCIES[sym];
+        if (!allowed || allowed.size === 0) {
+          hasUnknownSymbol = true;
+          break;
+        }
+        if (intersection === undefined) {
+          intersection = new Set<Currency>(allowed);
+        } else {
+          const next = new Set<Currency>();
+          for (const code of intersection) {
+            if (allowed.has(code)) next.add(code);
+          }
+          intersection = next;
+        }
+      }
+      if (hasUnknownSymbol || !intersection || intersection.size === 0) {
         result[header] = { ambiguous: true };
+      } else if (symbols.size === 1) {
+        const onlySym = [...symbols][0];
+        const unambiguous = onlySym ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySym] : undefined;
+        result[header] = unambiguous
+          ? { currency: unambiguous, compatibleCurrencies: [unambiguous] }
+          : { ambiguous: true, compatibleCurrencies: [...intersection] };
+      } else {
+        // Multiple compatible symbols (e.g. "$" and "US$") remain ambiguous without an explicit
+        // currency column, while retaining their intersected compatibility set (["USD"]) so a
+        // dedicated Currency column keeps resolving cleanly when other columns are remapped.
+        result[header] = { ambiguous: true, compatibleCurrencies: [...intersection] };
       }
     }
   }
@@ -1234,35 +1308,49 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
       /^haben$/i,
       /^bij$/i,
     ]) ?? creditSplitCandidates[0];
-  // Never match debit/credit-qualified headers anywhere in the name (e.g. "Amount (Debit)",
-  // "Transaction Debit Amount (€)") as signed amounts.
+  const balanceColumn = matchHeader(
+    monetaryCandidateHeaders.filter(
+      (header) =>
+        header !== dateColumn &&
+        header !== descriptionColumn &&
+        header !== referenceColumn &&
+        header !== debitColumn &&
+        header !== creditColumn,
+    ),
+    [
+      /^balance\s*\([^)]*\)$/i,
+      /^running balance$/i,
+      /^balance$/i,
+      /^saldo/i,
+      /^solde/i,
+      /^eindsaldo/i,
+      /balance|saldo|solde/i,
+    ],
+  );
+  // Never match debit/credit-qualified headers, ancillary monetary fields (e.g. "Amount (Fees)",
+  // "Fee Amount", "Converted amount (CAD)"), or the balance column as signed transaction amounts.
   const signedCandidateHeaders = monetaryCandidateHeaders.filter(
     (header) =>
+      header !== dateColumn &&
+      header !== descriptionColumn &&
+      header !== referenceColumn &&
+      header !== balanceColumn &&
       header !== debitColumn &&
       header !== creditColumn &&
       !hasDebitQualifier(header) &&
-      !hasCreditQualifier(header),
+      !hasCreditQualifier(header) &&
+      !hasAncillaryNonAmountToken(header),
   );
-  // Prefer direct amount headers (e.g. "Amount ($)") ahead of weak matches (e.g. "Converted amount (CAD)").
+  // Prefer direct amount headers ahead of qualified/compound headers.
   const amountColumn = matchHeader(signedCandidateHeaders, [
-    /^amount\s*\([^)]*\)$/i,
-    /^total amount$/i,
     /^amount$/i,
+    /^total amount$/i,
+    /^amount\s*\([^)]*\)$/i,
     /^value$/i,
     /^betrag(?:\s*\([^)]*\))?$/i,
     /^bedrag(?:\s*\([^)]*\))?$/i,
     /^montant(?:\s*\([^)]*\))?$/i,
-    /^(?!converted\b).*(?:amount|betrag|bedrag|montant)/i,
     /amount|betrag|bedrag|montant/i,
-  ]);
-  const balanceColumn = matchHeader(monetaryCandidateHeaders, [
-    /^balance\s*\([^)]*\)$/i,
-    /^running balance$/i,
-    /^balance$/i,
-    /^saldo/i,
-    /^solde/i,
-    /^eindsaldo/i,
-    /balance|saldo|solde/i,
   ]);
 
   const dataRows = rows.slice(1);

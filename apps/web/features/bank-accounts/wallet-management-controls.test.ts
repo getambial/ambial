@@ -499,5 +499,48 @@ describe("wallet disambiguation in Transactions and Opening balances", () => {
     expect(afterRemoveMalformedBal.mapping.currency).toBe("EUR");
     expect(afterRemoveMalformedBal.currencyAmbiguous).toBe(false);
     expect(isCsvMappingReady(afterRemoveMalformedBal.mapping)).toBe(true);
+
+    // Absent currency evidence must use the company default currency consistently on load and remap
+    const plainInspect = inspectBankCsv(
+      "Date;Description;Amount;Balance\n2026-03-01;Supplier;-1.00;10.00",
+    );
+    expect(plainInspect.suggested.currency).toBeUndefined();
+    expect(plainInspect.currencyAmbiguous).toBeUndefined();
+    const eurCompanyInit = initialCsvMapping("plain.csv", plainInspect, "EUR");
+    expect(eurCompanyInit.currency).toBe("EUR");
+    const eurCompanyAfterRemoveBal = applyCsvMappingChange(
+      eurCompanyInit,
+      "balanceColumn",
+      "",
+      plainInspect,
+      false,
+      "EUR",
+      false,
+    );
+    expect(eurCompanyAfterRemoveBal.mapping.currency).toBe("EUR");
+    expect(eurCompanyAfterRemoveBal.currencyAmbiguous).toBe(false);
+
+    // Compatible compound symbols ("$" + "US$") retain intersected USD compatibility when remapping
+    const multiCompatInspect = inspectBankCsv(
+      [
+        "Date;Description;Amount;Currency;Balance",
+        "2026-03-01;Supplier;$1.00;USD;$1.00",
+        "2026-03-02;Supplier;US$2.00;USD;$3.00",
+      ].join("\n"),
+    );
+    expect(multiCompatInspect.suggested.currency).toBe("USD");
+    const multiCompatInit = initialCsvMapping("us.csv", multiCompatInspect, "GBP");
+    const afterRemoveMultiBal = applyCsvMappingChange(
+      multiCompatInit,
+      "balanceColumn",
+      "",
+      multiCompatInspect,
+      false,
+      "GBP",
+      false,
+    );
+    expect(afterRemoveMultiBal.mapping.currency).toBe("USD");
+    expect(afterRemoveMultiBal.currencyAmbiguous).toBe(false);
+    expect(isCsvMappingReady(afterRemoveMultiBal.mapping)).toBe(true);
   });
 });
