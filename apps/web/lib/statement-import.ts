@@ -193,6 +193,8 @@ export type CsvHeaderInspection = {
   currencyAmbiguous?: boolean;
   /** Per-column currency evidence across all rows so remapping monetary columns re-evaluates currency cleanly. */
   columnCurrencyEvidence?: Record<string, CsvColumnCurrencyEvidence>;
+  /** Unambiguous single currency observed in a dedicated currency column (preserved across monetary remaps). */
+  detectedCurrencyColumnValue?: Currency;
 };
 
 export type SerializedStatementRow = {

@@ -386,7 +386,78 @@ describe("wallet disambiguation in Transactions and Opening balances", () => {
       remapInspect,
       userPicked.currencyTouchedByUser,
       "GBP",
+      userPicked.currencyAmbiguous,
     );
     expect(afterReaddBal.mapping.currency).toBe("USD");
+
+    // Unrelated edits (e.g. accountName) must preserve active currencyAmbiguous state
+    const afterRename = applyCsvMappingChange(
+      afterClearBal.mapping,
+      "accountName",
+      "Renamed Wallet",
+      remapInspect,
+      false,
+      "GBP",
+      afterClearBal.currencyAmbiguous,
+    );
+    expect(afterRename.currencyAmbiguous).toBe(true);
+    expect(isCsvMappingReady(afterRename.mapping)).toBe(false);
+
+    // Selecting and clearing a currencyColumn must NOT preserve stale inferred CAD when remapping to Gross ($)
+    const fxInspect = inspectBankCsv(
+      "Date;Description;Amount (CAD);Gross ($);FX\n2026-03-01;Supplier;140;100;USD",
+    );
+    const step0 = initialCsvMapping("fx.csv", fxInspect, "GBP");
+    expect(step0.currency).toBe("CAD");
+    const step1 = applyCsvMappingChange(
+      step0,
+      "currencyColumn",
+      "FX",
+      fxInspect,
+      false,
+      "GBP",
+      false,
+    );
+    expect(step1.currencyTouchedByUser).toBe(false);
+    const step2 = applyCsvMappingChange(
+      step1.mapping,
+      "amountColumn",
+      "Gross ($)",
+      fxInspect,
+      step1.currencyTouchedByUser,
+      "GBP",
+      step1.currencyAmbiguous,
+    );
+    const step3 = applyCsvMappingChange(
+      step2.mapping,
+      "currencyColumn",
+      "",
+      fxInspect,
+      step2.currencyTouchedByUser,
+      "GBP",
+      step2.currencyAmbiguous,
+    );
+    expect(step3.mapping.currency).toBe("");
+    expect(step3.currencyAmbiguous).toBe(true);
+    expect(isCsvMappingReady(step3.mapping)).toBe(false);
+
+    // Removing Balance (EUR) alongside a dedicated Currency=EUR column retains EUR instead of reverting to GBP
+    const curColInspect = inspectBankCsv(
+      "Date;Description;Amount;Currency;Balance (EUR)\n2026-03-01;Supplier;100;EUR;100",
+    );
+    expect(curColInspect.suggested.currency).toBe("EUR");
+    expect(curColInspect.detectedCurrencyColumnValue).toBe("EUR");
+    const curInit = initialCsvMapping("eu.csv", curColInspect, "GBP");
+    const afterRemoveBal = applyCsvMappingChange(
+      curInit,
+      "balanceColumn",
+      "",
+      curColInspect,
+      false,
+      "GBP",
+      false,
+    );
+    expect(afterRemoveBal.mapping.currency).toBe("EUR");
+    expect(afterRemoveBal.currencyAmbiguous).toBe(false);
   });
 });

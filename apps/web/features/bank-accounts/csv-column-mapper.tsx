@@ -96,45 +96,20 @@ const MONETARY_MAPPING_KEYS = new Set<keyof CsvColumnMapping>([
  * suggestions so remapping from e.g. `Converted amount (CAD)` to `Amount ($)` never retains
  * an obsolete inferred currency.
  */
-export function applyCsvMappingChange<K extends keyof CsvColumnMapping>(
-  current: CsvColumnMapping,
-  key: K,
-  value: CsvColumnMapping[K],
+function evaluateActiveMonetaryCurrency(
+  next: CsvColumnMapping,
   inspection: CsvHeaderInspection,
-  currencyTouchedByUser: boolean,
-  defaultCurrency: Currency = "GBP",
-): { mapping: CsvColumnMapping; currencyTouchedByUser: boolean; currencyAmbiguous: boolean } {
-  const next: CsvColumnMapping = { ...current, [key]: value };
-  if (key === "currency") {
-    return {
-      mapping: next,
-      currencyTouchedByUser: Boolean(value),
-      currencyAmbiguous: !value && Boolean(inspection.currencyAmbiguous),
-    };
-  }
-  if (key === "currencyColumn") {
-    const hasCol = Boolean(value);
-    return {
-      mapping: next,
-      currencyTouchedByUser: hasCol ? true : currencyTouchedByUser,
-      currencyAmbiguous: hasCol ? false : !next.currency && Boolean(inspection.currencyAmbiguous),
-    };
-  }
-  if (!MONETARY_MAPPING_KEYS.has(key) || currencyTouchedByUser || next.currencyColumn) {
-    return {
-      mapping: next,
-      currencyTouchedByUser,
-      currencyAmbiguous:
-        !next.currency && !next.currencyColumn && Boolean(inspection.currencyAmbiguous),
-    };
-  }
-
+  defaultCurrency: Currency,
+): { currency: Currency | ""; currencyAmbiguous: boolean } {
   const evidenceMap = inspection.columnCurrencyEvidence;
+  const currencyColCurrency = inspection.detectedCurrencyColumnValue;
   if (!evidenceMap) {
+    if (currencyColCurrency) {
+      return { currency: currencyColCurrency, currencyAmbiguous: false };
+    }
     return {
-      mapping: next,
-      currencyTouchedByUser,
-      currencyAmbiguous: !next.currency && Boolean(inspection.currencyAmbiguous),
+      currency: inspection.currencyAmbiguous ? "" : defaultCurrency,
+      currencyAmbiguous: Boolean(inspection.currencyAmbiguous),
     };
   }
   const activeCols = (
@@ -151,25 +126,82 @@ export function applyCsvMappingChange<K extends keyof CsvColumnMapping>(
     if (info.ambiguous) ambiguous = true;
     if (info.currency) currencies.add(info.currency);
   }
+  if (currencyColCurrency) {
+    if (ambiguous) return { currency: "", currencyAmbiguous: true };
+    if (currencies.size > 0 && [...currencies].some((code) => code !== currencyColCurrency)) {
+      return { currency: "", currencyAmbiguous: true };
+    }
+    return { currency: currencyColCurrency, currencyAmbiguous: false };
+  }
   if (ambiguous || currencies.size > 1) {
-    return {
-      mapping: { ...next, currency: "" },
-      currencyTouchedByUser: false,
-      currencyAmbiguous: true,
-    };
+    return { currency: "", currencyAmbiguous: true };
   }
   if (currencies.size === 1) {
-    const only = [...currencies][0] ?? defaultCurrency;
+    return { currency: [...currencies][0] ?? defaultCurrency, currencyAmbiguous: false };
+  }
+  return { currency: defaultCurrency, currencyAmbiguous: false };
+}
+
+/**
+ * Updates a CSV column mapping while re-evaluating inferred currency whenever active monetary
+ * columns change or a currency-column mapping is cleared. Deliberate fixed-currency selections
+ * are tracked separately from currency-column selections, and active ambiguity state is preserved
+ * across unrelated field edits (such as renaming the account).
+ */
+export function applyCsvMappingChange<K extends keyof CsvColumnMapping>(
+  current: CsvColumnMapping,
+  key: K,
+  value: CsvColumnMapping[K],
+  inspection: CsvHeaderInspection,
+  currencyTouchedByUser: boolean,
+  defaultCurrency: Currency = "GBP",
+  currentCurrencyAmbiguous = Boolean(inspection.currencyAmbiguous),
+): { mapping: CsvColumnMapping; currencyTouchedByUser: boolean; currencyAmbiguous: boolean } {
+  const next: CsvColumnMapping = { ...current, [key]: value };
+  if (key === "currency") {
     return {
-      mapping: { ...next, currency: only },
-      currencyTouchedByUser: false,
-      currencyAmbiguous: false,
+      mapping: next,
+      currencyTouchedByUser: Boolean(value),
+      currencyAmbiguous: !value && currentCurrencyAmbiguous,
     };
   }
+  if (key === "currencyColumn") {
+    const hasCol = Boolean(value);
+    if (hasCol) {
+      return {
+        mapping: next,
+        // Never treat selecting a currency column as a deliberate fixed-currency selection.
+        currencyTouchedByUser,
+        currencyAmbiguous: false,
+      };
+    }
+    if (currencyTouchedByUser) {
+      return {
+        mapping: next,
+        currencyTouchedByUser: true,
+        currencyAmbiguous: !next.currency && currentCurrencyAmbiguous,
+      };
+    }
+    const evaluated = evaluateActiveMonetaryCurrency(next, inspection, defaultCurrency);
+    return {
+      mapping: { ...next, currency: evaluated.currency },
+      currencyTouchedByUser: false,
+      currencyAmbiguous: evaluated.currencyAmbiguous,
+    };
+  }
+  if (!MONETARY_MAPPING_KEYS.has(key) || currencyTouchedByUser || next.currencyColumn) {
+    return {
+      mapping: next,
+      currencyTouchedByUser,
+      currencyAmbiguous: !next.currency && !next.currencyColumn && currentCurrencyAmbiguous,
+    };
+  }
+
+  const evaluated = evaluateActiveMonetaryCurrency(next, inspection, defaultCurrency);
   return {
-    mapping: { ...next, currency: defaultCurrency },
+    mapping: { ...next, currency: evaluated.currency },
     currencyTouchedByUser: false,
-    currencyAmbiguous: false,
+    currencyAmbiguous: evaluated.currencyAmbiguous,
   };
 }
 

@@ -1070,6 +1070,47 @@ describe("readGenericBankCsv", () => {
       expect(embInfo.suggested.currencyColumn).toBeUndefined();
       expect(embInfo.currencyAmbiguous).toBe(true);
     }
+
+    // Symbols immediately following header words (Amount€) or long unknown prefixes (ABCD$, ABCD£)
+    // must never be dropped silently.
+    const adjacentEuroCsv = ["Date;Description;Amount€", "2026-03-01;Vendor;100"].join("\n");
+    expect(inspectBankCsv(adjacentEuroCsv).suggested.currency).toBe("EUR");
+    expect(() =>
+      readGenericBankCsv(adjacentEuroCsv, {
+        accountName: "Adjacent Euro As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount€",
+      }),
+    ).toThrow(/supported currency/);
+
+    for (const badPrefixedHeader of ["Amount (ABCD$)", "Amount (ABCD£)"]) {
+      const badPrefixedCsv = [
+        `Date;Description;${badPrefixedHeader}`,
+        "2026-03-01;Vendor;100",
+      ].join("\n");
+      const badPrefixedInfo = inspectBankCsv(badPrefixedCsv);
+      expect(badPrefixedInfo.suggested.currency).toBeUndefined();
+      expect(badPrefixedInfo.currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(badPrefixedCsv, {
+          accountName: "Bad Prefixed",
+          currency: "GBP",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: badPrefixedHeader,
+        }),
+      ).toThrow(/supported currency/);
+    }
   });
 
   it("auto-maps split Debit/Credit Amount columns and rejects separate debit/credit direction indicator columns", () => {
@@ -1228,5 +1269,101 @@ describe("readGenericBankCsv", () => {
         amountColumn: "Amount (€)",
       }),
     ).toThrow(/Af Bij/);
+
+    // Directional qualifiers anywhere in a header (Amount (Debit), Transaction Debit Amount (€))
+    // must never be ranked ahead of Amount or mapped as signed amounts.
+    const amountPlusDebit = [
+      "Date;Description;Amount;Amount (Debit)",
+      "2026-03-01;Supplier;-12;12",
+    ].join("\n");
+    expect(inspectBankCsv(amountPlusDebit).suggested).toMatchObject({
+      amountMode: "signed",
+      amountColumn: "Amount",
+    });
+
+    const parenSplit = [
+      "Date;Description;Amount (Debit);Amount (Credit)",
+      "2026-03-01;Supplier;12;0",
+      "2026-03-02;Client;0;50",
+    ].join("\n");
+    expect(inspectBankCsv(parenSplit).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Amount (Debit)",
+      creditColumn: "Amount (Credit)",
+    });
+
+    const txDebitCredit = [
+      "Date;Description;Transaction Debit Amount (€);Transaction Credit Amount (€)",
+      "2026-03-01;Supplier;12;0",
+      "2026-03-02;Client;0;50",
+    ].join("\n");
+    expect(inspectBankCsv(txDebitCredit).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Transaction Debit Amount (€)",
+      creditColumn: "Transaction Credit Amount (€)",
+      currency: "EUR",
+    });
+
+    // Direction flags (Debit flag / Credit flag) must never become monetary split columns
+    const flagCsv = [
+      "Date;Description;Amount;Debit flag;Credit flag",
+      "2026-03-01;Supplier;-12;1;0",
+      "2026-03-02;Client;50;0;1",
+    ].join("\n");
+    const flagInfo = inspectBankCsv(flagCsv);
+    expect(flagInfo.suggested.debitColumn).toBeUndefined();
+    expect(flagInfo.suggested.creditColumn).toBeUndefined();
+    expect(flagInfo.suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(flagCsv, {
+        accountName: "Flag Split Attempt",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Debit flag",
+        creditColumn: "Credit flag",
+      }),
+    ).toThrow(/Debit flag/);
+
+    // Split mode with a contradictory D/C column (Credit=12 with D/C=D) must be blocked in both inspection and parsing
+    const splitDirConflict = ["Date;Description;Debit;Credit;D/C", "2026-03-01;Client;0;12;D"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(splitDirConflict).suggested.debitColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(splitDirConflict, {
+        accountName: "Split Conflict",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Debit",
+        creditColumn: "Credit",
+      }),
+    ).toThrow(/D\/C/);
+
+    // Blank D/C column alongside unsigned amounts must fail closed in both inspection and parsing
+    const blankDirUnsigned = ["Date;Description;Amount;D/C", "2026-03-01;Supplier;12;"].join("\n");
+    expect(inspectBankCsv(blankDirUnsigned).suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(blankDirUnsigned, {
+        accountName: "Blank Dir",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/D\/C/);
   });
 });

@@ -229,6 +229,7 @@ export function StatementImport({
       inspection,
       currencyTouchedByUser,
       defaultCurrency,
+      currencyAmbiguous,
     );
     setMapping(updated.mapping);
     setCurrencyTouchedByUser(updated.currencyTouchedByUser);

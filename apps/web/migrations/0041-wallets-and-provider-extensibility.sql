@@ -68,6 +68,10 @@ WITH distinct_sources AS (
   WHERE account_kind = 'wallet'
     AND provider IS NOT NULL
     AND account IS NOT NULL
+    -- Preserve pre-0041 opening balances with legacy non-slug provider labels without failing upgrade;
+    -- statement and balance-sheet queries fall back cleanly via LEFT JOIN wallet_source.
+    AND provider ~ '^[a-z0-9]+(-[a-z0-9]+)*$'
+    AND char_length(provider) <= 64
   UNION
   SELECT o.company_id, o.provider, o.account_name, o.currency
   FROM bank_account_balance_observation o

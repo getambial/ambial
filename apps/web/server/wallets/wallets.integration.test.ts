@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { strFromU8, unzipSync } from "fflate";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -1766,5 +1767,87 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     expect(dupOverview.wallets).toHaveLength(2);
     expect(new Set(dupOverview.wallets.map((w) => w.walletId)).size).toBe(2);
     expect(dupOverview.wallets.every((w) => w.account === "Main")).toBe(true);
+  });
+
+  it("upgrades pre-0041 databases cleanly when legacy opening balances carry non-slug provider labels", async () => {
+    const upgradeSchema = `wallets_upgrade_${randomUUID().replaceAll("-", "")}`;
+    await admin.query(`CREATE SCHEMA ${upgradeSchema}`);
+    const upgradeDb = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${upgradeSchema}`,
+    });
+    try {
+      const migrationsDir = new URL("../../migrations/", import.meta.url);
+      const files = (await readdir(migrationsDir))
+        .filter((f) => f.endsWith(".sql") && f < "0041-")
+        .sort();
+      const conn = await upgradeDb.connect();
+      try {
+        await conn.query("BEGIN");
+        await conn.query(
+          `CREATE TABLE IF NOT EXISTS ambial_migration (
+            name text PRIMARY KEY, checksum text NOT NULL,
+            applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+          )`,
+        );
+        for (const file of files) {
+          const sql = await readFile(new URL(file, migrationsDir), "utf8");
+          const checksum = createHash("sha256").update(sql).digest("hex");
+          await conn.query(sql);
+          await conn.query("INSERT INTO ambial_migration (name, checksum) VALUES ($1, $2)", [
+            file,
+            checksum,
+          ]);
+        }
+        await conn.query("COMMIT");
+      } catch (err) {
+        await conn.query("ROLLBACK");
+        throw err;
+      } finally {
+        conn.release();
+      }
+
+      const legacyUser = randomUUID();
+      const legacyCompany = randomUUID();
+      const legacyOpeningId = randomUUID();
+      await upgradeDb.query(
+        'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
+        [legacyUser, "Legacy Owner", `legacy-${legacyUser}@example.test`],
+      );
+      await upgradeDb.query("INSERT INTO company (id, name) VALUES ($1, 'Legacy Co')", [
+        legacyCompany,
+      ]);
+      await upgradeDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [legacyCompany, legacyUser],
+      );
+      await upgradeDb.query(
+        `INSERT INTO company_opening_balance (
+           id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by
+         ) VALUES ($1, $2, 'wallet', 'Bank A', 'Legacy Main', 'GBP', 50000, '2026-01-01'::date, $3)`,
+        [legacyOpeningId, legacyCompany, legacyUser],
+      );
+
+      // Applying migration 0041 must succeed without violating wallet_source_provider_check
+      await migrate(upgradeDb);
+
+      const loaded = await openingBalanceStore(upgradeDb).loadOpeningBalances(
+        legacyUser,
+        legacyCompany,
+      );
+      expect(loaded.balances).toEqual([
+        expect.objectContaining({
+          id: legacyOpeningId,
+          accountKind: "wallet",
+          provider: "Bank A",
+          account: "Legacy Main",
+          currency: "GBP",
+          amount: { currency: "GBP", minorUnits: "50000" },
+        }),
+      ]);
+    } finally {
+      await upgradeDb.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
+    }
   });
 });
