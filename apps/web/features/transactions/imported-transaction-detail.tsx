@@ -246,14 +246,14 @@ function ImportedOtherTransactionDetail({
           row,
           mode: { kind: "loan-repayment", recordId: row.directorLoanRepaymentId },
         }
-      : row.expenseCategory
+      : row.expenseCategory && row.expenseApprovalGeneration !== undefined
         ? {
             transactionId: row.id,
             evidenceHash: row.evidenceHash,
             completedDate: row.completedDate,
             description: row.description,
             row,
-            mode: { kind: "expense" },
+            mode: { kind: "expense", approvalGeneration: row.expenseApprovalGeneration },
           }
         : null;
   const hasMultiplePurposes =
@@ -316,13 +316,15 @@ function ImportedOtherTransactionDetail({
                 <Button onClick={() => setChangingCategory(true)}>
                   {t("transactions.changeCategory")}
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => liveReverseTarget && setReverseTarget(liveReverseTarget)}
-                >
-                  {t("transactions.reverseClassification")}
-                </Button>
+                {liveReverseTarget && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setReverseTarget(liveReverseTarget)}
+                  >
+                    {t("transactions.reverseClassification")}
+                  </Button>
+                )}
               </>
             )
           ) : reviewingRepayment ? (

@@ -140,10 +140,17 @@ describe.skipIf(!databaseUrl)(
         invoices.voidInvoice(userId, companyId, inv1.id, inv1.version, "Wrong invoice"),
       ).rejects.toMatchObject({ code: "conflict" });
 
+      const matchedDeposit = (await statements.listTransactions(userId, companyId)).find(
+        (row) => row.id === deposit.id,
+      );
+      const matchId = matchedDeposit?.matchedInvoice?.matchId;
+      if (!matchId) throw new Error("Expected active invoice matchId");
+
       // Reverse the match.
       await payments.reversePaymentMatch(userId, companyId, {
         transactionId: deposit.id,
         evidenceHash: deposit.evidenceHash,
+        matchId,
         reason: "Matched to wrong invoice",
       });
 

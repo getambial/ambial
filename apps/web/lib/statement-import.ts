@@ -111,6 +111,7 @@ export type ImportedStatementRow = SerializedStatementRow & {
   expenseCategory: string | null;
   expenseCategoryName: string | null;
   expenseDescription: string | null;
+  expenseApprovalGeneration?: number;
   expenseCategoryRevision?: number;
   expenseCategoryHistory?: ExpenseCategoryChange[];
   expenseAmount: SerializedMoney | null;
@@ -124,7 +125,7 @@ export type ImportedStatementRow = SerializedStatementRow & {
   directorLoanRepaymentId?: string | null;
   repaymentEligible?: boolean;
   paymentEligible?: boolean;
-  matchedInvoice?: { id: string; number: string } | null;
+  matchedInvoice?: { id: string; number: string; matchId?: string } | null;
   matchedStripePayout?: MatchedStripePayout | null;
   treatment?: BankTreatment | null;
   eligibleTreatments?: BankTreatmentKind[];

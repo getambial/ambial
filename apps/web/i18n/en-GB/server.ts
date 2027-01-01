@@ -202,4 +202,6 @@ export default {
   loanApprovalRequired: "Review and confirm the director’s loan before saving.",
   loanApprovalAlreadyReversed:
     "This director’s loan approval has already been reversed. Reload and review the transaction again.",
+  paymentMatchReversalIdRequired: "Reload the transaction before reversing this invoice match.",
+  expenseReversalGenerationRequired: "Reload the transaction before reversing this expense.",
 } as const;

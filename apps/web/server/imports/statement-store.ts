@@ -113,6 +113,7 @@ type StoredRow = {
   expense_category: string | null;
   expense_category_name: string | null;
   expense_description: string | null;
+  expense_approval_generation: number | null;
   bank_rule_id: string | null;
   bank_rule_name: string | null;
   auto_approved: boolean | null;
@@ -122,7 +123,7 @@ type StoredRow = {
   director_loan_id: string | null;
   director_loan_repayment: boolean;
   director_loan_repayment_id: string | null;
-  matched_invoice: { id: string; number: string } | null;
+  matched_invoice: { id: string; number: string; matchId: string } | null;
   matched_stripe_payout: MatchedStripePayout | null;
   treatment: BankTreatment | null;
   reversal_history: BankReversalEntry[] | null;
@@ -202,14 +203,15 @@ export async function queryTransactions(
        GROUP BY transaction_id
      )
      SELECT t.id, t.evidence, t.imported_at, t.evidence_hash, t.provider, e.category AS expense_category,
-            c.name AS expense_category_name, e.expense_description, e.bank_rule_id, e.bank_rule_name,
+            c.name AS expense_category_name, e.expense_description, e.approval_generation AS expense_approval_generation,
+            e.bank_rule_id, e.bank_rule_name,
             e.auto_approved, e.category_revision,
             CASE WHEN e.category_revision > 0 THEN ch.history END AS category_history,
             loan.transaction_id IS NOT NULL AS director_loan,
             loan.id AS director_loan_id,
             repayment.transaction_id IS NOT NULL AS director_loan_repayment,
             repayment.id AS director_loan_repayment_id,
-            CASE WHEN i.id IS NOT NULL THEN jsonb_build_object('id', i.id, 'number', i.number) END AS matched_invoice,
+            CASE WHEN i.id IS NOT NULL THEN jsonb_build_object('id', i.id, 'number', i.number, 'matchId', m.id) END AS matched_invoice,
             CASE WHEN sp.id IS NOT NULL THEN jsonb_build_object(
               'matchId', sp.id, 'batchId', sp.batch_id, 'payoutId', sp.payout_id,
               'payoutDate', sp.payout_date::text, 'transactionCount', sp.transaction_count,
@@ -292,6 +294,9 @@ export async function queryTransactions(
       expenseCategory: row.expense_category,
       expenseCategoryName: row.expense_category_name,
       expenseDescription: row.expense_description,
+      ...(row.expense_approval_generation !== null
+        ? { expenseApprovalGeneration: row.expense_approval_generation }
+        : {}),
       ...(row.bank_rule_id ? { bankRuleId: row.bank_rule_id } : {}),
       ...(row.bank_rule_name ? { bankRuleName: row.bank_rule_name } : {}),
       ...(row.auto_approved ? { autoApproved: true } : {}),

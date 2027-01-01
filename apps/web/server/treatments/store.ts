@@ -364,6 +364,34 @@ export function bankTreatmentStore(
           tx.rows[0].completed_date,
           (message) => new BankTreatmentError("conflict", message),
         );
+        const requestedGeneration = input.approvalGeneration;
+        if (!Number.isInteger(requestedGeneration) || requestedGeneration < 1) {
+          throw new BankTreatmentError("validation", t("server.expenseReversalGenerationRequired"));
+        }
+        const lockedExpense = await client.query<{
+          active: boolean;
+          approval_generation: number;
+        }>(
+          `SELECT active, approval_generation
+           FROM statement_expense
+           WHERE company_id = $1 AND transaction_id = $2
+           FOR UPDATE`,
+          [companyId, input.transactionId],
+        );
+        const lockedRow = lockedExpense.rows[0];
+        if (!lockedRow?.active || lockedRow.approval_generation !== requestedGeneration) {
+          const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
+            `SELECT reversed_by, reason
+             FROM statement_expense_reversal
+             WHERE company_id = $1 AND transaction_id = $2 AND approval_generation = $3`,
+            [companyId, input.transactionId, requestedGeneration],
+          );
+          const existing = priorReversal.rows[0];
+          if (existing && existing.reversed_by === userId && existing.reason === reason) {
+            return;
+          }
+          throw new BankTreatmentError("conflict", t("server.expenseNotFoundToReverse"));
+        }
         const current = await client.query<{
           category: string;
           category_name: string | null;
@@ -383,18 +411,20 @@ export function bankTreatmentStore(
           vat_rate_percentage: string | null;
           vat_treatment: string | null;
           vat_recoverable: boolean | null;
+          approval_generation: number;
         }>(
           `SELECT e.category, c.name AS category_name, e.expense_description, e.evidence_hash,
                   e.currency, e.minor_units, e.expense_date::text, e.approved_by, e.approved_at::text AS approved_at,
                   e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units,
-                  e.vat_rate_code, e.vat_rate_name, e.vat_rate_percentage, e.vat_treatment, e.vat_recoverable
+                  e.vat_rate_code, e.vat_rate_name, e.vat_rate_percentage, e.vat_treatment, e.vat_recoverable,
+                  e.approval_generation
            FROM current_statement_expense e
            LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
            WHERE e.company_id = $1 AND e.transaction_id = $2`,
           [companyId, input.transactionId],
         );
         const expense = current.rows[0];
-        if (!expense) {
+        if (!expense || expense.approval_generation !== requestedGeneration) {
           throw new BankTreatmentError("conflict", t("server.expenseNotFoundToReverse"));
         }
         await client.query(
@@ -403,8 +433,9 @@ export function bankTreatmentStore(
              previous_description, evidence_hash, currency, minor_units, expense_date,
              originally_approved_by, originally_approved_at, reason, reversed_by,
              vat_rate_id, net_minor_units, vat_minor_units, reverse_charge_vat_minor_units,
-             vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+             vat_rate_code, vat_rate_name, vat_rate_percentage, vat_treatment, vat_recoverable,
+             approval_generation
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
           [
             randomUUID(),
             companyId,
@@ -429,6 +460,7 @@ export function bankTreatmentStore(
             expense.vat_rate_percentage,
             expense.vat_treatment,
             expense.vat_recoverable,
+            expense.approval_generation,
           ],
         );
         await client.query(

@@ -345,6 +345,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
     await treatments.reverseExpense(userId, companyId, {
       transactionId: bySource("tx-exp").id,
       evidenceHash: bySource("tx-exp").evidenceHash,
+      approvalGeneration: 1,
       reason: "Wrongly booked as office expense",
     });
     expect(await expenses.countPendingReview(userId, companyId)).toBe(1);
@@ -470,6 +471,7 @@ describe.skipIf(!databaseUrl)("UK bank transaction treatments and reversals", ()
         treatments.reverseExpense(outsiderId, co.id, {
           transactionId: tx.id,
           evidenceHash: tx.evidenceHash,
+          approvalGeneration: 1,
           reason: "Unauthorized",
         }),
       ).rejects.toThrow();

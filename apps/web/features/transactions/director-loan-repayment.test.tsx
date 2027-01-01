@@ -12,6 +12,8 @@ const boundary = vi.hoisted(() => ({
   expense: vi.fn(),
   reverseLoan: vi.fn(),
   reverseRepayment: vi.fn(),
+  reversePaymentMatch: vi.fn(),
+  reverseExpense: vi.fn(),
   refresh: vi.fn(),
 }));
 vi.mock("@/app/app/companies/[companyId]/transactions/personal-expense-actions", () => ({
@@ -23,6 +25,8 @@ vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
   recordDirectorLoanRepaymentAction: boundary.record,
   reverseDirectorLoanAction: boundary.reverseLoan,
   reverseDirectorLoanRepaymentAction: boundary.reverseRepayment,
+  reversePaymentMatchAction: boundary.reversePaymentMatch,
+  reverseBankExpenseAction: boundary.reverseExpense,
   approveExpenseAction: boundary.expense,
   approveExpensesAction: vi.fn(),
 }));
@@ -112,6 +116,8 @@ beforeEach(() => {
   boundary.record.mockResolvedValue({ success: true });
   boundary.reverseLoan.mockResolvedValue({ success: true });
   boundary.reverseRepayment.mockResolvedValue({ success: true });
+  boundary.reversePaymentMatch.mockResolvedValue({ success: true });
+  boundary.reverseExpense.mockResolvedValue({ success: true });
 });
 afterEach(() => {
   cleanup();
@@ -439,7 +445,7 @@ it("does not silently default to another director when the actor is linked to an
   expect(boundary.preview).not.toHaveBeenCalled();
 });
 
-it("invalidates an open reversal dialog when the underlying director loan or repayment record is replaced", async () => {
+it("invalidates an open reversal dialog when the underlying loan, repayment, invoice match or expense is replaced", async () => {
   const advanceRow: ImportedStatementRow = {
     ...outgoing,
     id: "advance-1",
@@ -458,8 +464,29 @@ it("invalidates an open reversal dialog when the underlying director loan or rep
     directorLoanRepayment: true,
     directorLoanRepaymentId: "dlr-r1",
   };
+  const matchedInvoiceRow: ImportedStatementRow = {
+    ...outgoing,
+    id: "invoice-pay-1",
+    transactionId: "bank-invoice-pay-1",
+    amount: { currency: "GBP", minorUnits: "10000" },
+    paymentAmount: { currency: "GBP", minorUnits: "10000" },
+    originalAmount: { currency: "GBP", minorUnits: "10000" },
+    repaymentEligible: false,
+    paymentEligible: false,
+    matchedInvoice: { id: "inv-a", number: "INV-001", matchId: "match-1" },
+  };
+  const expenseRow: ImportedStatementRow = {
+    ...outgoing,
+    id: "expense-1",
+    transactionId: "bank-expense-1",
+    repaymentEligible: false,
+    expenseCategory: "software",
+    expenseCategoryName: "Software",
+    expenseAmount: { currency: "GBP", minorUnits: "4000" },
+    expenseApprovalGeneration: 1,
+  };
 
-  // 1) Advance reversal dialog: open for R1, rerender with replacement R2 -> invalidated, never submits R2!
+  // 1) Advance reversal dialog: verify actual confirm button exists before rerender, disappears after!
   window.history.replaceState(null, "", "/app/companies/studio/transactions?item=advance-1");
   const advRender = render(ui(advanceRow));
   fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
@@ -467,13 +494,14 @@ it("invalidates an open reversal dialog when the underlying director loan or rep
   fireEvent.change(advDialog.getByLabelText("Reason for reversal"), {
     target: { value: "Wrong director on R1" },
   });
+  expect(advDialog.getByRole("button", { name: "Reverse classification" })).toBeTruthy();
   advRender.rerender(ui({ ...advanceRow, directorLoanId: "dla-r2" }));
-  expect(advDialog.queryByRole("button", { name: "Confirm reversal" })).toBeNull();
+  expect(advDialog.queryByRole("button", { name: "Reverse classification" })).toBeNull();
   expect(advDialog.getByText(/classification changed while the dialog was open/i)).toBeTruthy();
   expect(boundary.reverseLoan).not.toHaveBeenCalled();
   advRender.unmount();
 
-  // 2) Repayment reversal dialog: open for R1, rerender with replacement R2 -> invalidated, never submits R2!
+  // 2) Repayment reversal dialog: verify confirm button exists before rerender, disappears after!
   window.history.replaceState(null, "", "/app/companies/studio/transactions?item=repayment");
   const repRender = render(ui(repaymentRow));
   fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
@@ -481,14 +509,50 @@ it("invalidates an open reversal dialog when the underlying director loan or rep
   fireEvent.change(repDialog.getByLabelText("Reason for reversal"), {
     target: { value: "Wrong director on repayment R1" },
   });
+  expect(repDialog.getByRole("button", { name: "Reverse classification" })).toBeTruthy();
   repRender.rerender(ui({ ...repaymentRow, directorLoanRepaymentId: "dlr-r2" }));
-  expect(repDialog.queryByRole("button", { name: "Confirm reversal" })).toBeNull();
+  expect(repDialog.queryByRole("button", { name: "Reverse classification" })).toBeNull();
   expect(repDialog.getByText(/classification changed while the dialog was open/i)).toBeTruthy();
   expect(boundary.reverseRepayment).not.toHaveBeenCalled();
+  repRender.unmount();
+
+  // 3) Invoice-payment reversal dialog: replacing matchId invalidates the open dialog!
+  window.history.replaceState(null, "", "/app/companies/studio/transactions?item=invoice-pay-1");
+  const invRender = render(ui(matchedInvoiceRow));
+  fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
+  const invDialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(invDialog.getByLabelText("Reason for reversal"), {
+    target: { value: "Wrong invoice match" },
+  });
+  expect(invDialog.getByRole("button", { name: "Reverse classification" })).toBeTruthy();
+  invRender.rerender(
+    ui({
+      ...matchedInvoiceRow,
+      matchedInvoice: { id: "inv-b", number: "INV-002", matchId: "match-2" },
+    }),
+  );
+  expect(invDialog.queryByRole("button", { name: "Reverse classification" })).toBeNull();
+  expect(invDialog.getByText(/classification changed while the dialog was open/i)).toBeTruthy();
+  expect(boundary.reversePaymentMatch).not.toHaveBeenCalled();
+  invRender.unmount();
+
+  // 4) Bank-expense reversal dialog: incrementing expenseApprovalGeneration invalidates the open dialog!
+  window.history.replaceState(null, "", "/app/companies/studio/transactions?item=expense-1");
+  const expRender = render(ui(expenseRow));
+  fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
+  const expDialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(expDialog.getByLabelText("Reason for reversal"), {
+    target: { value: "Wrong expense category" },
+  });
+  expect(expDialog.getByRole("button", { name: "Reverse classification" })).toBeTruthy();
+  expRender.rerender(ui({ ...expenseRow, expenseApprovalGeneration: 2 }));
+  expect(expDialog.queryByRole("button", { name: "Reverse classification" })).toBeNull();
+  expect(expDialog.getByText(/classification changed while the dialog was open/i)).toBeTruthy();
+  expect(boundary.reverseExpense).not.toHaveBeenCalled();
 });
 
-it("hides reversal controls for viewers, uses neutral delegated copy, and explains zero-director states", async () => {
-  // 1) Viewer cannot open reversal dialog on a classified repayment
+it("hides reversal and receipt write controls for viewers, uses neutral delegated copy, and explains zero-director states", async () => {
+  // 1) Viewer cannot open reversal dialog or upload/link/unlink receipts, while keeping Open receipt visible
   const classifiedRepayment: ImportedStatementRow = {
     ...outgoing,
     repaymentEligible: false,
@@ -513,10 +577,24 @@ it("hides reversal controls for viewers, uses neutral delegated copy, and explai
         companyId={company.id}
         transactions={[classifiedRepayment]}
         categories={[{ id: "software", name: "Software" }]}
+        receipts={[
+          {
+            id: "rec-1",
+            fileName: "evidence.pdf",
+            contentType: "application/pdf",
+            uploadedAt: "2026-11-03T10:00:00.000Z",
+            transactionId: classifiedRepayment.id,
+            personalExpenseId: null,
+          },
+        ]}
       />
     </ShellProvider>,
   );
   expect(screen.queryByRole("button", { name: "Reverse classification" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Upload receipt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Choose from Documents" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Unlink receipt" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Open receipt" })).toBeTruthy();
   viewerRender.unmount();
 
   // 2) Bookkeeper with zero eligible directors sees neutral option label and clear explanation in dialog

@@ -434,6 +434,7 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
     await treatments.reverseExpense(owner, company.id, {
       transactionId: tx.id,
       evidenceHash: tx.evidenceHash,
+      approvalGeneration: 1,
       reason: "Entered with wrong VAT rate",
     });
 
@@ -648,8 +649,14 @@ describe.skipIf(!databaseUrl)("Company capabilities, report access, and VAT enfo
       ]);
       const preview = await upgradeStatements.preview(upgradeUser, legacyCompanyId, csv);
       await upgradeStatements.confirm(upgradeUser, legacyCompanyId, csv, preview.fileHash);
-      const tx = (await upgradeStatements.listTransactions(upgradeUser, legacyCompanyId))[0];
-      if (!tx) throw new Error("Expected imported transaction");
+      const txRow = (
+        await upgradeDb.query<{ id: string; evidence_hash: string }>(
+          "SELECT id, evidence_hash FROM statement_transaction WHERE company_id = $1 LIMIT 1",
+          [legacyCompanyId],
+        )
+      ).rows[0];
+      if (!txRow) throw new Error("Expected imported transaction");
+      const tx = { id: txRow.id, evidenceHash: txRow.evidence_hash };
 
       // Simulate a pre-0036 VAT-bearing expense that was reversed before 0036/0039 columns existed.
       const approvedAt = new Date("2026-04-10T12:00:00.000Z");

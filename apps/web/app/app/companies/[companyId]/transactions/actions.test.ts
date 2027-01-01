@@ -525,6 +525,7 @@ it("authenticates bank treatments and classification reversals and maps conflict
     await reverseBankExpenseAction("company-one", {
       transactionId: "tx-2",
       evidenceHash: "hash-2",
+      approvalGeneration: 1,
       reason: "Personal spend",
     }),
   ).toEqual({ success: true });

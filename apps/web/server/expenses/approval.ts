@@ -168,6 +168,7 @@ export async function insertExpense(
       `UPDATE statement_expense
        SET active = true, evidence_hash = $3, category = $4, approved_by = $5,
            approved_at = GREATEST(clock_timestamp(), approved_at + interval '1 microsecond'),
+           approval_generation = approval_generation + 1,
            expense_description = $6, vat_rate_id = $7, net_minor_units = $8, vat_minor_units = $9,
            reverse_charge_vat_minor_units = $10, bank_rule_id = $11, bank_rule_name = $12,
            auto_approved = $13, vat_rate_code = $14, vat_rate_name = $15,

@@ -207,11 +207,15 @@ export function paymentStore(database: Pool) {
     async reversePaymentMatch(
       userId: string,
       companyId: string,
-      input: { transactionId: string; evidenceHash: string; reason: string },
+      input: { transactionId: string; evidenceHash: string; matchId: string; reason: string },
     ): Promise<void> {
       const reason = typeof input.reason === "string" ? input.reason.trim() : "";
       if (!reason || reason.length > MAX_REVERSAL_REASON_LENGTH) {
         throw new PaymentMatchError("validation", t("server.reversalReasonRequired"));
+      }
+      const requestedMatchId = typeof input.matchId === "string" ? input.matchId.trim() : "";
+      if (!requestedMatchId) {
+        throw new PaymentMatchError("validation", t("server.paymentMatchReversalIdRequired"));
       }
       return write(userId, companyId, "bookkeeping.write", async (client) => {
         const lockDate = await readCompanyLockDate(client, companyId);
@@ -238,7 +242,17 @@ export function paymentStore(database: Pool) {
           [companyId, input.transactionId],
         );
         const match = activeResult.rows[0];
-        if (!match) {
+        if (!match || match.id !== requestedMatchId) {
+          const priorReversal = await client.query<{ reversed_by: string; reason: string }>(
+            `SELECT reversed_by, reason
+             FROM invoice_payment_match_reversal
+             WHERE company_id = $1 AND match_id = $2 AND transaction_id = $3`,
+            [companyId, requestedMatchId, input.transactionId],
+          );
+          const existing = priorReversal.rows[0];
+          if (existing && existing.reversed_by === userId && existing.reason === reason) {
+            return;
+          }
           throw new PaymentMatchError("conflict", t("server.paymentMatchNotActive"));
         }
 

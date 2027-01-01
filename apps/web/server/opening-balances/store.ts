@@ -50,8 +50,6 @@ type StoredOpeningRow = {
   minor_units: string;
   as_of_date: string;
   revision: number;
-  last_operation_id?: string | null;
-  last_operation_by?: string | null;
 };
 
 function mapRow(row: StoredOpeningRow): OpeningBalance {
@@ -268,37 +266,60 @@ export function openingBalanceStore(database: Pool) {
           operationId = trimmedOp;
         }
 
-        const matchesIdempotentRetry = (row: StoredOpeningRow): boolean => {
+        const resolveDurableOperationReceipt = async (
+          fingerprint: string,
+          current: StoredOpeningRow | undefined,
+        ): Promise<StoredOpeningRow | null> => {
+          if (!operationId) return null;
+          const prior = await client.query<{
+            matches: boolean;
+            balance_id: string;
+            resulting_revision: number;
+          }>(
+            `SELECT request_fingerprint = $4::jsonb AS matches, balance_id, resulting_revision
+             FROM company_opening_balance_operation
+             WHERE company_id = $1 AND recorded_by = $2 AND operation_id = $3`,
+            [companyId, userId, operationId, fingerprint],
+          );
+          const receipt = prior.rows[0];
+          if (!receipt) return null;
           if (
-            operationId &&
-            row.last_operation_id === operationId &&
-            row.last_operation_by === userId
+            receipt.matches &&
+            current &&
+            current.id === receipt.balance_id &&
+            current.revision === receipt.resulting_revision
           ) {
-            const targetMatches =
-              expectedId !== null && expectedRevision !== null
-                ? row.id === expectedId && row.revision === expectedRevision + 1
-                : row.revision === 1;
-            if (
-              targetMatches &&
-              row.minor_units === parsed.minorUnits.toString() &&
-              row.as_of_date === input.asOfDate
-            ) {
-              return true;
-            }
+            return current;
+          }
+          // Operation was already completed with different inputs or its row was later updated/deleted.
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+        };
+
+        const recordDurableOperationReceipt = async (
+          fingerprint: string,
+          savedRow: StoredOpeningRow,
+        ): Promise<void> => {
+          if (!operationId) return;
+          const inserted = await client.query(
+            `INSERT INTO company_opening_balance_operation
+               (company_id, recorded_by, operation_id, request_fingerprint, balance_id, resulting_revision)
+             VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+             ON CONFLICT DO NOTHING
+             RETURNING operation_id`,
+            [companyId, userId, operationId, fingerprint, savedRow.id, savedRow.revision],
+          );
+          if (!inserted.rowCount) {
             throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
           }
-          if (
-            !operationId &&
-            expectedId === null &&
-            expectedRevision === null &&
-            row.revision === 1 &&
-            row.minor_units === parsed.minorUnits.toString() &&
-            row.as_of_date === input.asOfDate
-          ) {
-            return true;
-          }
-          return false;
         };
+
+        const matchesAnonymousRev1Create = (row: StoredOpeningRow): boolean =>
+          !operationId &&
+          expectedId === null &&
+          expectedRevision === null &&
+          row.revision === 1 &&
+          row.minor_units === parsed.minorUnits.toString() &&
+          row.as_of_date === input.asOfDate;
 
         // Global lock hierarchy: company FOR SHARE -> advisory("director-loan") -> child rows FOR UPDATE.
         const lockDate = await readCompanyLockDate(client, companyId);
@@ -314,17 +335,34 @@ export function openingBalanceStore(database: Pool) {
           if (!provider || !account) {
             throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
           }
+          const walletFingerprint = JSON.stringify({
+            accountKind: "wallet",
+            provider,
+            account,
+            currency: input.currency,
+            minorUnits: parsed.minorUnits.toString(),
+            asOfDate: input.asOfDate,
+            expectedId,
+            expectedRevision,
+          });
           const existingWallet = await client.query<StoredOpeningRow>(
             `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
-                    minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by
+                    minor_units::text, as_of_date::text, revision
              FROM company_opening_balance
              WHERE company_id = $1 AND account_kind = 'wallet' AND provider = $2 AND account = $3 AND currency = $4
              FOR UPDATE`,
             [companyId, provider, account, input.currency],
           );
           const currentWallet = existingWallet.rows[0];
+          const replayedWallet = await resolveDurableOperationReceipt(
+            walletFingerprint,
+            currentWallet,
+          );
+          if (replayedWallet) {
+            return mapRow(replayedWallet);
+          }
           if (currentWallet) {
-            if (matchesIdempotentRetry(currentWallet)) {
+            if (matchesAnonymousRev1Create(currentWallet)) {
               return mapRow(currentWallet);
             }
             if (
@@ -346,12 +384,10 @@ export function openingBalanceStore(database: Pool) {
                    as_of_date = $4::date,
                    recorded_by = $5,
                    recorded_at = CURRENT_TIMESTAMP,
-                   revision = revision + 1,
-                   last_operation_id = $7,
-                   last_operation_by = $8
+                   revision = revision + 1
                WHERE company_id = $1 AND id = $2 AND revision = $6
                RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency,
-                         minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by`,
+                         minor_units::text, as_of_date::text, revision`,
               [
                 companyId,
                 currentWallet.id,
@@ -359,13 +395,12 @@ export function openingBalanceStore(database: Pool) {
                 input.asOfDate,
                 userId,
                 currentWallet.revision,
-                operationId,
-                operationId ? userId : null,
               ],
             );
             if (!updated.rows[0]) {
               throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
             }
+            await recordDurableOperationReceipt(walletFingerprint, updated.rows[0]);
             return mapRow(updated.rows[0]);
           }
           if (expectedId !== null || expectedRevision !== null) {
@@ -373,12 +408,12 @@ export function openingBalanceStore(database: Pool) {
           }
           const inserted = await client.query<StoredOpeningRow>(
             `INSERT INTO company_opening_balance
-               (id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by, last_operation_id, last_operation_by)
-             VALUES ($1,$2,'wallet',$3,$4,$5,$6,$7::date,$8,$9,$10)
+               (id, company_id, account_kind, provider, account, currency, minor_units, as_of_date, recorded_by)
+             VALUES ($1,$2,'wallet',$3,$4,$5,$6,$7::date,$8)
              ON CONFLICT (company_id, provider, account, currency) WHERE account_kind = 'wallet'
              DO NOTHING
              RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency,
-                       minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by`,
+                       minor_units::text, as_of_date::text, revision`,
             [
               randomUUID(),
               companyId,
@@ -388,22 +423,25 @@ export function openingBalanceStore(database: Pool) {
               parsed.minorUnits.toString(),
               input.asOfDate,
               userId,
-              operationId,
-              operationId ? userId : null,
             ],
           );
           if (inserted.rows[0]) {
+            await recordDurableOperationReceipt(walletFingerprint, inserted.rows[0]);
             return mapRow(inserted.rows[0]);
           }
           const raced = await client.query<StoredOpeningRow>(
             `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
-                    minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by
+                    minor_units::text, as_of_date::text, revision
              FROM company_opening_balance
              WHERE company_id = $1 AND account_kind = 'wallet' AND provider = $2 AND account = $3 AND currency = $4`,
             [companyId, provider, account, input.currency],
           );
           const winner = raced.rows[0];
-          if (winner && matchesIdempotentRetry(winner)) {
+          const racedReplay = await resolveDurableOperationReceipt(walletFingerprint, winner);
+          if (racedReplay) {
+            return mapRow(racedReplay);
+          }
+          if (winner && matchesAnonymousRev1Create(winner)) {
             return mapRow(winner);
           }
           throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
@@ -412,17 +450,30 @@ export function openingBalanceStore(database: Pool) {
         await requireUkLtd(client, companyId);
         const party = await resolveCompanyParty(client, companyId, userId, input.partyId);
         await lockLoanAccount(client, companyId, party.id, input.currency);
+        const loanFingerprint = JSON.stringify({
+          accountKind: "director-loan",
+          partyId: party.id,
+          currency: input.currency,
+          minorUnits: parsed.minorUnits.toString(),
+          asOfDate: input.asOfDate,
+          expectedId,
+          expectedRevision,
+        });
         const existingLoan = await client.query<StoredOpeningRow>(
           `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
-                  minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by
+                  minor_units::text, as_of_date::text, revision
            FROM company_opening_balance
            WHERE company_id = $1 AND account_kind = 'director-loan' AND party_id = $2 AND currency = $3
            FOR UPDATE`,
           [companyId, party.id, input.currency],
         );
         const currentLoan = existingLoan.rows[0];
+        const replayedLoan = await resolveDurableOperationReceipt(loanFingerprint, currentLoan);
+        if (replayedLoan) {
+          return mapRow({ ...replayedLoan, party_name: party.displayName });
+        }
         if (currentLoan) {
-          if (matchesIdempotentRetry(currentLoan)) {
+          if (matchesAnonymousRev1Create(currentLoan)) {
             return mapRow({ ...currentLoan, party_name: party.displayName });
           }
           if (
@@ -445,12 +496,10 @@ export function openingBalanceStore(database: Pool) {
                  as_of_date = $5::date,
                  recorded_by = $6,
                  recorded_at = CURRENT_TIMESTAMP,
-                 revision = revision + 1,
-                 last_operation_id = $8,
-                 last_operation_by = $9
+                 revision = revision + 1
              WHERE company_id = $1 AND id = $2 AND revision = $7
              RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency,
-                       minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by`,
+                       minor_units::text, as_of_date::text, revision`,
             [
               companyId,
               currentLoan.id,
@@ -459,14 +508,13 @@ export function openingBalanceStore(database: Pool) {
               input.asOfDate,
               userId,
               currentLoan.revision,
-              operationId,
-              operationId ? userId : null,
             ],
           );
           if (!updated.rows[0]) {
             throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
           }
           await assertRepaymentsStayCovered(client, companyId, party.id, input.currency);
+          await recordDurableOperationReceipt(loanFingerprint, updated.rows[0]);
           return mapRow({ ...updated.rows[0], party_name: party.displayName });
         }
         if (expectedId !== null || expectedRevision !== null) {
@@ -474,12 +522,12 @@ export function openingBalanceStore(database: Pool) {
         }
         const insertedLoan = await client.query<StoredOpeningRow>(
           `INSERT INTO company_opening_balance
-             (id, company_id, account_kind, payer_user_id, party_id, currency, minor_units, as_of_date, recorded_by, last_operation_id, last_operation_by)
-           VALUES ($1,$2,'director-loan',$3,$4,$5,$6,$7::date,$8,$9,$10)
+             (id, company_id, account_kind, payer_user_id, party_id, currency, minor_units, as_of_date, recorded_by)
+           VALUES ($1,$2,'director-loan',$3,$4,$5,$6,$7::date,$8)
            ON CONFLICT (company_id, party_id, currency) WHERE account_kind = 'director-loan'
            DO NOTHING
            RETURNING id, account_kind, provider, account, payer_user_id, party_id, currency,
-                     minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by`,
+                     minor_units::text, as_of_date::text, revision`,
           [
             randomUUID(),
             companyId,
@@ -489,23 +537,26 @@ export function openingBalanceStore(database: Pool) {
             parsed.minorUnits.toString(),
             input.asOfDate,
             userId,
-            operationId,
-            operationId ? userId : null,
           ],
         );
         if (insertedLoan.rows[0]) {
           await assertRepaymentsStayCovered(client, companyId, party.id, input.currency);
+          await recordDurableOperationReceipt(loanFingerprint, insertedLoan.rows[0]);
           return mapRow({ ...insertedLoan.rows[0], party_name: party.displayName });
         }
         const racedLoan = await client.query<StoredOpeningRow>(
           `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
-                  minor_units::text, as_of_date::text, revision, last_operation_id, last_operation_by
+                  minor_units::text, as_of_date::text, revision
            FROM company_opening_balance
            WHERE company_id = $1 AND account_kind = 'director-loan' AND party_id = $2 AND currency = $3`,
           [companyId, party.id, input.currency],
         );
         const loanWinner = racedLoan.rows[0];
-        if (loanWinner && matchesIdempotentRetry(loanWinner)) {
+        const racedLoanReplay = await resolveDurableOperationReceipt(loanFingerprint, loanWinner);
+        if (racedLoanReplay) {
+          return mapRow({ ...racedLoanReplay, party_name: party.displayName });
+        }
+        if (loanWinner && matchesAnonymousRev1Create(loanWinner)) {
           return mapRow({ ...loanWinner, party_name: party.displayName });
         }
         throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));

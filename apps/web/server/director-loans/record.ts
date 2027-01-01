@@ -53,6 +53,50 @@ export async function recordDirectorLoans(
     partyId: item.partyId === undefined ? undefined : item.partyId.trim(),
   }));
 
+  // Claim durable approval receipts in deterministic approvalId order BEFORE locking transactions
+  // so concurrent requests reusing the same approvalId across disjoint transactions serialize on
+  // the primary key and reject atomically, and migrated legacy advances acknowledged once cannot
+  // be replayed after a subsequent reversal.
+  const itemsByApprovalId = new Map<string, typeof normalizedItems>();
+  for (const item of normalizedItems) {
+    const bucket = itemsByApprovalId.get(item.approvalId) ?? [];
+    bucket.push(item);
+    itemsByApprovalId.set(item.approvalId, bucket);
+  }
+  const sortedApprovalIds = [...itemsByApprovalId.keys()].sort((a, b) => a.localeCompare(b));
+  const previouslyClaimedApprovals = new Set<string>();
+  for (const approvalId of sortedApprovalIds) {
+    const group = itemsByApprovalId.get(approvalId) ?? [];
+    const confirmation = JSON.stringify(
+      [...group]
+        .sort((a, b) => a.transactionId.localeCompare(b.transactionId))
+        .map(({ transactionId, evidenceHash, partyId }) => ({
+          transactionId,
+          evidenceHash,
+          partyId: partyId ?? null,
+        })),
+    );
+    const claimed = await client.query(
+      `INSERT INTO director_loan_advance_approval (company_id, approved_by, approval_id, confirmation)
+       VALUES ($1, $2, $3, $4::jsonb)
+       ON CONFLICT DO NOTHING
+       RETURNING approval_id`,
+      [companyId, userId, approvalId, confirmation],
+    );
+    if (!claimed.rowCount) {
+      const prior = await client.query<{ matches: boolean }>(
+        `SELECT confirmation = $4::jsonb AS matches
+         FROM director_loan_advance_approval
+         WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
+        [companyId, userId, approvalId, confirmation],
+      );
+      if (!prior.rows[0]?.matches) {
+        throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
+      }
+      previouslyClaimedApprovals.add(approvalId);
+    }
+  }
+
   const lockDate = await readCompanyLockDate(client, companyId);
   const transactionIds = normalizedItems.map((item) => item.transactionId);
   const receipts = await client.query<{
@@ -76,57 +120,6 @@ export async function recordDirectorLoans(
       throw new DirectorLoanError("validation", t("server.loanPaymentIneligible"));
   }
 
-  // Check durable approval identity across both active and reversed advances so retrying an
-  // already-reversed approval never recreates the loan.
-  const approvalIds = [...new Set(normalizedItems.map((item) => item.approvalId))];
-  const priorApprovals = await client.query<{
-    transaction_id: string;
-    party_id: string;
-    evidence_hash: string;
-    approval_id: string;
-    active: boolean;
-  }>(
-    `SELECT transaction_id, party_id, evidence_hash, approval_id, active
-     FROM director_loan_advance
-     WHERE company_id = $1 AND approved_by = $2 AND approval_id = ANY($3::text[])`,
-    [companyId, userId, approvalIds],
-  );
-
-  const priorByApproval = new Map<string, typeof priorApprovals.rows>();
-  for (const row of priorApprovals.rows) {
-    if (!row.active) {
-      throw new DirectorLoanError("conflict", t("server.loanApprovalAlreadyReversed"));
-    }
-    const bucket = priorByApproval.get(row.approval_id) ?? [];
-    bucket.push(row);
-    priorByApproval.set(row.approval_id, bucket);
-  }
-
-  const requestedByApproval = new Map<string, typeof normalizedItems>();
-  for (const item of normalizedItems) {
-    const bucket = requestedByApproval.get(item.approvalId) ?? [];
-    bucket.push(item);
-    requestedByApproval.set(item.approvalId, bucket);
-  }
-
-  for (const [approvalId, priorRows] of priorByApproval.entries()) {
-    const requestedRows = requestedByApproval.get(approvalId) ?? [];
-    if (priorRows.length !== requestedRows.length) {
-      throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
-    }
-    const priorByTx = new Map(priorRows.map((row) => [row.transaction_id, row]));
-    for (const item of requestedRows) {
-      const prior = priorByTx.get(item.transactionId);
-      if (
-        !prior ||
-        prior.evidence_hash !== item.evidenceHash ||
-        (item.partyId !== undefined && prior.party_id !== item.partyId)
-      ) {
-        throw new DirectorLoanError("conflict", t("server.receiptAlreadyLoan"));
-      }
-    }
-  }
-
   const existing = await client.query<{
     transaction_id: string;
     party_id: string;
@@ -139,6 +132,16 @@ export async function recordDirectorLoans(
      WHERE company_id = $1 AND transaction_id = ANY($2::text[]) AND active`,
     [companyId, transactionIds],
   );
+  const activeByTx = new Map(existing.rows.map((loan) => [loan.transaction_id, loan]));
+
+  // Any previously claimed approval whose target transaction is no longer active was reversed and
+  // must not be re-created on replay.
+  for (const item of normalizedItems) {
+    if (previouslyClaimedApprovals.has(item.approvalId) && !activeByTx.has(item.transactionId)) {
+      throw new DirectorLoanError("conflict", t("server.loanApprovalAlreadyReversed"));
+    }
+  }
+
   for (const loan of existing.rows) {
     const reviewed = reviewedByTx.get(loan.transaction_id);
     if (

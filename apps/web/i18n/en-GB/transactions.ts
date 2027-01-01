@@ -270,7 +270,7 @@ export default {
     "I confirm this payment repaid money {companyName} owed {partyName} and approve the repayment and balances shown above.",
   noEligibleDirectorsTitle: "No active director available",
   noEligibleDirectorsHelp:
-    "No active director or owner counterparty is available for this company. Ask a company owner to add or restore one before recording a director’s loan or repayment.",
+    "This company has no active director or owner counterparty configured, so director’s loan entries cannot be recorded yet.",
   reversalTargetChanged:
     "This classification changed while the dialog was open. Close and review the updated transaction before reversing.",
   matchPaymentTitle: "Match payment for {companyName}?",

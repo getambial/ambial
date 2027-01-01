@@ -17,7 +17,7 @@ export function matchPayment(userId: string, companyId: string, input: MatchPaym
 export function reversePaymentMatch(
   userId: string,
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string },
+  input: { transactionId: string; evidenceHash: string; matchId: string; reason: string },
 ) {
   return paymentStore(getDatabase()).reversePaymentMatch(userId, companyId, input);
 }

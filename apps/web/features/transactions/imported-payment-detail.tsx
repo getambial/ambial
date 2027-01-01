@@ -132,14 +132,14 @@ export function ImportedPaymentDetail({
         row,
         mode: { kind: "stripe-payout", matchId: matchedStripe.matchId },
       }
-    : matched
+    : matched?.matchId
       ? {
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
           completedDate: row.completedDate,
           description: row.description,
           row,
-          mode: { kind: "invoice-payment" },
+          mode: { kind: "invoice-payment", matchId: matched.matchId },
         }
       : directorLoan && row.directorLoanId
         ? {

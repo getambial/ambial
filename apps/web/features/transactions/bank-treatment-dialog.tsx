@@ -218,10 +218,10 @@ export function BankTreatmentDialog({
 }
 
 export type ReverseClassificationMode =
-  | { kind: "expense" }
+  | { kind: "expense"; approvalGeneration: number }
   | { kind: "treatment"; treatmentId: string }
   | { kind: "stripe-payout"; matchId: string }
-  | { kind: "invoice-payment" }
+  | { kind: "invoice-payment"; matchId: string }
   | { kind: "director-loan"; recordId: string }
   | { kind: "loan-repayment"; recordId: string };
 
@@ -241,19 +241,20 @@ export function sameReverseTarget(
   if (!a || !b) return false;
   if (a.transactionId !== b.transactionId || a.evidenceHash !== b.evidenceHash) return false;
   if (a.mode.kind !== b.mode.kind) return false;
-  if (a.mode.kind === "treatment" && b.mode.kind === "treatment") {
-    return a.mode.treatmentId === b.mode.treatmentId;
+  switch (a.mode.kind) {
+    case "expense":
+      return b.mode.kind === "expense" && a.mode.approvalGeneration === b.mode.approvalGeneration;
+    case "treatment":
+      return b.mode.kind === "treatment" && a.mode.treatmentId === b.mode.treatmentId;
+    case "stripe-payout":
+      return b.mode.kind === "stripe-payout" && a.mode.matchId === b.mode.matchId;
+    case "invoice-payment":
+      return b.mode.kind === "invoice-payment" && a.mode.matchId === b.mode.matchId;
+    case "director-loan":
+      return b.mode.kind === "director-loan" && a.mode.recordId === b.mode.recordId;
+    case "loan-repayment":
+      return b.mode.kind === "loan-repayment" && a.mode.recordId === b.mode.recordId;
   }
-  if (a.mode.kind === "stripe-payout" && b.mode.kind === "stripe-payout") {
-    return a.mode.matchId === b.mode.matchId;
-  }
-  if (a.mode.kind === "director-loan" && b.mode.kind === "director-loan") {
-    return a.mode.recordId === b.mode.recordId;
-  }
-  if (a.mode.kind === "loan-repayment" && b.mode.kind === "loan-repayment") {
-    return a.mode.recordId === b.mode.recordId;
-  }
-  return true;
 }
 
 export function ReverseClassificationDialog({
@@ -290,11 +291,14 @@ export function ReverseClassificationDialog({
       const { mode } = target;
       const result =
         mode.kind === "expense"
-          ? await reverseBankExpenseAction(companyId, base)
+          ? await reverseBankExpenseAction(companyId, {
+              ...base,
+              approvalGeneration: mode.approvalGeneration,
+            })
           : mode.kind === "stripe-payout"
             ? await reverseStripePayoutMatchAction(companyId, { ...base, matchId: mode.matchId })
             : mode.kind === "invoice-payment"
-              ? await reversePaymentMatchAction(companyId, base)
+              ? await reversePaymentMatchAction(companyId, { ...base, matchId: mode.matchId })
               : mode.kind === "director-loan"
                 ? await reverseDirectorLoanAction(companyId, {
                     ...base,

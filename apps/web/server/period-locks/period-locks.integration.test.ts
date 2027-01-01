@@ -258,6 +258,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
       treatments.reverseExpense(user, companyId, {
         transactionId: txExp.id,
         evidenceHash: txExp.evidenceHash,
+        approvalGeneration: 1,
         reason: "Try reversing locked expense",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
@@ -566,6 +567,9 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
     const stripeMatchId = refreshedStripeTx?.matchedStripePayout?.matchId;
     if (!stripeMatchId) throw new Error("Expected active Stripe matchId");
 
+    const txPayMatchId =
+      refreshedLoanRows.find((t) => t.id === txPay.id)?.matchedInvoice?.matchId ?? "";
+
     // Lock books up to 2026-03-31
     await locks.updateLockDate(user, c2, { lockDate: "2026-03-31" });
 
@@ -574,6 +578,7 @@ describe.skipIf(!databaseUrl)("Company lock dates end-to-end", () => {
       payments.reversePaymentMatch(user, c2, {
         transactionId: txPay.id,
         evidenceHash: txPay.evidenceHash,
+        matchId: txPayMatchId,
         reason: "Locked payment reversal",
       }),
     ).rejects.toMatchObject({ code: "conflict" });

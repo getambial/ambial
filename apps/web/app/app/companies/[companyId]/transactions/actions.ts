@@ -364,7 +364,7 @@ export async function reverseStripePayoutMatchAction(
 
 export async function reversePaymentMatchAction(
   companyId: string,
-  input: { transactionId: string; evidenceHash: string; reason: string },
+  input: { transactionId: string; evidenceHash: string; matchId: string; reason: string },
 ): Promise<{ success: true } | { error: string; stale?: boolean }> {
   const user = await getUser();
   if (!user) return { error: t("transactions.paymentSessionEnded") };

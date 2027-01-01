@@ -72,6 +72,15 @@ CREATE UNIQUE INDEX director_loan_advance_approval_idx
   ON director_loan_advance(company_id, approved_by, approval_id, transaction_id)
   WHERE approval_id IS NOT NULL;
 
+CREATE TABLE director_loan_advance_approval (
+  company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+  approved_by text NOT NULL REFERENCES "user"(id),
+  approval_id text NOT NULL CHECK (length(btrim(approval_id)) BETWEEN 1 AND 120),
+  confirmation jsonb NOT NULL,
+  approved_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (company_id, approved_by, approval_id)
+);
+
 CREATE OR REPLACE FUNCTION prevent_director_loan_advance_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -207,14 +216,22 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- 5. Company opening balances: link director-loan opening balances to company_party and add revision/idempotency tracking.
+-- 5. Company opening balances: link director-loan opening balances to company_party, add revision
+-- tracking, and persist durable operation receipts that survive subsequent updates or deletions.
 ALTER TABLE company_opening_balance
   ADD COLUMN IF NOT EXISTS party_id text NULL,
-  ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
-  ADD COLUMN IF NOT EXISTS last_operation_id text NULL CHECK (
-    last_operation_id IS NULL OR length(btrim(last_operation_id)) BETWEEN 1 AND 120
-  ),
-  ADD COLUMN IF NOT EXISTS last_operation_by text NULL REFERENCES "user"(id);
+  ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1);
+
+CREATE TABLE company_opening_balance_operation (
+  company_id text NOT NULL REFERENCES company(id) ON DELETE CASCADE,
+  recorded_by text NOT NULL REFERENCES "user"(id),
+  operation_id text NOT NULL CHECK (length(btrim(operation_id)) BETWEEN 1 AND 120),
+  request_fingerprint jsonb NOT NULL,
+  balance_id text NOT NULL,
+  resulting_revision integer NOT NULL CHECK (resulting_revision >= 1),
+  created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (company_id, recorded_by, operation_id)
+);
 
 UPDATE company_opening_balance o
 SET party_id = p.id
@@ -267,7 +284,37 @@ CREATE UNIQUE INDEX company_opening_director_party_idx
   ON company_opening_balance(company_id, party_id, currency)
   WHERE account_kind = 'director-loan';
 
--- 6. Widen company_member.role now that counterparty separation and mandatory write permissions are in place.
+-- 6. Expense approval generation: bind bank-expense reversals to a specific approval generation so
+-- stale reversal retries cannot reverse a subsequent re-approval.
+ALTER TABLE statement_expense
+  ADD COLUMN IF NOT EXISTS approval_generation integer NOT NULL DEFAULT 1 CHECK (approval_generation >= 1);
+
+ALTER TABLE statement_expense_reversal
+  ADD COLUMN IF NOT EXISTS approval_generation integer NULL CHECK (
+    approval_generation IS NULL OR approval_generation >= 1
+  );
+
+CREATE OR REPLACE VIEW current_statement_expense AS
+SELECT e.transaction_id, e.company_id, e.evidence_hash,
+  COALESCE(h.to_category, e.category) AS category,
+  e.currency, e.minor_units, e.expense_date, e.description,
+  e.approved_by, e.approved_at, e.expense_description,
+  e.category AS original_category,
+  COALESCE(h.revision, 0) AS category_revision,
+  e.vat_rate_id, e.net_minor_units, e.vat_minor_units, e.reverse_charge_vat_minor_units,
+  e.bank_rule_id, e.bank_rule_name, e.auto_approved,
+  e.vat_rate_code, e.vat_rate_name, e.vat_rate_percentage, e.vat_treatment, e.vat_recoverable,
+  e.approval_generation
+FROM statement_expense e
+LEFT JOIN LATERAL (
+  SELECT to_category, revision
+  FROM statement_expense_category_change h
+  WHERE h.company_id = e.company_id AND h.transaction_id = e.transaction_id
+  ORDER BY h.revision DESC LIMIT 1
+) h ON true
+WHERE e.active;
+
+-- 7. Widen company_member.role now that counterparty separation and mandatory write permissions are in place.
 ALTER TABLE company_member
   DROP CONSTRAINT IF EXISTS company_member_role_check,
   ADD CONSTRAINT company_member_role_check

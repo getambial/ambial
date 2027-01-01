@@ -19,7 +19,9 @@ import {
   uploadReceipt,
 } from "@/features/documents/receipt-client";
 import { ReceiptLinkDialog } from "@/features/documents/receipt-link-dialog";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
+import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import {
   hasClearTopMatch,
@@ -43,6 +45,10 @@ export function TransactionReceipts({
   suggestions?: TransactionReceiptSuggestion[];
 }) {
   const router = useRouter();
+  const shell = useOptionalShell();
+  const canWriteBooks = shell
+    ? hasCompanyPermission(shell.capabilities.role, "bookkeeping.write")
+    : true;
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [choosing, setChoosing] = useState(false);
@@ -164,20 +170,22 @@ export function TransactionReceipts({
                   >
                     {t("transactions.openReceipt")}
                   </ButtonLink>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setError("");
-                      setConfirmation({ receipt, unlink: true });
-                    }}
-                  >
-                    {t("transactions.unlinkReceipt")}
-                  </Button>
+                  {canWriteBooks && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setError("");
+                        setConfirmation({ receipt, unlink: true });
+                      }}
+                    >
+                      {t("transactions.unlinkReceipt")}
+                    </Button>
+                  )}
                 </div>
               </li>
             ))}
           </ul>
-        ) : suggestions.length > 0 ? (
+        ) : canWriteBooks && suggestions.length > 0 ? (
           <div className="grid gap-2.5">
             <p className="text-caption text-muted-foreground">
               {t("transactions.suggestedReceiptHelp")}
@@ -244,40 +252,44 @@ export function TransactionReceipts({
             {t("transactions.noReceiptAttached")}
           </p>
         )}
-        <input
-          ref={input}
-          type="file"
-          accept="application/pdf,image/jpeg,image/png"
-          aria-label={t("transactions.uploadReceipt")}
-          className="sr-only"
-          disabled={actionBusy}
-          onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = "";
-            if (file) void upload(file);
-          }}
-        />
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            loading={busy && !confirmation}
-            disabled={actionBusy}
-            onClick={() => input.current?.click()}
-          >
-            {t("transactions.uploadReceipt")}
-          </Button>
-          <Button
-            size="sm"
-            disabled={actionBusy}
-            onClick={() => {
-              setChoosing(!choosing);
-              setError("");
-            }}
-          >
-            {t("transactions.chooseFromDocuments")}
-          </Button>
-        </div>
-        {choosing && (
+        {canWriteBooks && (
+          <>
+            <input
+              ref={input}
+              type="file"
+              accept="application/pdf,image/jpeg,image/png"
+              aria-label={t("transactions.uploadReceipt")}
+              className="sr-only"
+              disabled={actionBusy}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void upload(file);
+              }}
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                loading={busy && !confirmation}
+                disabled={actionBusy}
+                onClick={() => input.current?.click()}
+              >
+                {t("transactions.uploadReceipt")}
+              </Button>
+              <Button
+                size="sm"
+                disabled={actionBusy}
+                onClick={() => {
+                  setChoosing(!choosing);
+                  setError("");
+                }}
+              >
+                {t("transactions.chooseFromDocuments")}
+              </Button>
+            </div>
+          </>
+        )}
+        {canWriteBooks && choosing && (
           <div className="grid gap-3">
             <SearchField
               label={t("transactions.searchReceipts")}

@@ -55,5 +55,6 @@ export type ReverseBankTreatmentInput = {
 export type ReverseBankExpenseInput = {
   transactionId: string;
   evidenceHash: string;
+  approvalGeneration: number;
   reason: string;
 };

@@ -162,8 +162,10 @@ export default {
   openingBalanceStaleWarning:
     "This opening balance changed elsewhere. Load the latest saved balance before saving.",
   loadLatestOpeningBalance: "Load latest balance",
+  openingSaveUncertain:
+    "The opening balance result could not be confirmed. Retry saving to check its status.",
   noEligibleDirectorsOpeningHelp:
-    "No active director or owner counterparty is available for this company. Add or restore one before setting a director’s loan opening balance.",
+    "This company has no active director or owner counterparty configured, so a director’s loan opening balance cannot be saved yet.",
   lockDateTitle: "Lock date",
   lockDateHelp:
     "Prevent accidental approvals, imports, reversals, or invoice issuing and voiding on or before a lock date, such as after filing a VAT return or year-end accounts. Supporting receipts can still be attached, and credit notes dated after the lock date remain allowed.",

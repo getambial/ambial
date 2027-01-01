@@ -543,6 +543,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, coRev.id, {
         transactionId: revTx.id,
         evidenceHash: revTx.evidenceHash,
+        approvalGeneration: 1,
         reason: "Reversing VAT expense",
       });
       await settings.saveCompanySettings(owner, coRev.id, {
@@ -820,6 +821,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, company.id, {
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
+        approvalGeneration: 1,
         reason: "Check snapshot preservation on reversal",
       });
       const storedReversal = await database.query(
@@ -877,6 +879,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, company.id, {
         transactionId: txReactChg.id,
         evidenceHash: txReactChg.evidenceHash,
+        approvalGeneration: 1,
         reason: "Reapprove with VAT after category change",
       });
       await expenses.recordExpense(owner, company.id, {
@@ -1155,6 +1158,7 @@ describe.skipIf(!databaseUrl)(
       await treatments.reverseExpense(owner, company.id, {
         transactionId: txStd.id,
         evidenceHash: txStd.evidenceHash,
+        approvalGeneration: 2,
         reason: "Prepare inactive row for statement_expense constraint check",
       });
       await expect(
@@ -1355,8 +1359,14 @@ describe.skipIf(!databaseUrl)(
         const cleanStmts = statementStore(cleanDb);
         const prePrev = await cleanStmts.preview(u, ltdId, preCsv);
         await cleanStmts.confirm(u, ltdId, preCsv, prePrev.fileHash);
-        const preTx = (await cleanStmts.listTransactions(u, ltdId))[0];
-        if (!preTx) throw new Error("Expected pre-0039 tx");
+        const preTxRow = (
+          await cleanDb.query<{ id: string; evidence_hash: string }>(
+            "SELECT id, evidence_hash FROM statement_transaction WHERE company_id = $1 LIMIT 1",
+            [ltdId],
+          )
+        ).rows[0];
+        if (!preTxRow) throw new Error("Expected pre-0039 tx");
+        const preTx = { id: preTxRow.id, evidenceHash: preTxRow.evidence_hash };
         await cleanDb.query(
           `INSERT INTO statement_expense (
              company_id, transaction_id, category, evidence_hash, currency, minor_units,
