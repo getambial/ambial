@@ -3,6 +3,7 @@ export default {
   recordPersonalExpense: "Record personal expense",
   personalExpensesTab: "Personal expenses ({count})",
   personalExpenses: "Personal expenses",
+  importStatementHelpViewer: "Bank transactions imported by your team will appear here.",
   noPersonalExpenses: "No personal expenses recorded",
   personalExpenseHint: "Record a company expense you paid for yourself, with or without a receipt.",
   supplier: "Supplier",

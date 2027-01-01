@@ -74,7 +74,7 @@ export default {
   linkTitle: "Link receipt to this expense?",
   link: "Link receipt",
   linkEffect:
-    "Attach this receipt to the recorded personal expense. The expense amount and what the company owes you stay the same.",
+    "Attach this receipt to the recorded personal expense. The expense amount and what the company owes {payer} stay the same.",
   linkFailed: "The receipt link could not be confirmed. Retry this confirmation.",
   uploadFailed: "The receipt could not be uploaded. Try again.",
   alreadyLinked: "This receipt is already linked. Open it in Documents to review its link.",

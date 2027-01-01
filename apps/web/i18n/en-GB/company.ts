@@ -7,6 +7,8 @@ export default {
   companyName: "Company name",
   settingsReadOnlyNotice: "You can view company settings, but only owners can edit them.",
   lockDateReadOnlyNotice: "Only owners and accountants can change the period lock date.",
+  lockDateOpeningBalanceHint:
+    "This date is on or before your lock date ({date}). Unlock the period below to change this opening balance.",
   companyNameHint: "Use the name you want to see in your books.",
   createCompany: "Create company",
   logoUnsupportedFormat: "Choose a PNG or JPEG image.",
@@ -27,6 +29,7 @@ export default {
   noStatementsImported: "No statements imported",
   statementImportHint:
     "Connect a bank feed or import a statement CSV to see your bank transactions.",
+  statementImportHintViewer: "Bank transactions imported by your team will appear here.",
   viewTransactions: "View transactions",
   importStatement: "Import statement",
   moneyAvailable: "Money available",

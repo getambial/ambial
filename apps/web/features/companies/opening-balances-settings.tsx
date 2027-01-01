@@ -413,8 +413,14 @@ export function OpeningBalancesSettings({
     return next.id;
   }
 
+  const dlLocked = Boolean(
+    lockDate &&
+      (isDateLocked(dlDate, lockDate) ||
+        (dlBaseSnapshot.id !== null && isDateLocked(dlBaseSnapshot.asOfDate, lockDate))),
+  );
+
   async function saveDirectorLoan() {
-    if (dlPending || missingParty || !canEditDirectorLoan || dlDraftStale) return;
+    if (dlPending || missingParty || !canEditDirectorLoan || dlDraftStale || dlLocked) return;
     setDlPending(true);
     setDlError("");
     const draftKey = JSON.stringify([
@@ -666,12 +672,17 @@ export function OpeningBalancesSettings({
                   size="sm"
                   variant="primary"
                   loading={dlPending}
-                  disabled={!dlAmount.trim() || !dlDate || missingParty || dlDraftStale}
+                  disabled={!dlAmount.trim() || !dlDate || missingParty || dlDraftStale || dlLocked}
                   onClick={() => void saveDirectorLoan()}
                 >
                   {t("company.saveOpeningBalance")}
                 </Button>
               </div>
+            )}
+            {canEditDirectorLoan && dlLocked && lockDate && (
+              <p className="text-caption text-muted-foreground">
+                {t("company.lockDateOpeningBalanceHint", { date: formatDate(lockDate) })}
+              </p>
             )}
             {dlError && <Feedback tone="danger" title={dlError} />}
           </div>

@@ -3519,4 +3519,125 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     ).rejects.toMatchObject({ code: "validation" });
   });
+
+  it("normalises padded personal-expense approval keys without double-booking and rejects invalid opening-balance account kinds", async () => {
+    const companies = companyStore(db);
+    const parties = partyStore(db);
+    const personal = personalExpenseStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const cats = categoryStore(db);
+
+    const owner = await seedUser(db, "Owner Normalise", "owner-norm");
+    const co = await companies.createCompany(owner, "Normalise Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    const ownerParty = must(
+      (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
+      "owner party",
+    );
+    const officeCat = must(
+      (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+
+    // H1: Padded approval IDs must normalise identically across lock, lookup, and insert:
+    // identical padded retry AND trimmed retry return the exact same expense without double-booking!
+    const rawKey = `pe-${randomUUID()}`;
+    const paddedKey = `  ${rawKey}  `;
+    const first = await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: paddedKey,
+      supplier: "Stationer",
+      date: "2026-06-05",
+      amount: { currency: "GBP", minorUnits: "800" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Pens",
+      receiptId: null,
+      partyId: ownerParty.id,
+    });
+    const identicalPaddedRetry = await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: paddedKey,
+      supplier: "Stationer",
+      date: "2026-06-05",
+      amount: { currency: "GBP", minorUnits: "800" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Pens",
+      receiptId: null,
+      partyId: ownerParty.id,
+    });
+    const trimmedRetry = await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: rawKey,
+      supplier: "Stationer",
+      date: "2026-06-05",
+      amount: { currency: "GBP", minorUnits: "800" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Pens",
+      receiptId: null,
+      partyId: ownerParty.id,
+    });
+    expect(identicalPaddedRetry.id).toBe(first.id);
+    expect(trimmedRetry.id).toBe(first.id);
+
+    // Changed counterparty using equivalent trimmed key MUST reject with conflict!
+    await expect(
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: rawKey,
+        supplier: "Stationer",
+        date: "2026-06-05",
+        amount: { currency: "GBP", minorUnits: "800" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Pens",
+        receiptId: null,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Concurrent equivalent padded & trimmed submissions create exactly one expense!
+    const concKey = `pe-conc-${randomUUID()}`;
+    const [concA, concB] = await Promise.all([
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: ` ${concKey} `,
+        supplier: "Bookshop",
+        date: "2026-06-06",
+        amount: { currency: "GBP", minorUnits: "1200" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Reference book",
+        receiptId: null,
+        partyId: ownerParty.id,
+      }),
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: concKey,
+        supplier: "Bookshop",
+        date: "2026-06-06",
+        amount: { currency: "GBP", minorUnits: "1200" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Reference book",
+        receiptId: null,
+        partyId: ownerParty.id,
+      }),
+    ]);
+    expect(concA.id).toBe(concB.id);
+    expect(await personal.listPersonalExpenses(owner, co.id)).toHaveLength(2);
+
+    // M1: Invalid / misspelt opening-balance accountKind MUST reject with validation and create 0 rows!
+    for (const badKind of ["walet", "", null, undefined]) {
+      await expect(
+        openingBalances.saveOpeningBalance(owner, co.id, {
+          accountKind: badKind as "wallet",
+          provider: "revolut",
+          account: "Main JPY",
+          currency: "JPY",
+          amount: "320",
+          asOfDate: "2026-06-01",
+          operationId: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+    }
+    expect((await openingBalances.loadOpeningBalances(owner, co.id)).balances).toEqual([]);
+  });
 });

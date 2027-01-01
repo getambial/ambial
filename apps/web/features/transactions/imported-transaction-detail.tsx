@@ -657,7 +657,7 @@ function ImportedOtherTransactionDetail({
           </p>
         </div>
       </DetailPanel>
-      {canWriteBooks && categoryChangeReview && (
+      {canWriteBooks && !locked && categoryChangeReview && (
         <CategoryChangeDialog
           companyId={companyId}
           companyName={companyName}
@@ -671,7 +671,7 @@ function ImportedOtherTransactionDetail({
           }}
         />
       )}
-      {canWriteBooks && repaymentConfirmation && reviewingRepayment && (
+      {canWriteBooks && !locked && repaymentConfirmation && reviewingRepayment && (
         <DirectorLoanRepaymentDialog
           companyId={companyId}
           companyName={companyName}
@@ -689,7 +689,7 @@ function ImportedOtherTransactionDetail({
           }}
         />
       )}
-      {canWriteBooks && treatmentConfirmation ? (
+      {canWriteBooks && !locked && treatmentConfirmation ? (
         <BankTreatmentDialog
           companyId={companyId}
           companyName={companyName}
@@ -709,7 +709,7 @@ function ImportedOtherTransactionDetail({
           }}
         />
       ) : null}
-      {canWriteBooks && reverseTarget ? (
+      {canWriteBooks && !locked && reverseTarget ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
@@ -724,7 +724,7 @@ function ImportedOtherTransactionDetail({
           }}
         />
       ) : null}
-      {canWriteBooks && confirmationCategory && canApprove && expense ? (
+      {canWriteBooks && !locked && confirmationCategory && canApprove && expense ? (
         <ImportedExpenseDialog
           companyId={companyId}
           companyName={companyName}

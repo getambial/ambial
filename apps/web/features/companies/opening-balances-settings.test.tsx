@@ -10,11 +10,15 @@ import { InvoiceDetail } from "../invoices/invoice-detail";
 import { InvoicesScreen } from "../invoices/invoices-screen";
 import { PersonalExpenseDetail } from "../personal-expenses/personal-expense-detail";
 import { PersonalExpenseDialog } from "../personal-expenses/personal-expense-dialog";
+import { PersonalReceiptDialog } from "../personal-expenses/personal-receipt-dialog";
 import { ShellProvider } from "../shell/shell-context";
 import { BankRulesPanel } from "../transactions/bank-rules-panel";
+import { BulkDepositReview } from "../transactions/bulk-deposit-review";
 import { DirectorLoanRepaymentDialog } from "../transactions/director-loan-repayment-dialog";
 import { ImportedTransactionDetail } from "../transactions/imported-transaction-detail";
 import { TransactionTable } from "../transactions/transaction-table";
+import { TransactionsScreen } from "../transactions/transactions-screen";
+import { CompanyOverview } from "./company-overview";
 import { CompanySettings } from "./company-settings";
 import { LockDateSettings } from "./lock-date-settings";
 import { OpeningBalancesSettings } from "./opening-balances-settings";
@@ -38,13 +42,14 @@ const txActions = vi.hoisted(() => ({
   previewRepayment: vi.fn(),
   recordRepayment: vi.fn(),
   reverseRepayment: vi.fn(),
+  recordLoans: vi.fn(),
 }));
 vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
   recordExpenseAction: vi.fn(),
   recordExpensesAction: vi.fn(),
   changeExpenseCategoriesAction: vi.fn(),
   recordDirectorLoanAction: vi.fn(),
-  recordDirectorLoansAction: vi.fn(),
+  recordDirectorLoansAction: txActions.recordLoans,
   previewDirectorLoanRepaymentAction: txActions.previewRepayment,
   recordDirectorLoanRepaymentAction: txActions.recordRepayment,
   reverseDirectorLoanRepaymentAction: txActions.reverseRepayment,
@@ -1038,6 +1043,12 @@ it("gates BankAccountsScreen, CompanySettings and LockDateSettings by role permi
   fireEvent.change(screen.getByLabelText("Business purpose"), { target: { value: "Supplies" } });
   fireEvent.click(screen.getByRole("button", { name: "Review expense" }));
   expect(screen.getAllByText(/Alice/i).length).toBeGreaterThan(0);
+  // Check consent FIRST so we prove archival itself disables the Record button (not missing consent!)
+  const peConsent = screen.getByRole("checkbox") as HTMLInputElement;
+  fireEvent.click(peConsent);
+  expect(
+    (screen.getByRole("button", { name: "Record expense" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
   // Archive Alice while confirmation screen is open -> MUST still identify Alice (never "You, from personal funds") & disable Record!
   peView.rerender(renderPersonalDialog([{ ...aliceUnlinked, archived: true }, bobUnlinked]));
   expect(screen.getByText(/selected director is no longer active/i)).toBeTruthy();
@@ -1046,4 +1057,300 @@ it("gates BankAccountsScreen, CompanySettings and LockDateSettings by role permi
   expect(
     (screen.getByRole("button", { name: "Record expense" }) as HTMLButtonElement).disabled,
   ).toBe(true);
+});
+
+it("closes open reversal dialogs when a period lock covers the transaction and disables locked director-loan opening saves", () => {
+  txActions.reverseRepayment.mockReset();
+  const repaymentRow = {
+    id: "tx-rep-lock",
+    transactionId: "bank-rep-lock",
+    evidenceHash: "hash-rep-lock",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "TRANSFER",
+    completedDate: "2026-04-10",
+    description: "Loan repayment",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "-5000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "95000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: null,
+    expenseCategoryName: null,
+    expenseDescription: null,
+    expenseAmount: null,
+    reviewable: false,
+    directorLoanRepayment: true,
+    directorLoanRepaymentId: "rep-rec-lock",
+    directorLoanRepaymentPartyName: "Alice",
+  };
+  const renderTx = (lockDate: string | null) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <ImportedTransactionDetail
+        companyId="studio"
+        companyName="Example Studio"
+        row={repaymentRow}
+        categories={[{ id: "office", name: "Office" }]}
+        receipts={[]}
+        onClose={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const view = render(renderTx(null));
+  fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  // Apply period lock covering 2026-04-10 -> active reversal dialog closes immediately!
+  view.rerender(renderTx("2026-04-30"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(txActions.reverseRepayment).not.toHaveBeenCalled();
+
+  // Director-loan opening balance editor disables Save when the opening date is locked!
+  cleanup();
+  render(
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate: "2026-04-30" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [
+          {
+            id: "party-alice",
+            companyId: "studio",
+            kind: "director",
+            displayName: "Alice",
+            linkedUserId: "user-owner",
+            archived: false,
+            createdAt: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+      }}
+    >
+      <OpeningBalancesSettings
+        data={{
+          wallets: [],
+          balances: [
+            {
+              id: "ob-dl-locked",
+              accountKind: "director-loan",
+              payerUserId: "user-owner",
+              partyId: "party-alice",
+              partyName: "Alice",
+              currency: "GBP",
+              amount: { currency: "GBP", minorUnits: "10000" },
+              asOfDate: "2026-04-15",
+              revision: 1,
+            },
+          ],
+        }}
+        supportsDirectorLoan={true}
+      />
+    </ShellProvider>,
+  );
+  expect((screen.getByRole("button", { name: "Save balance" }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+});
+
+it("hides Overview and empty Transactions import CTAs for viewers, identifies the recorded payer on PersonalReceiptDialog, and blocks archived BulkDepositReview confirmations", () => {
+  const viewerShell = {
+    company: { ...company, role: "viewer" as const },
+    companies: [company],
+    email: "viewer@example.test",
+    currentUserId: "user-viewer",
+    parties: [],
+  };
+
+  // L1: CompanyOverview (empty & populated) hides Import statement for viewers
+  const overviewView = render(
+    <ShellProvider value={viewerShell}>
+      <CompanyOverview
+        summaries={[]}
+        wallets={[]}
+        performance={[]}
+        pendingReviewCount={0}
+        overdue={[]}
+        events={[]}
+        asOf="2026-04-30"
+      />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "Import statement" })).toBeNull();
+  expect(
+    screen.getByText("Bank transactions imported by your team will appear here."),
+  ).toBeTruthy();
+
+  overviewView.rerender(
+    <ShellProvider value={viewerShell}>
+      <CompanyOverview
+        summaries={[]}
+        wallets={[
+          {
+            provider: "revolut",
+            account: "Main GBP",
+            currency: "GBP",
+            rowCount: 3,
+            earliestDate: "2026-04-01",
+            latestDate: "2026-04-10",
+            latestBalance: { currency: "GBP", minorUnits: "10000" },
+            latestBalanceSource: "statement",
+          },
+        ]}
+        performance={[]}
+        pendingReviewCount={0}
+        overdue={[]}
+        events={[]}
+        asOf="2026-04-30"
+      />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "Import statement" })).toBeNull();
+
+  // L1: Empty TransactionsScreen hides Import statement for viewers
+  cleanup();
+  window.history.replaceState(null, "", "/app/companies/studio/transactions");
+  render(
+    <ShellProvider value={viewerShell}>
+      <TransactionsScreen companyId="studio" transactions={[]} categories={[]} />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "Import statement" })).toBeNull();
+  expect(
+    screen.getByText("Bank transactions imported by your team will appear here."),
+  ).toBeTruthy();
+
+  // L2: PersonalReceiptDialog identifies the recorded payer (Alice) instead of "you"
+  cleanup();
+  render(
+    <PersonalReceiptDialog
+      companyId="studio"
+      mode="link"
+      expense={{
+        id: "pe-alice",
+        supplier: "Cloud Host",
+        date: "2026-04-10",
+        amount: { currency: "GBP", minorUnits: "5000" },
+        category: "office",
+        categoryName: "Office",
+        purpose: "Hosting",
+        partyId: "party-alice",
+        paidByName: "Alice",
+        reversal: null,
+      }}
+      receipt={{
+        id: "rec-alice",
+        fileName: "host.pdf",
+        contentType: "application/pdf",
+        uploadedAt: "2026-04-10T10:00:00.000Z",
+        transactionId: null,
+        personalExpenseId: null,
+        extracted: null,
+      }}
+      onClose={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("Paid by")).toBeTruthy();
+  expect(screen.getByText("Alice")).toBeTruthy();
+  expect(screen.getByText(/what the company owes Alice stay the same/i)).toBeTruthy();
+
+  // L3: BulkDepositReview preserves payer identity & disables confirmed submission if payer is archived
+  cleanup();
+  txActions.recordLoans.mockReset();
+  const aliceDir: CompanyParty = {
+    id: "party-alice",
+    companyId: "studio",
+    kind: "director",
+    displayName: "Alice",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const bobDir: CompanyParty = {
+    id: "party-bob",
+    companyId: "studio",
+    kind: "director",
+    displayName: "Bob",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const depositRow = {
+    id: "tx-dep-1",
+    transactionId: "bank-dep-1",
+    evidenceHash: "hash-dep-1",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "TOPUP",
+    completedDate: "2026-04-10",
+    description: "Director funding",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "25000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "25000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "25000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "125000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: null,
+    expenseCategoryName: null,
+    expenseDescription: null,
+    expenseAmount: null,
+    reviewable: false,
+    paymentEligible: true,
+    directorLoan: false,
+    matchedInvoice: null,
+  };
+  const renderBulkDeposits = (parties: CompanyParty[]) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties,
+      }}
+    >
+      <BulkDepositReview
+        rows={[depositRow]}
+        onRecorded={vi.fn()}
+        onClose={vi.fn()}
+        onBack={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const bulkView = render(renderBulkDeposits([aliceDir, bobDir]));
+  fireEvent.change(screen.getByLabelText("Where did these deposits come from?"), {
+    target: { value: "personal" },
+  });
+  fireEvent.change(screen.getByLabelText("Director"), { target: { value: "party-alice" } });
+  fireEvent.click(screen.getByRole("button", { name: /Review 1 deposit/i }));
+  const consentBox = screen.getByRole("checkbox") as HTMLInputElement;
+  fireEvent.click(consentBox);
+  const recordBtn = screen.getByRole("button", { name: /Record/i }) as HTMLButtonElement;
+  expect(recordBtn.disabled).toBe(false);
+
+  // Archive Alice while bulk confirmation dialog is open with consent already checked ->
+  // MUST keep Alice visible, disable submission, and NOT invoke recordDirectorLoansAction!
+  bulkView.rerender(renderBulkDeposits([{ ...aliceDir, archived: true }, bobDir]));
+  expect(screen.getAllByText(/selected director is no longer active/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Alice/i).length).toBeGreaterThan(0);
+  expect((screen.getByRole("button", { name: /Record/i }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Record/i }));
+  expect(txActions.recordLoans).not.toHaveBeenCalled();
 });

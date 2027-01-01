@@ -246,7 +246,7 @@ export function PersonalExpenseDetail({
           </DetailSection>
         )}
       </DetailPanel>
-      {canWriteBooks && reversing && !expense.reversal && (
+      {canWriteBooks && !locked && reversing && !expense.reversal && (
         <ReverseExpenseDialog
           expense={expense}
           onClose={() => setReversing(false)}

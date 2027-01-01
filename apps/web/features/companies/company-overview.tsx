@@ -10,6 +10,7 @@ import { MoneyAmount } from "@/components/money/money-amount";
 import { Badge, ButtonLink, Card, CardHeader, CardTitle, PageHeader } from "@/components/ui";
 import { walletHref } from "@/features/bank-accounts/wallet-table";
 import { useCompany, useShell } from "@/features/shell/shell-context";
+import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import { CompanyPage } from "@/features/shell/company-page";
 import type { CompanyReport } from "@/lib/reports";
@@ -36,7 +37,8 @@ export function CompanyOverview({
   asOf: string;
 }) {
   const { path, companyId } = useCompany();
-  const { pendingReviewCount: totalPending = 0 } = useShell();
+  const { pendingReviewCount: totalPending = 0, capabilities } = useShell();
+  const canWriteBooks = hasCompanyPermission(capabilities.role, "bookkeeping.write");
   const total = wallets.reduce((count, wallet) => count + wallet.rowCount, 0);
   const reviewCount = Math.max(totalPending, pendingReviewCount);
   return (
@@ -44,7 +46,7 @@ export function CompanyOverview({
       <PageHeader
         title={t("company.overview")}
         actions={
-          total ? (
+          total && canWriteBooks ? (
             <ButtonLink
               href={path("/bank-accounts/import")}
               size="sm"
@@ -69,7 +71,9 @@ export function CompanyOverview({
             <p className="mt-1 max-w-[64ch] text-caption text-muted-foreground">
               {total
                 ? t("company.walletCount", { count: wallets.length })
-                : t("company.statementImportHint")}
+                : canWriteBooks
+                  ? t("company.statementImportHint")
+                  : t("company.statementImportHintViewer")}
             </p>
           </div>
           {reviewCount > 0 ? (
@@ -88,7 +92,7 @@ export function CompanyOverview({
             >
               {t("company.viewTransactions")}
             </ButtonLink>
-          ) : (
+          ) : canWriteBooks ? (
             <ButtonLink
               href={path("/bank-accounts/import")}
               variant="primary"
@@ -96,7 +100,7 @@ export function CompanyOverview({
             >
               {t("company.importStatement")}
             </ButtonLink>
-          )}
+          ) : null}
         </div>
         <section aria-labelledby="money-available-heading">
           <h2 id="money-available-heading" className="mb-3 text-body font-medium text-foreground">

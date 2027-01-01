@@ -220,7 +220,10 @@ export function openingBalanceStore(database: Pool) {
       input: SaveOpeningBalanceInput,
     ): Promise<OpeningBalance> {
       return write(userId, companyId, "settings.manage", async (client) => {
-        if (!input || !isCurrency(input.currency)) {
+        if (!input || (input.accountKind !== "wallet" && input.accountKind !== "director-loan")) {
+          throw new OpeningBalanceError("validation", t("server.openingAccountKindInvalid"));
+        }
+        if (!isCurrency(input.currency)) {
           throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
         }
         if (!validDate(input.asOfDate)) {

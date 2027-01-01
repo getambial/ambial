@@ -482,16 +482,22 @@ export function TransactionsScreen({
               <EmptyState
                 className="rounded-lg border border-border"
                 title={t("transactions.noTransactionsImported")}
-                description={t("transactions.importStatementHelp")}
+                description={
+                  canWriteBooks
+                    ? t("transactions.importStatementHelp")
+                    : t("transactions.importStatementHelpViewer")
+                }
                 icon={<Upload />}
                 action={
-                  <ButtonLink
-                    href={`${base}/bank-accounts/import`}
-                    variant="primary"
-                    leadingIcon={<Upload />}
-                  >
-                    {t("transactions.importStatement")}
-                  </ButtonLink>
+                  canWriteBooks ? (
+                    <ButtonLink
+                      href={`${base}/bank-accounts/import`}
+                      variant="primary"
+                      leadingIcon={<Upload />}
+                    >
+                      {t("transactions.importStatement")}
+                    </ButtonLink>
+                  ) : undefined
                 }
               />
             ) : period !== null &&

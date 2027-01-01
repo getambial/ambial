@@ -626,7 +626,7 @@ export function ImportedPaymentDetail({
           </p>
         </DetailSection>
       </DetailPanel>
-      {canWriteBooks && confirmation && !matched && !directorLoan && (
+      {canWriteBooks && !locked && confirmation && !matched && !directorLoan && (
         <PaymentMatchDialog
           companyId={companyId}
           companyName={companyName}
@@ -647,7 +647,7 @@ export function ImportedPaymentDetail({
           }}
         />
       )}
-      {canWriteBooks && treatmentConfirmation ? (
+      {canWriteBooks && !locked && treatmentConfirmation ? (
         <BankTreatmentDialog
           companyId={companyId}
           companyName={companyName}
@@ -668,7 +668,7 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {canWriteBooks && stripeConfirmation ? (
+      {canWriteBooks && !locked && stripeConfirmation ? (
         <StripePayoutMatchDialog
           companyId={companyId}
           companyName={companyName}
@@ -688,7 +688,7 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {canWriteBooks && reverseTarget ? (
+      {canWriteBooks && !locked && reverseTarget ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
@@ -704,24 +704,29 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {canWriteBooks && loanConfirmation && canRecordLoan && !matched && !directorLoan && (
-        <DirectorLoanDialog
-          companyId={companyId}
-          companyName={companyName}
-          row={row}
-          onClose={() => setLoanConfirmation(false)}
-          onRecorded={() => {
-            setLocalLoan(true);
-            setLoanConfirmation(false);
-            router.refresh();
-            onCompleted?.();
-          }}
-          onStale={() => {
-            setLoanConfirmation(false);
-            router.refresh();
-          }}
-        />
-      )}
+      {canWriteBooks &&
+        !locked &&
+        loanConfirmation &&
+        canRecordLoan &&
+        !matched &&
+        !directorLoan && (
+          <DirectorLoanDialog
+            companyId={companyId}
+            companyName={companyName}
+            row={row}
+            onClose={() => setLoanConfirmation(false)}
+            onRecorded={() => {
+              setLocalLoan(true);
+              setLoanConfirmation(false);
+              router.refresh();
+              onCompleted?.();
+            }}
+            onStale={() => {
+              setLoanConfirmation(false);
+              router.refresh();
+            }}
+          />
+        )}
     </>
   );
 }

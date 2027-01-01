@@ -163,7 +163,7 @@ export function personalExpenseStore(
             party.linkedUserId,
             party.id,
             userId,
-            input.approvalId,
+            approvalId,
             hash,
             details.supplier,
             details.date,

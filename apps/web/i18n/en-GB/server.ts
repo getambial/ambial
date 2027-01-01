@@ -210,4 +210,5 @@ export default {
   paymentMatchApprovalAlreadyReversed:
     "This invoice payment match has already been reversed. Reload and review the transaction again.",
   openingOperationRequired: "Refresh your settings and save this opening balance again.",
+  openingAccountKindInvalid: "Choose a valid opening balance account type.",
 } as const;
