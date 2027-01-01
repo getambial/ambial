@@ -9,6 +9,7 @@ import {
 } from "@ambial/core/money";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
+import { isKnownIso4217Currency } from "../../../lib/currencies";
 import type {
   CsvColumnMapping,
   CsvDateFormat,
@@ -191,51 +192,92 @@ const LOWERCASE_ENGLISH_COLLISIONS = new Set([
   "TRY",
 ]);
 
-// Supplemental ISO 4217 fund/metal/special/recent codes omitted by some Intl runtime tables.
-const EXTRA_ISO_4217_CODES = [
+// Special/fund ISO 4217 header codes recognised in CSV headers in addition to active circulating codes.
+const EXTRA_HEADER_ISO_CODES = new Set([
   "BOV",
   "CHE",
   "CHW",
-  "CLF",
   "COU",
   "MXV",
-  "SLE",
   "USN",
   "UYI",
   "UYW",
-  "VED",
-  "XAG",
-  "XAU",
   "XBA",
   "XBB",
   "XBC",
   "XBD",
-  "XDR",
   "XPD",
   "XPT",
   "XSU",
   "XTS",
   "XUA",
   "XXX",
-  "ZWG",
-];
-
-const ISO_CURRENCY_CODES: ReadonlySet<string> = (() => {
-  const codes = new Set<string>(EXTRA_ISO_4217_CODES);
-  if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
-    try {
-      for (const code of Intl.supportedValuesOf("currency")) {
-        codes.add(code.toUpperCase());
-      }
-    } catch {
-      // Fallback to supplemental + kernel codes
-    }
-  }
-  return codes;
-})();
+]);
 
 function isIsoCurrencyCode(code: string): boolean {
-  return isCurrency(code) || ISO_CURRENCY_CODES.has(code);
+  const upper = code.trim().toUpperCase();
+  return isKnownIso4217Currency(upper) || EXTRA_HEADER_ISO_CODES.has(upper);
+}
+
+const SYMBOL_ALLOWED_CURRENCIES: Readonly<Record<string, ReadonlySet<Currency>>> = {
+  "£": new Set<Currency>(["GBP"]),
+  "€": new Set<Currency>(["EUR"]),
+  "¥": new Set<Currency>(["JPY", "CNY"]),
+  $: new Set<Currency>([
+    "USD",
+    "CAD",
+    "AUD",
+    "NZD",
+    "SGD",
+    "HKD",
+    "MXN",
+    "BRL",
+    "CLP",
+    "COP",
+    "ARS",
+    "TWD",
+  ]),
+};
+
+const UNAMBIGUOUS_SYMBOL_CURRENCY: Readonly<Record<string, Currency>> = {
+  "£": "GBP",
+  "€": "EUR",
+};
+
+const OPTIONAL_STRICT_TIME =
+  /^(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/;
+
+function parseStrictValutaDate(
+  raw: string,
+  format: "iso" | "eu-dot" | "uk" | "us" | "named",
+): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  if (format === "iso") {
+    const m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(.*)$/.exec(value);
+    if (!m || !OPTIONAL_STRICT_TIME.test(m[4] ?? "")) return null;
+    return validCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+  if (format === "eu-dot") {
+    const m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})(.*)$/.exec(value);
+    if (!m || !OPTIONAL_STRICT_TIME.test(m[4] ?? "")) return null;
+    return validCalendarDate(Number(m[3]), Number(m[2]), Number(m[1]));
+  }
+  if (format === "uk" || format === "us") {
+    const m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(.*)$/.exec(value);
+    if (!m || !OPTIONAL_STRICT_TIME.test(m[4] ?? "")) return null;
+    const first = Number(m[1]);
+    const second = Number(m[2]);
+    const year = Number(m[3]);
+    return format === "uk"
+      ? validCalendarDate(year, second, first)
+      : validCalendarDate(year, first, second);
+  }
+  const named = /^(\d{1,2})[\s-]+([A-Za-z]{3})[a-z]*[\s-]+(\d{4})$/.exec(value);
+  if (!named?.[2]) return null;
+  const month = monthNames[named[2].toLowerCase()];
+  if (!month) return null;
+  return validCalendarDate(Number(named[3]), Number(month), Number(named[1]));
 }
 
 function headerCurrencyCodes(header: string): string[] {
@@ -266,14 +308,17 @@ function looksLikeDateColumnValues(rows: string[][], colIdx: number): boolean {
     if (value) values.push(value);
   }
   if (values.length === 0) return false;
-  // Require every non-empty value to parse under a single consistent calendar date format so
-  // mixed/malformed Valuta columns (e.g. "EUR" alongside "US dollars" or "02.04.2026") are never
-  // discarded as harmless value dates.
-  const formats: CsvDateFormat[] = ["iso", "eu-dot", "uk", "us"];
-  return formats.some((fmt) => {
-    const slash = fmt === "us" ? "us" : "uk";
-    return values.every((value) => parseDateValue(value, fmt, slash) !== null);
-  });
+  // Require every non-empty value to parse under ONE strict calendar date format (with only a
+  // valid optional wall-clock time suffix) so mixed formats or currency-suffixed dates like
+  // "2026-03-01 EUR" are never silently discarded as harmless value dates.
+  const formats: ReadonlyArray<"iso" | "eu-dot" | "uk" | "us" | "named"> = [
+    "iso",
+    "eu-dot",
+    "uk",
+    "us",
+    "named",
+  ];
+  return formats.some((fmt) => values.every((value) => parseStrictValutaDate(value, fmt) !== null));
 }
 
 function currencyColumnIndices(
@@ -301,6 +346,7 @@ function detectCurrencySuggestion(
   headers: string[],
   rows: string[][],
   dateColumnIndex = -1,
+  monetaryColumnIndices: readonly number[] = [],
 ): { currency?: Currency; currencyColumn?: string } {
   const currencyCols = currencyColumnIndices(headers, rows, dateColumnIndex);
   if (currencyCols.length > 0) {
@@ -338,10 +384,37 @@ function detectCurrencySuggestion(
     return only && isCurrency(only) ? { currency: only } : {};
   }
   if (headerCurrencies.size > 1) return {};
+
+  // Inspect explicit currency symbols in monetary columns before falling back to GBP so euro,
+  // yen, or dollar statements are never suggested as GBP.
+  if (monetaryColumnIndices.length > 0) {
+    const symbols = new Set<string>();
+    let sawMalformedSymbol = false;
+    for (const row of rows) {
+      for (const idx of monetaryColumnIndices) {
+        const raw = (row[idx] ?? "").trim();
+        if (!raw) continue;
+        const stripped = stripMoneyDecorators(raw);
+        if (!stripped) {
+          if (/[£€$¥]/.test(raw)) sawMalformedSymbol = true;
+          continue;
+        }
+        if (stripped.symbol) symbols.add(stripped.symbol);
+      }
+    }
+    if (sawMalformedSymbol || symbols.size > 1) return {};
+    if (symbols.size === 1) {
+      const onlySymbol = [...symbols][0];
+      const unambiguous = onlySymbol ? UNAMBIGUOUS_SYMBOL_CURRENCY[onlySymbol] : undefined;
+      return unambiguous ? { currency: unambiguous } : {};
+    }
+  }
   return { currency: "GBP" };
 }
 
-function stripMoneyDecorators(raw: string): { core: string; negative: boolean } | null {
+function stripMoneyDecorators(
+  raw: string,
+): { core: string; negative: boolean; symbol: string | null } | null {
   let value = raw.trim();
   if (!value) return null;
   let negative = false;
@@ -351,8 +424,20 @@ function stripMoneyDecorators(raw: string): { core: string; negative: boolean } 
     negative = true;
     value = value.slice(1, -1).trim();
   }
-  // Strip known leading/trailing currency symbols (without stripping arbitrary letters).
-  value = value.replace(/^[£€$¥\s]+/, "").replace(/[£€$¥\s]+$/, "");
+  const foundSymbols = new Set<string>();
+  const stripEdgeSymbols = (input: string): string => {
+    const leading = /^[£€$¥\s]+/.exec(input)?.[0] ?? "";
+    for (const ch of leading) {
+      if (ch === "£" || ch === "€" || ch === "$" || ch === "¥") foundSymbols.add(ch);
+    }
+    const withoutLeading = input.slice(leading.length);
+    const trailing = /[£€$¥\s]+$/.exec(withoutLeading)?.[0] ?? "";
+    for (const ch of trailing) {
+      if (ch === "£" || ch === "€" || ch === "$" || ch === "¥") foundSymbols.add(ch);
+    }
+    return withoutLeading.slice(0, withoutLeading.length - trailing.length);
+  };
+  value = stripEdgeSymbols(value);
   let hasLeadingSign = false;
   if (value.startsWith("+")) {
     if (hasParens) return null;
@@ -373,9 +458,9 @@ function stripMoneyDecorators(raw: string): { core: string; negative: boolean } 
     value = value.slice(0, -1).trim();
   }
   // Strip currency symbol if placed between sign and digits (e.g. "-£48.50" or "-€ 1.234,56").
-  value = value.replace(/^[£€$¥\s]+/, "").replace(/[£€$¥\s]+$/, "");
-  if (!value) return null;
-  return { core: value, negative };
+  value = stripEdgeSymbols(value);
+  if (!value || foundSymbols.size > 1) return null;
+  return { core: value, negative, symbol: [...foundSymbols][0] ?? null };
 }
 
 type NumberFormatEvidence = "dot" | "comma" | "ambiguous-3" | "none";
@@ -550,7 +635,19 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
 
   const useSplit = Boolean(debitColumn && creditColumn && !amountColumn);
   const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
-  const currencySuggestion = detectCurrencySuggestion(headers, rows.slice(1), dateColIdx);
+  const monetaryColumnIndices = [
+    ...(useSplit ? [debitColumn, creditColumn] : [amountColumn, debitColumn, creditColumn]),
+    balanceColumn,
+  ]
+    .filter((name): name is string => Boolean(name))
+    .map((name) => headers.indexOf(name))
+    .filter((idx) => idx >= 0);
+  const currencySuggestion = detectCurrencySuggestion(
+    headers,
+    rows.slice(1),
+    dateColIdx,
+    monetaryColumnIndices,
+  );
   const sampleDates =
     dateColIdx >= 0 ? sampleRows.map((row) => (row[dateColIdx] ?? "").trim()).filter(Boolean) : [];
   const allEuDotDates =
@@ -656,10 +753,13 @@ function parseDateValue(
  * Strips currency symbols, spaces, thousands separators, and accounting parentheses / trailing minus
  * before delegating to `@ambial/core/money`'s exact integer `parseMoney`.
  */
-function cleanMoneyString(raw: string, format: "dot" | "comma"): string | null {
+function cleanMoneyString(raw: string, format: "dot" | "comma", currency: Currency): string | null {
   const stripped = stripMoneyDecorators(raw);
   if (!stripped) return null;
-  const { core, negative } = stripped;
+  const { core, negative, symbol } = stripped;
+  if (symbol && !SYMBOL_ALLOWED_CURRENCIES[symbol]?.has(currency)) {
+    return null;
+  }
   let normalized: string | null = null;
 
   if (format === "dot") {
@@ -685,7 +785,7 @@ function cleanMoneyString(raw: string, format: "dot" | "comma"): string | null {
 }
 
 function parseExactMoney(raw: string, currency: Currency, format: "dot" | "comma"): Money | null {
-  const cleaned = cleanMoneyString(raw, format);
+  const cleaned = cleanMoneyString(raw, format, currency);
   if (!cleaned) return null;
   try {
     return parseMoney(cleaned, currency);

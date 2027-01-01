@@ -32,6 +32,32 @@ import type {
 } from "@/lib/opening-balances";
 import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
 import { isDateLocked } from "@/lib/period-locks";
+import { statementProviderLabel } from "@/lib/provider-label";
+
+export function formatOpeningWalletSubtitle(
+  wallet: SuggestedWalletOpening,
+  duplicateName: boolean,
+): string | null {
+  const sources = wallet.sources ?? [];
+  const sourceSummary =
+    sources.length > 1
+      ? sources.map((src) => `${statementProviderLabel(src.provider)}: ${src.account}`).join(", ")
+      : sources[0]
+        ? `${statementProviderLabel(sources[0].provider)} · ${sources[0].account}`
+        : `${statementProviderLabel(wallet.provider)} · ${wallet.account}`;
+  const parts: string[] = [];
+  if (
+    duplicateName ||
+    sources.length > 1 ||
+    (sources[0] && sources[0].account !== wallet.account)
+  ) {
+    parts.push(sourceSummary);
+  }
+  if (!wallet.impliedOpening && duplicateName) {
+    parts.push(`First transaction ${formatDate(wallet.earliestDate)}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 function previousDay(isoDate: string): string {
   const date = new Date(`${isoDate}T00:00:00Z`);
@@ -254,6 +280,7 @@ function directorTargetKey(partyId: string | undefined, currency: Currency): str
 function WalletOpeningRow({
   companyId,
   wallet,
+  duplicateName = false,
   saved,
   snapshotVersion,
   lockDate,
@@ -263,6 +290,7 @@ function WalletOpeningRow({
 }: {
   companyId: string;
   wallet: SuggestedWalletOpening;
+  duplicateName?: boolean;
   saved?: Extract<OpeningBalance, { accountKind: "wallet" }>;
   snapshotVersion?: number;
   lockDate: string | null;
@@ -449,6 +477,12 @@ function WalletOpeningRow({
           <p className="text-body font-medium text-foreground">
             {wallet.account} · {wallet.currency}
           </p>
+          {(() => {
+            const subtitle = formatOpeningWalletSubtitle(wallet, duplicateName);
+            return subtitle ? (
+              <p className="text-caption text-muted-foreground">{subtitle}</p>
+            ) : null;
+          })()}
           {wallet.impliedOpening && (
             <p className="text-caption text-muted-foreground">
               {rich("company.openingImplied", {
@@ -856,30 +890,42 @@ export function OpeningBalancesSettings({
         <div className="grid gap-3">
           <h3 className="text-body font-medium">{t("company.walletOpeningBalances")}</h3>
           {effectiveData.wallets.length > 0 ? (
-            effectiveData.wallets.map((wallet) => {
-              const saved = walletBalances.find((item) =>
-                wallet.walletId && item.walletId
-                  ? item.walletId === wallet.walletId
-                  : !wallet.walletId &&
-                    !item.walletId &&
-                    item.provider === wallet.provider &&
-                    item.account === wallet.account &&
-                    item.currency === wallet.currency,
-              );
-              return (
-                <WalletOpeningRow
-                  key={wallet.walletId ?? `${wallet.provider}:${wallet.account}:${wallet.currency}`}
-                  companyId={companyId}
-                  wallet={wallet}
-                  saved={saved}
-                  snapshotVersion={effectiveData.snapshotVersion}
-                  lockDate={lockDate}
-                  canEdit={canManageOpeningBalances}
-                  onChanged={setNotice}
-                  onSnapshotVersion={recordSnapshotVersion}
-                />
-              );
-            })
+            (() => {
+              const nameCurrencyCounts = new Map<string, number>();
+              for (const w of effectiveData.wallets) {
+                const k = `${w.account}\0${w.currency}`;
+                nameCurrencyCounts.set(k, (nameCurrencyCounts.get(k) ?? 0) + 1);
+              }
+              return effectiveData.wallets.map((wallet) => {
+                const saved = walletBalances.find((item) =>
+                  wallet.walletId && item.walletId
+                    ? item.walletId === wallet.walletId
+                    : !wallet.walletId &&
+                      !item.walletId &&
+                      item.provider === wallet.provider &&
+                      item.account === wallet.account &&
+                      item.currency === wallet.currency,
+                );
+                const duplicateName =
+                  (nameCurrencyCounts.get(`${wallet.account}\0${wallet.currency}`) ?? 0) > 1;
+                return (
+                  <WalletOpeningRow
+                    key={
+                      wallet.walletId ?? `${wallet.provider}:${wallet.account}:${wallet.currency}`
+                    }
+                    companyId={companyId}
+                    wallet={wallet}
+                    duplicateName={duplicateName}
+                    saved={saved}
+                    snapshotVersion={effectiveData.snapshotVersion}
+                    lockDate={lockDate}
+                    canEdit={canManageOpeningBalances}
+                    onChanged={setNotice}
+                    onSnapshotVersion={recordSnapshotVersion}
+                  />
+                );
+              });
+            })()
           ) : (
             <p className="text-caption text-muted-foreground">{t("company.noWalletsForOpening")}</p>
           )}

@@ -198,17 +198,19 @@ export async function balanceSheetRecords(
            c.status <> 'disconnected'
            OR (c.disconnected_at IS NOT NULL AND (c.disconnected_at AT TIME ZONE 'UTC')::date > $2::date)
          )
-         AND (
-           a.removed_at IS NULL
-           OR (a.removed_at AT TIME ZONE 'UTC')::date > $2::date
+         AND EXISTS (
+           SELECT 1 FROM bank_connection_account_period p
+           WHERE p.company_id = a.company_id
+             AND p.account_id = a.id
+             AND (p.active_from AT TIME ZONE 'UTC')::date <= $2::date
+             AND (p.active_until IS NULL OR (p.active_until AT TIME ZONE 'UTC')::date > $2::date)
          )
-         AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
        ORDER BY coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency),
                 a.created_at DESC, a.id DESC
      ),
      -- Per-source observation coverage as of the reporting date: an older observed feed linked to
      -- the same durable wallet must never conceal a replacement feed that was active on $2 without
-     -- an observation by $2, even if that replacement feed is later disconnected or removed.
+     -- an observation by $2, even if that replacement feed is later disconnected, removed, or rediscovered.
      unobserved_active_accounts AS (
        SELECT DISTINCT
          coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
@@ -226,11 +228,13 @@ export async function balanceSheetRecords(
            c.status <> 'disconnected'
            OR (c.disconnected_at IS NOT NULL AND (c.disconnected_at AT TIME ZONE 'UTC')::date > $2::date)
          )
-         AND (
-           a.removed_at IS NULL
-           OR (a.removed_at AT TIME ZONE 'UTC')::date > $2::date
+         AND EXISTS (
+           SELECT 1 FROM bank_connection_account_period p
+           WHERE p.company_id = a.company_id
+             AND p.account_id = a.id
+             AND (p.active_from AT TIME ZONE 'UTC')::date <= $2::date
+             AND (p.active_until IS NULL OR (p.active_until AT TIME ZONE 'UTC')::date > $2::date)
          )
-         AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
          AND NOT EXISTS (
            SELECT 1 FROM bank_account_balance_observation o
            WHERE o.company_id = a.company_id

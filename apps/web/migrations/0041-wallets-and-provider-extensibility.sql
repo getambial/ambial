@@ -100,3 +100,69 @@ INSERT INTO wallet_source (company_id, wallet_id, provider, account_name, curren
 SELECT company_id, wallet_id, provider, account_name, currency
 FROM prepared
 ON CONFLICT (company_id, provider, account_name, currency) DO NOTHING;
+
+-- 4. Preserve historical active intervals for synced bank accounts across removal and rediscovery
+--    so historical Balance Sheet coverage on dates inside a removal gap is never rewritten.
+ALTER TABLE bank_connection_account
+  ADD COLUMN IF NOT EXISTS last_discovered_at timestamptz;
+
+UPDATE bank_connection_account
+SET last_discovered_at = created_at
+WHERE last_discovered_at IS NULL;
+
+CREATE TABLE bank_connection_account_period (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  company_id text NOT NULL,
+  account_id text NOT NULL,
+  active_from timestamptz NOT NULL,
+  active_until timestamptz,
+  CHECK (active_until IS NULL OR active_until >= active_from),
+  FOREIGN KEY (company_id, account_id) REFERENCES bank_connection_account(company_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX bank_connection_account_period_lookup_idx
+  ON bank_connection_account_period(company_id, account_id, active_from);
+
+INSERT INTO bank_connection_account_period (company_id, account_id, active_from, active_until)
+SELECT company_id, id, created_at, removed_at
+FROM bank_connection_account;
+
+CREATE OR REPLACE FUNCTION record_bank_connection_account_period()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  reopen_at timestamptz;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO bank_connection_account_period (company_id, account_id, active_from, active_until)
+    VALUES (NEW.company_id, NEW.id, NEW.created_at, NEW.removed_at);
+    RETURN NEW;
+  END IF;
+
+  IF OLD.removed_at IS NULL AND NEW.removed_at IS NOT NULL THEN
+    UPDATE bank_connection_account_period
+    SET active_until = greatest(active_from, NEW.removed_at)
+    WHERE company_id = NEW.company_id
+      AND account_id = NEW.id
+      AND active_until IS NULL;
+  ELSIF OLD.removed_at IS NOT NULL AND NEW.removed_at IS NULL THEN
+    reopen_at := CASE
+      WHEN NEW.last_discovered_at IS NOT NULL
+        AND NEW.last_discovered_at IS DISTINCT FROM OLD.last_discovered_at
+        AND NEW.last_discovered_at >= OLD.removed_at
+      THEN NEW.last_discovered_at
+      ELSE greatest(OLD.removed_at, CURRENT_TIMESTAMP)
+    END;
+    INSERT INTO bank_connection_account_period (company_id, account_id, active_from, active_until)
+    VALUES (NEW.company_id, NEW.id, reopen_at, NULL);
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER bank_connection_account_period_sync
+AFTER INSERT OR UPDATE OF removed_at ON bank_connection_account
+FOR EACH ROW
+EXECUTE FUNCTION record_bank_connection_account_period();

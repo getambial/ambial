@@ -736,78 +736,43 @@ describe("Stripe API connector", () => {
         latestBalanceAt: null,
       }),
     ]);
+  });
 
-    // Malformed empty `{}` balance response without available/pending arrays must NOT synthesise 0n
-    const malformedBalanceFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes("/balance")) {
-        return jsonResponse({});
-      }
-      return jsonResponse({ id: "acct_malformed" });
-    });
-    const malformedDiscovered = await stripeConnector.validateAndDiscover(
-      { token: "rk_live_testkey" },
-      malformedBalanceFetcher,
-      "GBP",
-    );
-    expect(malformedDiscovered.accounts).toEqual([
-      expect.objectContaining({
-        currency: "GBP",
-        latestBalanceMinorUnits: null,
-        latestBalanceAt: null,
-      }),
-    ]);
-
-    // Pending-only response missing `available` array must NOT synthesise a timestamped 0n GBP balance
-    const pendingOnlyMalformedFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      const url = String(input);
-      if (url.includes("/balance")) {
-        return jsonResponse({
-          pending: [{ currency: "gbp", amount: 1234 }],
-        });
-      }
-      return jsonResponse({ id: "acct_pending_only" });
-    });
-    const pendingOnlyDiscovered = await stripeConnector.validateAndDiscover(
-      { token: "rk_live_testkey" },
-      pendingOnlyMalformedFetcher,
-      "GBP",
-    );
-    expect(pendingOnlyDiscovered.accounts).toEqual([
-      expect.objectContaining({
-        currency: "GBP",
-        latestBalanceMinorUnits: null,
-        latestBalanceAt: null,
-      }),
-    ]);
-
-    // Malformed entries inside `available` (missing currency, null element, or unattributable
-    // bucket alongside a valid entry) must fail closed without throwing or fabricating 0n.
+  it("fails closed on malformed Stripe balance responses and invalid currency codes without fabricating zero balances", async () => {
     for (const balancePayload of [
+      {},
+      { pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: {}, pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: [{ amount: 5500 }], pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: [null], pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: [{ currency: "gbp", amount: 1000 }, { amount: 5500 }], pending: [] },
       {
-        available: [{ amount: 5500 }],
+        available: [{ currency: "gpb", amount: 5500 }],
         pending: [{ currency: "gbp", amount: 1234 }],
       },
       {
-        available: [null],
+        available: [{ currency: "zzz", amount: 5500 }],
         pending: [{ currency: "gbp", amount: 1234 }],
       },
       {
-        available: [{ currency: "gbp", amount: 1000 }, { amount: 5500 }],
+        available: [
+          { currency: "gbp", amount: 1000 },
+          { currency: "gpb", amount: 5500 },
+        ],
         pending: [],
       },
     ]) {
-      const badEntryFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
         const url = String(input);
         if (url.includes("/balance")) return jsonResponse(balancePayload);
-        return jsonResponse({ id: "acct_bad_entry" });
+        return jsonResponse({ id: "acct_malformed" });
       });
-      const badEntryDiscovered = await stripeConnector.validateAndDiscover(
+      const discovered = await stripeConnector.validateAndDiscover(
         { token: "rk_live_testkey" },
-        badEntryFetcher,
+        fetcher,
         "GBP",
       );
-      expect(badEntryDiscovered.accounts).toEqual([
+      expect(discovered.accounts).toEqual([
         expect.objectContaining({
           currency: "GBP",
           latestBalanceMinorUnits: null,
@@ -815,6 +780,29 @@ describe("Stripe API connector", () => {
         }),
       ]);
     }
+
+    // Valid available GBP balance is preserved even if `pending` contains a null element
+    const validWithNullPending = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          available: [{ currency: "gbp", amount: 2500 }],
+          pending: [null],
+        });
+      }
+      return jsonResponse({ id: "acct_valid_available" });
+    });
+    const validDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      validWithNullPending,
+      "GBP",
+    );
+    expect(validDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: 2500n,
+      }),
+    ]);
   });
 
   it("matches Starling cleared balances even when raw account currency is lowercase", async () => {

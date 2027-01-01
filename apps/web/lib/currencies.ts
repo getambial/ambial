@@ -104,6 +104,159 @@ export const nativeCurrencies: readonly Currency[] = Object.freeze([
 
 export const isNativeCurrency = isCurrency;
 
+// Supplemental active/precious ISO 4217 codes in case an older ICU build omits recent updates.
+const EXTRA_ISO_4217_CODES = [
+  "AFN",
+  "ALL",
+  "AMD",
+  "ANG",
+  "AOA",
+  "ARS",
+  "AWG",
+  "AZN",
+  "BAM",
+  "BBD",
+  "BDT",
+  "BHD",
+  "BIF",
+  "BMD",
+  "BND",
+  "BOB",
+  "BSD",
+  "BTN",
+  "BWP",
+  "BYN",
+  "BZD",
+  "CDF",
+  "CLF",
+  "CLP",
+  "COP",
+  "CRC",
+  "CUP",
+  "CVE",
+  "DJF",
+  "DOP",
+  "DZD",
+  "EGP",
+  "ERN",
+  "ETB",
+  "FJD",
+  "FKP",
+  "GEL",
+  "GHS",
+  "GIP",
+  "GMD",
+  "GNF",
+  "GTQ",
+  "GYD",
+  "HNL",
+  "HTG",
+  "IQD",
+  "IRR",
+  "JMD",
+  "JOD",
+  "KES",
+  "KGS",
+  "KHR",
+  "KMF",
+  "KPW",
+  "KWD",
+  "KYD",
+  "KZT",
+  "LAK",
+  "LBP",
+  "LKR",
+  "LRD",
+  "LSL",
+  "LYD",
+  "MAD",
+  "MDL",
+  "MGA",
+  "MKD",
+  "MMK",
+  "MNT",
+  "MOP",
+  "MRU",
+  "MUR",
+  "MVR",
+  "MWK",
+  "MZN",
+  "NAD",
+  "NGN",
+  "NIO",
+  "NPR",
+  "OMR",
+  "PAB",
+  "PEN",
+  "PGK",
+  "PKR",
+  "PYG",
+  "QAR",
+  "RSD",
+  "RUB",
+  "RWF",
+  "SAR",
+  "SBD",
+  "SCR",
+  "SDG",
+  "SLE",
+  "SOS",
+  "SRD",
+  "SSP",
+  "STN",
+  "SVC",
+  "SYP",
+  "SZL",
+  "TJS",
+  "TMT",
+  "TND",
+  "TOP",
+  "TTD",
+  "TWD",
+  "TZS",
+  "UAH",
+  "UGX",
+  "UYU",
+  "UZS",
+  "VED",
+  "VES",
+  "VND",
+  "VUV",
+  "WST",
+  "XAF",
+  "XAG",
+  "XAU",
+  "XCD",
+  "XCG",
+  "XDR",
+  "XOF",
+  "XPF",
+  "YER",
+  "ZMW",
+  "ZWG",
+];
+
+const ISO_4217_CURRENCY_CODES: ReadonlySet<string> = (() => {
+  const codes = new Set<string>(EXTRA_ISO_4217_CODES);
+  if (typeof Intl !== "undefined" && typeof Intl.supportedValuesOf === "function") {
+    try {
+      for (const code of Intl.supportedValuesOf("currency")) {
+        codes.add(code.toUpperCase());
+      }
+    } catch {
+      // Fall back to supplemental + kernel codes.
+    }
+  }
+  return codes;
+})();
+
+/** Returns true when `code` is a recognised ISO 4217 currency code (including non-kernel currencies). */
+export function isKnownIso4217Currency(code: string): boolean {
+  const upper = code.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(upper)) return false;
+  return isCurrency(upper) || ISO_4217_CURRENCY_CODES.has(upper);
+}
+
 const displayNamesByLocale = new Map<string, Intl.DisplayNames>();
 
 function currencyDisplayNames(locale: string): Intl.DisplayNames | null {

@@ -1,6 +1,7 @@
 import "server-only";
 
 import { type Currency, serializeMoney } from "@ambial/core/money";
+import { isKnownIso4217Currency } from "../../../lib/currencies";
 import type { StripePayoutActivityItem } from "../../../lib/stripe-payouts";
 import {
   classifyStripeBalanceActivity,
@@ -205,8 +206,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function isIso3CurrencyString(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z]{3}$/.test(value.trim());
+function isValidStripeCurrencyCode(value: unknown): value is string {
+  return typeof value === "string" && isKnownIso4217Currency(value);
 }
 
 function accountsFromBalance(
@@ -226,9 +227,10 @@ function accountsFromBalance(
     if (hasValidAvailable && Array.isArray(balance.available)) {
       for (const entry of balance.available) {
         hadAnyBalanceEntry = true;
-        if (!isPlainObject(entry) || !isIso3CurrencyString(entry.currency)) {
-          // A malformed available entry without a valid ISO currency code could belong to any
-          // currency bucket, so fail closed on all available observations and zero synthesis.
+        if (!isPlainObject(entry) || !isValidStripeCurrencyCode(entry.currency)) {
+          // A malformed available entry without a recognised ISO 4217 code (e.g. "gpb", "zzz",
+          // null, or missing currency) could belong to any currency bucket, so fail closed on all
+          // available observations and zero synthesis.
           hasUnattributableAvailableError = true;
           continue;
         }
@@ -247,7 +249,7 @@ function accountsFromBalance(
     if (hasValidPending && Array.isArray(balance.pending)) {
       for (const entry of balance.pending) {
         hadAnyBalanceEntry = true;
-        if (!isPlainObject(entry) || !isIso3CurrencyString(entry.currency)) {
+        if (!isPlainObject(entry) || !isValidStripeCurrencyCode(entry.currency)) {
           hasMalformedPendingEntry = true;
           continue;
         }

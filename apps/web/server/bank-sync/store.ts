@@ -443,11 +443,12 @@ async function upsertDiscoveredAccounts(
       `INSERT INTO bank_connection_account (
          id, connection_id, company_id, external_account_id, external_sub_id,
          account_name, currency, history_start_date, unresolved_from_date,
-         latest_balance_minor_units, latest_balance_at, removed_at, created_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date,$9,$10,NULL,$11::timestamptz)
+         latest_balance_minor_units, latest_balance_at, removed_at, created_at, last_discovered_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::date,$8::date,$9,$10,NULL,$11::timestamptz,$11::timestamptz)
        ON CONFLICT (connection_id, external_account_id) DO UPDATE
          SET external_sub_id = EXCLUDED.external_sub_id,
              removed_at = NULL,
+             last_discovered_at = EXCLUDED.last_discovered_at,
              history_start_date = coalesce(bank_connection_account.history_start_date, EXCLUDED.history_start_date),
              latest_balance_minor_units = CASE
                WHEN EXCLUDED.latest_balance_minor_units IS NOT NULL

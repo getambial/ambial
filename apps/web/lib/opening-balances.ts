@@ -34,6 +34,7 @@ export type SuggestedWalletOpening = {
   currency: Currency;
   earliestDate: string;
   impliedOpening: SerializedMoney | null;
+  sources?: Array<{ provider: string; account: string }>;
 };
 
 export type OpeningBalancesData = {

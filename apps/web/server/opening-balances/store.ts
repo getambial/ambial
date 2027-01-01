@@ -256,17 +256,38 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
            ORDER BY account, currency`,
           [companyId, syncedProviders],
         );
-        const wallets: SuggestedWalletOpening[] = walletRows.rows.map((row) => ({
-          ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
-          provider: row.provider,
-          account: row.account,
-          currency: row.currency,
-          earliestDate: row.earliest_date,
-          impliedOpening:
-            row.implied_opening !== null
-              ? { currency: row.currency, minorUnits: row.implied_opening }
-              : null,
-        }));
+        const sourceRows = await client.query<{
+          wallet_id: string;
+          provider: string;
+          account_name: string;
+        }>(
+          `SELECT wallet_id, provider, account_name
+           FROM wallet_source
+           WHERE company_id = $1
+           ORDER BY created_at, provider, account_name`,
+          [companyId],
+        );
+        const sourcesByWallet = new Map<string, Array<{ provider: string; account: string }>>();
+        for (const src of sourceRows.rows) {
+          const list = sourcesByWallet.get(src.wallet_id) ?? [];
+          list.push({ provider: src.provider, account: src.account_name });
+          sourcesByWallet.set(src.wallet_id, list);
+        }
+        const wallets: SuggestedWalletOpening[] = walletRows.rows.map((row) => {
+          const sources = row.wallet_id ? sourcesByWallet.get(row.wallet_id) : undefined;
+          return {
+            ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
+            provider: row.provider,
+            account: row.account,
+            currency: row.currency,
+            earliestDate: row.earliest_date,
+            impliedOpening:
+              row.implied_opening !== null
+                ? { currency: row.currency, minorUnits: row.implied_opening }
+                : null,
+            ...(sources && sources.length > 0 ? { sources } : {}),
+          };
+        });
         return {
           balances: storedRows.map((row) => mapRow(row)),
           wallets,

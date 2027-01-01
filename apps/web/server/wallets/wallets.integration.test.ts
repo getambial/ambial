@@ -1395,6 +1395,104 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     expect(afterRemoval.cashValuation?.missingCount).toBe(1);
   });
 
+  it("preserves historical eligibility inside a removal interval even after later account rediscovery", async () => {
+    const coRediscover = await companyStore(database).createCompany(owner, "Rediscovery Gap Ltd");
+    const oldConnId = randomUUID();
+    const oldAccId = randomUUID();
+    const newConnId = randomUUID();
+    const newAccId = randomUUID();
+    await database.query(
+      `INSERT INTO bank_connection (
+         id, company_id, connector_id, display_name, auth_kind, status,
+         credentials_encrypted, credentials_iv, credentials_tag, disconnected_at, created_by
+       ) VALUES
+         ($1,$3,'starling','Old Feed','token','disconnected',NULL,NULL,NULL,'2026-01-31T23:59:00Z'::timestamptz,$4),
+         ($2,$3,'enable-banking','New Feed','oauth','active','enc','iv','tag',NULL,$4)`,
+      [oldConnId, newConnId, coRediscover.id, owner],
+    );
+    await database.query(
+      `INSERT INTO bank_connection_account (
+         id, connection_id, company_id, external_account_id, account_name, currency, created_at, last_discovered_at
+       ) VALUES
+         ($1,$3,$5,'ext-old','Old Feed','GBP','2026-01-01T00:00:00Z'::timestamptz,'2026-01-01T00:00:00Z'::timestamptz),
+         ($2,$4,$5,'ext-new','New Feed','GBP','2026-02-01T00:00:00Z'::timestamptz,'2026-02-01T00:00:00Z'::timestamptz)`,
+      [oldAccId, newAccId, oldConnId, newConnId, coRediscover.id],
+    );
+    await database.query(
+      `INSERT INTO bank_account_balance_observation (
+         id, company_id, account_id, provider, account_name, currency, balance_minor_units, observed_date, observed_at
+       ) VALUES ($1,$2,$3,'starling','Old Feed','GBP',5000,'2026-01-14'::date,'2026-01-14T23:00:00Z'::timestamptz)`,
+      [randomUUID(), coRediscover.id, oldAccId],
+    );
+    const sharedWalId = `wal_${randomUUID().slice(0, 16)}`;
+    await database.query(
+      "INSERT INTO wallet (id, company_id, name, currency) VALUES ($1,$2,'Operating GBP','GBP')",
+      [sharedWalId, coRediscover.id],
+    );
+    await database.query(
+      `INSERT INTO wallet_source (company_id, wallet_id, provider, account_name, currency)
+       VALUES
+         ($1,$2,'starling','Old Feed','GBP'),
+         ($1,$2,'enable-banking','New Feed','GBP')`,
+      [coRediscover.id, sharedWalId],
+    );
+
+    // Remove the replacement account on 10 March without an observation
+    await database.query(
+      `UPDATE bank_connection_account
+       SET removed_at = '2026-03-10T10:00:00Z'::timestamptz
+       WHERE id = $1`,
+      [newAccId],
+    );
+    const marchBeforeRediscovery = await balanceSheetStore(database).loadBalanceSheet(
+      owner,
+      coRediscover.id,
+      "2026-03-31",
+    );
+    expect(marchBeforeRediscovery.cashValuation?.total).toEqual({
+      currency: "GBP",
+      minorUnits: "5000",
+    });
+    expect(marchBeforeRediscovery.cashValuation?.missingCount).toBe(0);
+
+    // Rediscover the replacement account on 2 April and record its first observation on 2 April
+    await database.query(
+      `UPDATE bank_connection_account
+       SET removed_at = NULL,
+           last_discovered_at = '2026-04-02T10:00:00Z'::timestamptz
+       WHERE id = $1`,
+      [newAccId],
+    );
+    await database.query(
+      `INSERT INTO bank_account_balance_observation (
+         id, company_id, account_id, provider, account_name, currency, balance_minor_units, observed_date, observed_at
+       ) VALUES ($1,$2,$3,'enable-banking','New Feed','GBP',5000,'2026-04-02'::date,'2026-04-02T10:00:00Z'::timestamptz)`,
+      [randomUUID(), coRediscover.id, newAccId],
+    );
+
+    // 31 March report inside the removal interval must remain identical after rediscovery
+    const marchAfterRediscovery = await balanceSheetStore(database).loadBalanceSheet(
+      owner,
+      coRediscover.id,
+      "2026-03-31",
+    );
+    expect(marchAfterRediscovery.cashValuation?.total).toEqual({
+      currency: "GBP",
+      minorUnits: "5000",
+    });
+    expect(marchAfterRediscovery.cashValuation?.missingCount).toBe(0);
+
+    // 28 February report during the initial active interval must still surface the missing observation
+    const febAfterRediscovery = await balanceSheetStore(database).loadBalanceSheet(
+      owner,
+      coRediscover.id,
+      "2026-02-28",
+    );
+    expect(febAfterRediscovery.issues).toContain("statement-gap");
+    expect(febAfterRediscovery.cashValuation?.total).toBeNull();
+    expect(febAfterRediscovery.cashValuation?.missingCount).toBe(1);
+  });
+
   it("fails cash valuation when a later linked unresolved boundary follows the selected balance despite an earlier unresolved boundary", async () => {
     const coMulti = await companyStore(database).createCompany(owner, "Multi Unresolved Ltd");
     const oldConnId = randomUUID();
@@ -1444,13 +1542,11 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     expect(bs.cashValuation?.wallets[0]?.issue).toBe("missing-balance");
   });
 
-  it("rejects incremental CSV and live-sync source interleaving and serialises concurrent link and import operations", async () => {
+  it("rejects incremental CSV import interleaving across linked sources", async () => {
     const revHeader =
       "Date completed (UTC),ID,Type,State,Description,Reference,Account,Payment currency,Total amount,Amount,Orig currency,Orig amount,Fee,Fee currency,Balance,Exchange rate";
     const stmts = statementStore(database);
     const wStore = walletStore(database);
-
-    // 1. Incremental CSV import interleaving across linked sources (A: Jan 5 -> B: Jan 10 -> A: Jan 15)
     const coInterleave = await companyStore(database).createCompany(owner, "Interleave Guard Ltd");
     const a1 = [
       revHeader,
@@ -1490,8 +1586,10 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     await expect(stmts.confirm(owner, coInterleave.id, a2, a2Prev.fileHash)).rejects.toMatchObject({
       code: "conflict",
     });
+  });
 
-    // 2. Incremental live-sync interleaving via ingestBankTransactions (Feed A: Feb 1 -> Feed B: Feb 5 -> Feed A: Feb 10)
+  it("rejects incremental live-sync interleaving across linked sources", async () => {
+    const wStore = walletStore(database);
     const coLiveInterleave = await companyStore(database).createCompany(
       owner,
       "Live Sync Interleave Ltd",
@@ -1559,8 +1657,13 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     } finally {
       client.release();
     }
+  });
 
-    // 3. Concurrent linkWalletSource and overlapping CSV import must serialise cleanly: at most one succeeds
+  it("serialises concurrent linkWalletSource and overlapping CSV import with a domain conflict and consistent persisted state", async () => {
+    const revHeader =
+      "Date completed (UTC),ID,Type,State,Description,Reference,Account,Payment currency,Total amount,Amount,Orig currency,Orig amount,Fee,Fee currency,Balance,Exchange rate";
+    const stmts = statementStore(database);
+    const wStore = walletStore(database);
     const coRace = await companyStore(database).createCompany(owner, "Concurrent Link Import Ltd");
     const raceA = [
       revHeader,
@@ -1600,10 +1703,26 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
       }),
       stmts.confirm(owner, coRace.id, overlappingImport, overlapPrev.fileHash),
     ]);
-    const succeeded = [linkOutcome, importOutcome].filter((r) => r.status === "fulfilled");
-    const rejected = [linkOutcome, importOutcome].filter((r) => r.status === "rejected");
-    expect(succeeded).toHaveLength(1);
-    expect(rejected).toHaveLength(1);
+
+    const txRows = await stmts.listTransactions(owner, coRace.id);
+    const finalWallets = await wStore.listWallets(owner, coRace.id);
+    if (linkOutcome.status === "fulfilled") {
+      expect(importOutcome.status).toBe("rejected");
+      if (importOutcome.status === "rejected") {
+        expect(importOutcome.reason).toMatchObject({ code: "conflict" });
+      }
+      expect(txRows.map((row) => row.transactionId).sort()).toEqual(["ra1", "rb1"]);
+      expect(finalWallets).toHaveLength(1);
+      expect(finalWallets[0]?.sources.map((s) => s.accountName).sort()).toEqual([
+        "Race A",
+        "Race B",
+      ]);
+    } else {
+      expect(linkOutcome.reason).toMatchObject({ code: "conflict" });
+      expect(importOutcome.status).toBe("fulfilled");
+      expect(txRows.map((row) => row.transactionId).sort()).toEqual(["ra1", "ra2", "rb1"]);
+      expect(finalWallets).toHaveLength(2);
+    }
   });
 
   it("preserves distinct durable walletIds in Report Overview when distinct wallets share the same display name", async () => {

@@ -148,6 +148,7 @@ describe.skipIf(!databaseUrl)(
           currency: "GBP",
           earliestDate: "2026-04-05",
           impliedOpening: { currency: "GBP", minorUnits: "450000" },
+          sources: [{ provider: "revolut", account: "Main GBP" }],
         },
       ]);
       const beforeSheet = await balanceSheets.loadBalanceSheet(userId, companyId, "2026-04-30");

@@ -686,5 +686,148 @@ describe("readGenericBankCsv", () => {
     const lateInspect = inspectBankCsv(lateMalformed);
     expect(lateInspect.suggested.currency).toBeUndefined();
     expect(lateInspect.suggested.currencyColumn).toBeUndefined();
+
+    // Currency-suffixed or mixed-format Valuta dates must fail closed instead of being ignored
+    const suffixedValuta = [
+      "Date;Description;Valuta;Amount",
+      "2026-03-01;A;2026-03-01 EUR;10.00",
+      "2026-03-02;B;02.03.2026 USD;20.00",
+    ].join("\n");
+    expect(inspectBankCsv(suffixedValuta).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(suffixedValuta, {
+        accountName: "Suffixed Valuta",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Valuta/);
+
+    const mixedDateFormatsValuta = [
+      "Date;Description;Valuta;Amount",
+      "2026-03-01;A;2026-03-01;10.00",
+      "2026-03-02;B;02.03.2026;20.00",
+    ].join("\n");
+    expect(inspectBankCsv(mixedDateFormatsValuta).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(mixedDateFormatsValuta, {
+        accountName: "Mixed Date Formats Valuta",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Valuta/);
+  });
+
+  it("validates currency symbols against resolved row currencies and never suggests GBP for euro, yen, or dollar symbols", () => {
+    const euroCsv = ["Date;Description;Amount", "2026-03-01;Supplier;€1.234,56"].join("\n");
+    expect(inspectBankCsv(euroCsv).suggested.currency).toBe("EUR");
+    expect(() =>
+      readGenericBankCsv(euroCsv, {
+        accountName: "Euro As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Amount/);
+    expect(
+      readGenericBankCsv(euroCsv, {
+        accountName: "Euro Correct",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      })[0]?.amount,
+    ).toEqual({ currency: "EUR", minorUnits: 123456n });
+
+    const yenCsv = ["Date;Description;Amount", "2026-03-01;Tokyo;¥1000"].join("\n");
+    expect(inspectBankCsv(yenCsv).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(yenCsv, {
+        accountName: "Yen As GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Amount/);
+    expect(
+      readGenericBankCsv(yenCsv, {
+        accountName: "Yen Correct",
+        currency: "JPY",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      })[0]?.amount,
+    ).toEqual({ currency: "JPY", minorUnits: 1000n });
+
+    // Contradictory symbol in explicit currency-column CSV and in debit/credit/balance columns
+    const symbolMismatchCol = [
+      "Date;Description;Currency;Amount;Balance",
+      "2026-03-01;Client;GBP;€100,00;£100,00",
+    ].join("\n");
+    expect(() =>
+      readGenericBankCsv(symbolMismatchCol, {
+        accountName: "Mismatch",
+        currency: "GBP",
+        currencyColumn: "Currency",
+        delimiter: ";",
+        numberFormat: "comma",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+        balanceColumn: "Balance",
+      }),
+    ).toThrow(/Amount/);
+
+    const balanceSymbolMismatch = [
+      "Date;Description;Debit;Credit;Balance",
+      "2026-03-01;Client;;£100.00;€100.00",
+    ].join("\n");
+    expect(inspectBankCsv(balanceSymbolMismatch).suggested.currency).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(balanceSymbolMismatch, {
+        accountName: "Balance Mismatch",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Debit",
+        creditColumn: "Credit",
+        balanceColumn: "Balance",
+      }),
+    ).toThrow(/Balance/);
   });
 });
