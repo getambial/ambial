@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { deserializeMoney, serializeMoney } from "@ambial/core/money";
 import { t } from "@/i18n/server";
 import type { RecordPersonalExpenseInput } from "../../lib/personal-expenses";
-import { normalizeIdempotencyKey } from "../idempotency-key";
+import { validateIdempotencyKey } from "../idempotency-key";
 import { PersonalExpenseError } from "./error";
 
 export function personalExpenseDetails(input: RecordPersonalExpenseInput) {
-  const approvalId = normalizeIdempotencyKey(input?.approvalId, 128);
+  const approvalId = validateIdempotencyKey(input?.approvalId, 128);
   if (!approvalId)
     throw new PersonalExpenseError("validation", t("personalStore.approvalRequired"));
   if (

@@ -26,7 +26,7 @@ import {
   insertExpense,
   validateExpenseDetails,
 } from "../expenses/approval";
-import { compareCodeUnits, normalizeIdempotencyKey } from "../idempotency-key";
+import { compareCodeUnits, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
 import { findActiveClassification } from "../imports/classification-guard";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -461,7 +461,7 @@ export function bankRuleStore(database: Pool) {
       companyId: string,
       input: ApplyBankRuleBatchInput,
     ): Promise<{ recordedCount: number }> {
-      const approvalId = normalizeIdempotencyKey(input?.approvalId);
+      const approvalId = normalizeTrimmedIdempotencyKey(input?.approvalId, 128);
       if (!approvalId) {
         throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
       }

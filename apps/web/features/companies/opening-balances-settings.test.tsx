@@ -33,10 +33,15 @@ vi.mock("@/app/app/companies/[companyId]/bank-accounts/sync-actions", () => ({
   syncBankConnectionAction: vi.fn(),
   toggleBankAccountSyncAction: vi.fn(),
 }));
+const personalActions = vi.hoisted(() => ({
+  record: vi.fn(),
+  attach: vi.fn(),
+  reverse: vi.fn(),
+}));
 vi.mock("@/app/app/companies/[companyId]/transactions/personal-expense-actions", () => ({
-  recordPersonalExpenseAction: vi.fn(),
-  attachPersonalReceiptAction: vi.fn(),
-  reversePersonalExpenseAction: vi.fn(),
+  recordPersonalExpenseAction: personalActions.record,
+  attachPersonalReceiptAction: personalActions.attach,
+  reversePersonalExpenseAction: personalActions.reverse,
 }));
 const txActions = vi.hoisted(() => ({
   previewRepayment: vi.fn(),
@@ -1164,7 +1169,7 @@ it("closes open reversal dialogs when a period lock covers the transaction and d
   );
 });
 
-it("hides Overview and empty Transactions import CTAs for viewers, identifies the recorded payer on PersonalReceiptDialog, and blocks archived BulkDepositReview confirmations", () => {
+it("hides Overview and empty Transactions import CTAs for viewers", () => {
   const viewerShell = {
     company: { ...company, role: "viewer" as const },
     companies: [company],
@@ -1173,7 +1178,6 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
     parties: [],
   };
 
-  // L1: CompanyOverview (empty & populated) hides Import statement for viewers
   const overviewView = render(
     <ShellProvider value={viewerShell}>
       <CompanyOverview
@@ -1218,7 +1222,6 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
   );
   expect(screen.queryByRole("link", { name: "Import statement" })).toBeNull();
 
-  // L1: Empty TransactionsScreen hides Import statement for viewers
   cleanup();
   window.history.replaceState(null, "", "/app/companies/studio/transactions");
   render(
@@ -1230,9 +1233,9 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
   expect(
     screen.getByText("Bank transactions imported by your team will appear here."),
   ).toBeTruthy();
+});
 
-  // L2: PersonalReceiptDialog identifies the recorded payer (Alice) instead of "you"
-  cleanup();
+it("identifies the recorded payer on PersonalReceiptDialog", () => {
   render(
     <PersonalReceiptDialog
       companyId="studio"
@@ -1265,9 +1268,9 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
   expect(screen.getByText("Paid by")).toBeTruthy();
   expect(screen.getByText("Alice")).toBeTruthy();
   expect(screen.getByText(/what the company owes Alice stay the same/i)).toBeTruthy();
+});
 
-  // L3: BulkDepositReview preserves payer identity & disables confirmed submission if payer is archived
-  cleanup();
+it("blocks BulkDepositReview confirmations when the chosen director is archived or a selected deposit becomes locked", () => {
   txActions.recordLoans.mockReset();
   const aliceDir: CompanyParty = {
     id: "party-alice",
@@ -1287,7 +1290,7 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
     archived: false,
     createdAt: "2026-04-01T00:00:00.000Z",
   };
-  const depositRow = {
+  const depositRow1 = {
     id: "tx-dep-1",
     transactionId: "bank-dep-1",
     evidenceHash: "hash-dep-1",
@@ -1296,7 +1299,7 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
     account: "Main GBP",
     type: "TOPUP",
     completedDate: "2026-04-10",
-    description: "Director funding",
+    description: "Director funding 1",
     reference: "",
     amount: { currency: "GBP" as const, minorUnits: "25000" },
     paymentAmount: { currency: "GBP" as const, minorUnits: "25000" },
@@ -1314,22 +1317,30 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
     directorLoan: false,
     matchedInvoice: null,
   };
-  const renderBulkDeposits = (parties: CompanyParty[]) => (
+  const depositRow2 = {
+    ...depositRow1,
+    id: "tx-dep-2",
+    transactionId: "bank-dep-2",
+    evidenceHash: "hash-dep-2",
+    rowNumber: 2,
+    completedDate: "2026-04-12",
+    description: "Director funding 2",
+  };
+  const renderBulkDeposits = (
+    parties: CompanyParty[],
+    rows = [depositRow1, depositRow2],
+    lockDate: string | null = null,
+  ) => (
     <ShellProvider
       value={{
-        company: { ...company, role: "owner" },
+        company: { ...company, role: "owner", lockDate },
         companies: [company],
         email: "owner@example.test",
         currentUserId: "user-owner",
         parties,
       }}
     >
-      <BulkDepositReview
-        rows={[depositRow]}
-        onRecorded={vi.fn()}
-        onClose={vi.fn()}
-        onBack={vi.fn()}
-      />
+      <BulkDepositReview rows={rows} onRecorded={vi.fn()} onClose={vi.fn()} onBack={vi.fn()} />
     </ShellProvider>
   );
   const bulkView = render(renderBulkDeposits([aliceDir, bobDir]));
@@ -1337,14 +1348,13 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
     target: { value: "personal" },
   });
   fireEvent.change(screen.getByLabelText("Director"), { target: { value: "party-alice" } });
-  fireEvent.click(screen.getByRole("button", { name: /Review 1 deposit/i }));
-  const consentBox = screen.getByRole("checkbox") as HTMLInputElement;
-  fireEvent.click(consentBox);
-  const recordBtn = screen.getByRole("button", { name: /Record/i }) as HTMLButtonElement;
-  expect(recordBtn.disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: /Review 2 deposits/i }));
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect((screen.getByRole("button", { name: /Record/i }) as HTMLButtonElement).disabled).toBe(
+    false,
+  );
 
-  // Archive Alice while bulk confirmation dialog is open with consent already checked ->
-  // MUST keep Alice visible, disable submission, and NOT invoke recordDirectorLoansAction!
+  // Archive Alice while bulk confirmation dialog is open with consent checked -> blocked & Alice preserved
   bulkView.rerender(renderBulkDeposits([{ ...aliceDir, archived: true }, bobDir]));
   expect(screen.getAllByText(/selected director is no longer active/i).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/Alice/i).length).toBeGreaterThan(0);
@@ -1353,4 +1363,256 @@ it("hides Overview and empty Transactions import CTAs for viewers, identifies th
   );
   fireEvent.click(screen.getByRole("button", { name: /Record/i }));
   expect(txActions.recordLoans).not.toHaveBeenCalled();
+
+  // Restore Alice, then lock 2026-04-10 (removing depositRow1 from live rows) -> MUST stay blocked!
+  bulkView.rerender(renderBulkDeposits([aliceDir, bobDir], [depositRow2], "2026-04-10"));
+  expect((screen.getByRole("button", { name: /Record/i }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Record/i }));
+  expect(txActions.recordLoans).not.toHaveBeenCalled();
+});
+
+it("invalidates open PersonalExpenseDialog and InvoiceDetail void confirmations when a period lock arrives", () => {
+  personalActions.record.mockReset();
+  const aliceParty: CompanyParty = {
+    id: "party-alice",
+    companyId: "studio",
+    kind: "director",
+    displayName: "Alice",
+    linkedUserId: "user-owner",
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const renderPersonal = (lockDate: string | null) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [aliceParty],
+      }}
+    >
+      <PersonalExpenseDialog
+        companyId="studio"
+        companyName="Example Studio"
+        categories={[{ id: "office", name: "Office" }]}
+        onClose={vi.fn()}
+        onRecorded={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const peView = render(renderPersonal(null));
+  fireEvent.change(screen.getByLabelText("Supplier"), { target: { value: "Paper Co" } });
+  fireEvent.change(screen.getByLabelText("Date paid"), { target: { value: "2026-04-10" } });
+  fireEvent.change(screen.getByLabelText("Amount paid"), { target: { value: "25.00" } });
+  fireEvent.change(screen.getByLabelText("Expense category"), { target: { value: "office" } });
+  fireEvent.change(screen.getByLabelText("Business purpose"), { target: { value: "Supplies" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review expense" }));
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(
+    (screen.getByRole("button", { name: "Record expense" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
+
+  // Lock books through 2026-04-30 -> Record expense MUST disable and NOT invoke action!
+  peView.rerender(renderPersonal("2026-04-30"));
+  expect(
+    (screen.getByRole("button", { name: "Record expense" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Record expense" }));
+  expect(personalActions.record).not.toHaveBeenCalled();
+
+  // InvoiceDetail void dialog closes immediately when a period lock covers the invoice issue date!
+  cleanup();
+  const voidInvoice = vi.fn();
+  const issuedInvoice = {
+    id: "inv-issued-1",
+    companyId: "studio",
+    version: 2,
+    number: "INV-0001",
+    shareToken: "tok-1",
+    voided: null,
+    creditNote: null,
+    createdAt: "2026-04-10T10:00:00.000Z",
+    updatedAt: "2026-04-10T10:00:00.000Z",
+    invoice: {
+      customer: "Acme Client",
+      description: "Design work",
+      amount: "100.00",
+      currency: "GBP" as const,
+      issueDate: "2026-04-10",
+      dueDate: "2026-05-10",
+      issuedAt: "2026-04-10T10:00:00.000Z",
+      seller: {
+        name: "Example Studio",
+        addressLine1: "1 High St",
+        addressLine2: "",
+        city: "London",
+        postalCode: "SW1A 1AA",
+        country: "United Kingdom",
+        email: "billing@example.test",
+      },
+    },
+  };
+  const renderInvoice = (lockDate: string | null) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <InvoiceDetail
+        record={issuedInvoice}
+        companyName="Example Studio"
+        customers={[]}
+        seller={issuedInvoice.invoice.seller}
+        actions={{
+          saveDraft: vi.fn(),
+          issue: vi.fn(),
+          saveCustomer: vi.fn(),
+          voidInvoice,
+          issueCreditNote: vi.fn(),
+        }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const invView = render(renderInvoice(null));
+  fireEvent.click(screen.getByRole("button", { name: "Void invoice" }));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  invView.rerender(renderInvoice("2026-04-30"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(voidInvoice).not.toHaveBeenCalled();
+});
+
+it("retains successful wallet and director-loan opening-balance mutations when refreshed server props are delayed", async () => {
+  // M2: Wallet save £200 (rev 2) -> £250 (rev 3) WITHOUT prop refresh MUST keep "250.00" and submit expectedRevision 3 next!
+  boundary.save
+    .mockResolvedValueOnce({
+      data: {
+        id: "ob-wallet-1",
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Main GBP",
+        currency: "GBP",
+        amount: { currency: "GBP", minorUnits: "25000" },
+        asOfDate: "2026-04-04",
+        revision: 3,
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        id: "ob-wallet-1",
+        accountKind: "wallet",
+        provider: "revolut",
+        account: "Main GBP",
+        currency: "GBP",
+        amount: { currency: "GBP", minorUnits: "27500" },
+        asOfDate: "2026-04-04",
+        revision: 4,
+      },
+    });
+  render(
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <OpeningBalancesSettings data={makeData(2, "20000")} supportsDirectorLoan={false} />
+    </ShellProvider>,
+  );
+  const walletInput = screen.getByLabelText("Opening balance (GBP)") as HTMLInputElement;
+  fireEvent.change(walletInput, { target: { value: "250.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+  // Props still carry rev 2 (£200), but UI MUST retain £250 and NOT revert to £200!
+  expect(walletInput.value).toBe("250.00");
+
+  fireEvent.change(walletInput, { target: { value: "275.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(2));
+  expect(boundary.save.mock.calls[1]?.[1]).toMatchObject({
+    expectedId: "ob-wallet-1",
+    expectedRevision: 3,
+    amount: "275.00",
+  });
+
+  // Removing wallet WITHOUT prop refresh keeps input cleared and hides Remove button!
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(boundary.remove).toHaveBeenCalledWith("studio", "ob-wallet-1", 4));
+  expect(walletInput.value).toBe("");
+  expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+
+  // Director-loan save £100 (rev 1) -> £150 (rev 2) WITHOUT prop refresh MUST retain "150.00"!
+  cleanup();
+  boundary.save.mockReset();
+  boundary.save.mockResolvedValueOnce({
+    data: {
+      id: "ob-dl-1",
+      accountKind: "director-loan",
+      payerUserId: "user-owner",
+      partyId: "party-alice",
+      partyName: "Alice",
+      currency: "GBP",
+      amount: { currency: "GBP", minorUnits: "15000" },
+      asOfDate: "2026-04-04",
+      revision: 2,
+    },
+  });
+  render(
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [
+          {
+            id: "party-alice",
+            companyId: "studio",
+            kind: "director",
+            displayName: "Alice",
+            linkedUserId: "user-owner",
+            archived: false,
+            createdAt: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+      }}
+    >
+      <OpeningBalancesSettings
+        data={{
+          wallets: [],
+          balances: [
+            {
+              id: "ob-dl-1",
+              accountKind: "director-loan",
+              payerUserId: "user-owner",
+              partyId: "party-alice",
+              partyName: "Alice",
+              currency: "GBP",
+              amount: { currency: "GBP", minorUnits: "10000" },
+              asOfDate: "2026-04-04",
+              revision: 1,
+            },
+          ],
+        }}
+        supportsDirectorLoan={true}
+      />
+    </ShellProvider>,
+  );
+  const dlInput = screen.getByLabelText("Opening balance") as HTMLInputElement;
+  fireEvent.change(dlInput, { target: { value: "150.00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
+  await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+  expect(dlInput.value).toBe("150.00");
 });

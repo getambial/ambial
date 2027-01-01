@@ -6,7 +6,7 @@ import type { PoolClient } from "pg";
 import type { CompanyRole } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { RecordExpensesInput } from "../../lib/expenses";
-import { compareCodeUnits, normalizeIdempotencyKey } from "../idempotency-key";
+import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import {
@@ -25,7 +25,7 @@ export async function recordExpenses(
   role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
-  const approvalId = normalizeIdempotencyKey(input?.approvalId);
+  const approvalId = validateIdempotencyKey(input?.approvalId, 128);
   if (!approvalId) throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
   const expenseDescription = validateExpenseDetails(input);
   if (

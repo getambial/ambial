@@ -3520,15 +3520,14 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     ).rejects.toMatchObject({ code: "validation" });
   });
 
-  it("normalises padded personal-expense approval keys without double-booking and rejects invalid opening-balance account kinds", async () => {
+  it("preserves exact personal-expense approval keys under concurrent retries and rejects different explicit counterparties", async () => {
     const companies = companyStore(db);
     const parties = partyStore(db);
     const personal = personalExpenseStore(db);
-    const openingBalances = openingBalanceStore(db);
     const cats = categoryStore(db);
 
-    const owner = await seedUser(db, "Owner Normalise", "owner-norm");
-    const co = await companies.createCompany(owner, "Normalise Ltd", {
+    const owner = await seedUser(db, "Owner Exact Key", "owner-exact");
+    const co = await companies.createCompany(owner, "Exact Key Ltd", {
       countryCode: "GB",
       businessType: "uk-ltd",
     });
@@ -3536,15 +3535,16 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
       "owner party",
     );
+    const bobParty = await parties.createParty(owner, co.id, {
+      kind: "director",
+      displayName: "Bob Co-Director",
+    });
     const officeCat = must(
       (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
       "office category",
     );
 
-    // H1: Padded approval IDs must normalise identically across lock, lookup, and insert:
-    // identical padded retry AND trimmed retry return the exact same expense without double-booking!
-    const rawKey = `pe-${randomUUID()}`;
-    const paddedKey = `  ${rawKey}  `;
+    const paddedKey = `  pe-${randomUUID()}  `;
     const first = await personal.recordPersonalExpense(owner, co.id, {
       approvalId: paddedKey,
       supplier: "Stationer",
@@ -3567,24 +3567,25 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       receiptId: null,
       partyId: ownerParty.id,
     });
-    const trimmedRetry = await personal.recordPersonalExpense(owner, co.id, {
-      approvalId: rawKey,
-      supplier: "Stationer",
-      date: "2026-06-05",
-      amount: { currency: "GBP", minorUnits: "800" },
-      category: officeCat.id,
-      categoryName: officeCat.name,
-      purpose: "Pens",
-      receiptId: null,
-      partyId: ownerParty.id,
-    });
     expect(identicalPaddedRetry.id).toBe(first.id);
-    expect(trimmedRetry.id).toBe(first.id);
 
-    // Changed counterparty using equivalent trimmed key MUST reject with conflict!
+    // Changed counterparty (explicit different director OR omitted partyId) MUST reject with conflict!
     await expect(
       personal.recordPersonalExpense(owner, co.id, {
-        approvalId: rawKey,
+        approvalId: paddedKey,
+        supplier: "Stationer",
+        date: "2026-06-05",
+        amount: { currency: "GBP", minorUnits: "800" },
+        category: officeCat.id,
+        categoryName: officeCat.name,
+        purpose: "Pens",
+        receiptId: null,
+        partyId: bobParty.id,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      personal.recordPersonalExpense(owner, co.id, {
+        approvalId: paddedKey,
         supplier: "Stationer",
         date: "2026-06-05",
         amount: { currency: "GBP", minorUnits: "800" },
@@ -3595,11 +3596,11 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    // Concurrent equivalent padded & trimmed submissions create exactly one expense!
-    const concKey = `pe-conc-${randomUUID()}`;
+    // Concurrent identical padded submissions create exactly one expense!
+    const concKey = `  pe-conc-${randomUUID()}  `;
     const [concA, concB] = await Promise.all([
       personal.recordPersonalExpense(owner, co.id, {
-        approvalId: ` ${concKey} `,
+        approvalId: concKey,
         supplier: "Bookshop",
         date: "2026-06-06",
         amount: { currency: "GBP", minorUnits: "1200" },
@@ -3623,8 +3624,17 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     ]);
     expect(concA.id).toBe(concB.id);
     expect(await personal.listPersonalExpenses(owner, co.id)).toHaveLength(2);
+  });
 
-    // M1: Invalid / misspelt opening-balance accountKind MUST reject with validation and create 0 rows!
+  it("rejects invalid opening-balance accountKind discriminators without persisting rows", async () => {
+    const companies = companyStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const owner = await seedUser(db, "Owner Kind", "owner-kind");
+    const co = await companies.createCompany(owner, "Kind Guard Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+
     for (const badKind of ["walet", "", null, undefined]) {
       await expect(
         openingBalances.saveOpeningBalance(owner, co.id, {
@@ -3639,5 +3649,194 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       ).rejects.toMatchObject({ code: "validation" });
     }
     expect((await openingBalances.loadOpeningBalances(owner, co.id)).balances).toEqual([]);
+  });
+
+  it("preserves legacy pre-0040 padded personal-expense and batch-expense approval keys across upgrade without double-booking or reactivating reversals", async () => {
+    const legacySchema = `test_legacy_keys_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const legacyDb = new Pool({
+      connectionString: databaseUrl,
+      options: `-c search_path=${legacySchema}`,
+    });
+    try {
+      await admin.query(`CREATE SCHEMA ${legacySchema}`);
+      await legacyDb.query(
+        `CREATE TABLE ambial_migration (
+           name text PRIMARY KEY,
+           checksum text NOT NULL,
+           applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`,
+      );
+      const migrationsDir = new URL("../migrations/", import.meta.url);
+      const files = (await readdir(migrationsDir))
+        .filter((file) => file.endsWith(".sql") && file < "0040-")
+        .sort();
+      for (const file of files) {
+        const sql = await readFile(new URL(file, migrationsDir), "utf8");
+        await legacyDb.query(sql);
+        await legacyDb.query("INSERT INTO ambial_migration (name, checksum) VALUES ($1, $2)", [
+          file,
+          createHash("sha256").update(sql).digest("hex"),
+        ]);
+      }
+
+      // Seed pre-0040 company, coexisting padded & trimmed personal expenses (genuine legacy hash!),
+      // and a legacy padded batch expense approval.
+      const founder = await seedUser(legacyDb, "Legacy Padded Owner", "leg-pad");
+      const coId = randomUUID();
+      await legacyDb.query(
+        `INSERT INTO company (id, name, country_code, business_type)
+         VALUES ($1, 'Legacy Padded Ltd', 'GB', 'uk-ltd')`,
+        [coId],
+      );
+      await legacyDb.query(
+        "INSERT INTO company_member (company_id, user_id, role) VALUES ($1, $2, 'owner')",
+        [coId, founder],
+      );
+      await legacyDb.query(
+        `INSERT INTO company_expense_category (company_id, id, name, description, group_key, position)
+         VALUES ($1, 'office', 'Office', 'Office', 'operating', 0)`,
+        [coId],
+      );
+
+      const legacyDetailsHash = createHash("sha256")
+        .update(
+          JSON.stringify({
+            supplier: "Legacy Stationer",
+            date: "2026-04-01",
+            amount: { currency: "GBP", minorUnits: "2500" },
+            category: "office",
+            categoryName: "Office",
+            purpose: "Paper",
+            receiptId: null,
+          }),
+        )
+        .digest("hex");
+      const paddedPeId = randomUUID();
+      const trimmedPeId = randomUUID();
+      await legacyDb.query(
+        `INSERT INTO personal_expense (
+           id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
+           currency, minor_units, category, purpose
+         ) VALUES
+           ($1,$3,$4,' legacy-key ',$5,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper'),
+           ($2,$3,$4,'legacy-key',$5,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper')`,
+        [paddedPeId, trimmedPeId, coId, founder, legacyDetailsHash],
+      );
+
+      const txId = randomUUID();
+      const evHash = "hash-legacy-batch-tx";
+      await legacyDb.query(
+        `INSERT INTO statement_transaction (
+           id, company_id, provider, account, currency, source_id, completed_date,
+           row_number, evidence, evidence_hash, source_file_hash, imported_by
+         ) VALUES (
+           $1, $2, 'revolut', 'Main GBP', 'GBP', 'src-leg-batch', '2026-04-05', 1,
+           '{"type":"CARD_PAYMENT","completedDate":"2026-04-05","description":"Cloud","amount":{"currency":"GBP","minorUnits":"-3000"},"paymentAmount":{"currency":"GBP","minorUnits":"-3000"},"originalAmount":{"currency":"GBP","minorUnits":"-3000"},"fee":{"currency":"GBP","minorUnits":"0"},"balance":{"currency":"GBP","minorUnits":"7000"}}'::jsonb,
+           $3, 'fh-leg', $4
+         )`,
+        [txId, coId, evHash, founder],
+      );
+      const legacyBatchConfirmation = JSON.stringify({
+        transactions: [{ transactionId: txId, evidenceHash: evHash }],
+        category: "office",
+        categoryName: "Office",
+        expenseDescription: null,
+      });
+      await legacyDb.query(
+        `INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation)
+         VALUES ($1, $2, ' legacy-batch ', $3::jsonb)`,
+        [coId, founder, legacyBatchConfirmation],
+      );
+      await legacyDb.query(
+        `INSERT INTO statement_expense (
+           transaction_id, company_id, evidence_hash, category, currency, minor_units,
+           expense_date, description, approved_by
+         ) VALUES ($1, $2, $3, 'office', 'GBP', 3000, '2026-04-05', 'Cloud', $4)`,
+        [txId, coId, evHash, founder],
+      );
+
+      // Apply migration 0040!
+      await migrate(legacyDb);
+
+      const personal = personalExpenseStore(legacyDb);
+      const expenses = expenseStore(legacyDb);
+      const treatments = bankTreatmentStore(legacyDb);
+      const parties = partyStore(legacyDb);
+      const bob = await parties.createParty(founder, coId, {
+        kind: "director",
+        displayName: "Bob Post-Upgrade",
+      });
+
+      // H1: Retrying the pre-0040 padded personal expense MUST return the original padded row
+      // without double-booking or colliding with the coexisting trimmed row!
+      const retriedPadded = await personal.recordPersonalExpense(founder, coId, {
+        approvalId: " legacy-key ",
+        supplier: "Legacy Stationer",
+        date: "2026-04-01",
+        amount: { currency: "GBP", minorUnits: "2500" },
+        category: "office",
+        categoryName: "Office",
+        purpose: "Paper",
+        receiptId: null,
+      });
+      const retriedTrimmed = await personal.recordPersonalExpense(founder, coId, {
+        approvalId: "legacy-key",
+        supplier: "Legacy Stationer",
+        date: "2026-04-01",
+        amount: { currency: "GBP", minorUnits: "2500" },
+        category: "office",
+        categoryName: "Office",
+        purpose: "Paper",
+        receiptId: null,
+      });
+      expect(retriedPadded.id).toBe(paddedPeId);
+      expect(retriedTrimmed.id).toBe(trimmedPeId);
+      expect(await personal.listPersonalExpenses(founder, coId)).toHaveLength(2);
+      // Retrying legacy padded key with a DIFFERENT explicit director MUST reject with conflict!
+      await expect(
+        personal.recordPersonalExpense(founder, coId, {
+          approvalId: " legacy-key ",
+          supplier: "Legacy Stationer",
+          date: "2026-04-01",
+          amount: { currency: "GBP", minorUnits: "2500" },
+          category: "office",
+          categoryName: "Office",
+          purpose: "Paper",
+          receiptId: null,
+          partyId: bob.id,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+
+      // H2: Reverse the legacy batch expense, then replay the identical padded batch approval ->
+      // MUST NOT reactivate the reversed expense or insert a second trimmed receipt!
+      await treatments.reverseExpense(founder, coId, {
+        transactionId: txId,
+        evidenceHash: evHash,
+        approvalGeneration: 1,
+        reason: "Wrong category",
+      });
+      await expenses.recordExpenses(founder, coId, {
+        approvalId: " legacy-batch ",
+        category: "office",
+        categoryName: "Office",
+        transactions: [{ transactionId: txId, evidenceHash: evHash }],
+      });
+      const expAfterReplay = await legacyDb.query<{
+        active: boolean;
+        approval_generation: number;
+      }>(
+        "SELECT active, approval_generation FROM statement_expense WHERE company_id = $1 AND transaction_id = $2",
+        [coId, txId],
+      );
+      expect(expAfterReplay.rows[0]).toEqual({ active: false, approval_generation: 1 });
+      const batchReceipts = await legacyDb.query<{ approval_id: string }>(
+        "SELECT approval_id FROM statement_expense_batch_approval WHERE company_id = $1",
+        [coId],
+      );
+      expect(batchReceipts.rows).toEqual([{ approval_id: " legacy-batch " }]);
+    } finally {
+      await legacyDb.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${legacySchema} CASCADE`);
+    }
   });
 });

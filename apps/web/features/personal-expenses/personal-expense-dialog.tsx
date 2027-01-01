@@ -156,10 +156,14 @@ export function PersonalExpenseDialog({
     ? (directorParties.find((party) => party.id === proposal.input.partyId) ?? null)
     : selectedParty;
   const proposalPartyInvalid = Boolean(proposal?.input.partyId) && !proposalParty;
+  const proposalLocked = Boolean(
+    proposal && lockDate && isDateLocked(proposal.input.date, lockDate),
+  );
+  const proposalBlocked = proposalPartyInvalid || proposalLocked;
   const proposalPartyName = proposalParty?.displayName ?? proposal?.partyName ?? null;
 
   async function record() {
-    if (!proposal || !confirmed || pending || proposalPartyInvalid) return;
+    if (!proposal || !confirmed || pending || proposalBlocked) return;
     setPending(true);
     setError("");
     try {
@@ -188,6 +192,12 @@ export function PersonalExpenseDialog({
           <>
             {proposalPartyInvalid && (
               <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
+            )}
+            {proposalLocked && lockDate && (
+              <Feedback
+                tone="warning"
+                title={t("personal.dateLocked", { date: formatDate(lockDate) })}
+              />
             )}
             <p>
               {proposalPartyName
@@ -240,7 +250,7 @@ export function PersonalExpenseDialog({
                 type="checkbox"
                 className="mt-1 accent-foreground"
                 checked={confirmed}
-                disabled={pending || proposalPartyInvalid}
+                disabled={pending || proposalBlocked}
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
               {proposalPartyName
@@ -269,7 +279,7 @@ export function PersonalExpenseDialog({
               <Button
                 variant="primary"
                 loading={pending}
-                disabled={!confirmed || proposalPartyInvalid}
+                disabled={!confirmed || proposalBlocked}
                 onClick={record}
               >
                 {t("personal.record")}

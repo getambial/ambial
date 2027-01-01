@@ -13,7 +13,7 @@ import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 
 import { StoreError } from "@/server/store-error";
-import { normalizeIdempotencyKey } from "../idempotency-key";
+import { validateIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export class PaymentMatchError extends StoreError {}
@@ -121,7 +121,7 @@ export function paymentStore(database: Pool) {
 
     async matchPayment(userId: string, companyId: string, input: MatchPaymentInput): Promise<void> {
       return write(userId, companyId, "bookkeeping.write", async (client) => {
-        const approvalId = normalizeIdempotencyKey(input?.approvalId);
+        const approvalId = validateIdempotencyKey(input?.approvalId);
         if (!approvalId) {
           throw new PaymentMatchError("validation", t("server.paymentMatchApprovalRequired"));
         }

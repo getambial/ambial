@@ -58,6 +58,10 @@ function walletSnapshotFromSaved(
   };
 }
 
+function snapshotIdentity(snapshot: OpeningSnapshot): string {
+  return `${snapshot.id ?? ""}:${snapshot.revision ?? ""}`;
+}
+
 function WalletOpeningRow({
   companyId,
   wallet,
@@ -84,11 +88,19 @@ function WalletOpeningRow({
   const [error, setError] = useState("");
   const operationRef = useRef<{ key: string; id: string } | null>(null);
   const latestSnapshot = walletSnapshotFromSaved(wallet, saved);
-  const serverChanged =
-    latestSnapshot.id !== baseSnapshot.id || latestSnapshot.revision !== baseSnapshot.revision;
+  const latestKey = snapshotIdentity(latestSnapshot);
+  const baseKey = snapshotIdentity(baseSnapshot);
+  const [seenServerKey, setSeenServerKey] = useState(latestKey);
+  // Treat server state as changed only when incoming props advance past the last server snapshot
+  // we have already seen AND differ from our current local base snapshot. That prevents unrefreshed
+  // props from overwriting a just-saved or just-removed local state while router.refresh() settles.
+  const serverChanged = latestKey !== seenServerKey && latestKey !== baseKey;
   const isDirty = date !== baseSnapshot.asOfDate || amount !== baseSnapshot.amount;
   const draftStale = serverChanged && isDirty;
-  const locked = Boolean(saved && isDateLocked(saved.asOfDate, lockDate));
+  const locked = Boolean(
+    (baseSnapshot.id !== null && isDateLocked(baseSnapshot.asOfDate, lockDate)) ||
+      (saved && isDateLocked(saved.asOfDate, lockDate)),
+  );
   const readOnly = !canEdit || locked;
 
   const latestId = latestSnapshot.id;
@@ -96,9 +108,14 @@ function WalletOpeningRow({
   const latestAsOfDate = latestSnapshot.asOfDate;
   const latestAmount = latestSnapshot.amount;
 
-  // Automatically adopt newer server state only when the user has no unsaved edits.
   useEffect(() => {
-    if (!serverChanged || isDirty) return;
+    if (latestKey === seenServerKey) return;
+    if (latestKey === baseKey) {
+      setSeenServerKey(latestKey);
+      return;
+    }
+    if (isDirty) return;
+    setSeenServerKey(latestKey);
     setBaseSnapshot({
       id: latestId,
       revision: latestRevision,
@@ -109,9 +126,19 @@ function WalletOpeningRow({
     setAmount(latestAmount);
     setError("");
     operationRef.current = null;
-  }, [serverChanged, isDirty, latestId, latestRevision, latestAsOfDate, latestAmount]);
+  }, [
+    latestKey,
+    seenServerKey,
+    baseKey,
+    isDirty,
+    latestId,
+    latestRevision,
+    latestAsOfDate,
+    latestAmount,
+  ]);
 
   function adoptLatest() {
+    setSeenServerKey(latestKey);
     setBaseSnapshot(latestSnapshot);
     setDate(latestSnapshot.asOfDate);
     setAmount(latestSnapshot.amount);
@@ -166,14 +193,15 @@ function WalletOpeningRow({
   }
 
   async function remove() {
-    if (!saved || pending || readOnly || draftStale || baseSnapshot.id !== saved.id) return;
+    if (!baseSnapshot.id || baseSnapshot.revision === null || pending || readOnly || draftStale)
+      return;
     setPending(true);
     setError("");
     try {
       const result = await deleteOpeningBalanceAction(
         companyId,
         baseSnapshot.id,
-        baseSnapshot.revision ?? saved.revision,
+        baseSnapshot.revision,
       );
       if ("error" in result) setError(result.error);
       else {
@@ -282,7 +310,7 @@ function WalletOpeningRow({
             >
               {t("company.saveOpeningBalance")}
             </Button>
-            {saved && (
+            {baseSnapshot.id && (
               <Button
                 type="button"
                 size="sm"
@@ -360,9 +388,10 @@ export function OpeningBalancesSettings({
   const [dlDate, setDlDate] = useState(dlBaseSnapshot.asOfDate);
   const [dlAmount, setDlAmount] = useState(dlBaseSnapshot.amount);
 
-  const dlServerChanged =
-    latestDlSnapshot.id !== dlBaseSnapshot.id ||
-    latestDlSnapshot.revision !== dlBaseSnapshot.revision;
+  const latestDlKey = `${currentPartyKey}:${dlCurrency}:${snapshotIdentity(latestDlSnapshot)}`;
+  const baseDlKey = `${currentPartyKey}:${dlCurrency}:${snapshotIdentity(dlBaseSnapshot)}`;
+  const [dlSeenServerKey, setDlSeenServerKey] = useState(latestDlKey);
+  const dlServerChanged = latestDlKey !== dlSeenServerKey && latestDlKey !== baseDlKey;
   const dlIsDirty = dlDate !== dlBaseSnapshot.asOfDate || dlAmount !== dlBaseSnapshot.amount;
   const dlDraftStale = dlServerChanged && dlIsDirty;
 
@@ -371,9 +400,14 @@ export function OpeningBalancesSettings({
   const latestDlAsOfDate = latestDlSnapshot.asOfDate;
   const latestDlAmount = latestDlSnapshot.amount;
 
-  // Automatically adopt newer server state only when the director-loan draft has no unsaved edits.
   useEffect(() => {
-    if (!dlServerChanged || dlIsDirty) return;
+    if (latestDlKey === dlSeenServerKey) return;
+    if (latestDlKey === baseDlKey) {
+      setDlSeenServerKey(latestDlKey);
+      return;
+    }
+    if (dlIsDirty) return;
+    setDlSeenServerKey(latestDlKey);
     setDlBaseSnapshot({
       id: latestDlId,
       revision: latestDlRevision,
@@ -384,13 +418,24 @@ export function OpeningBalancesSettings({
     setDlAmount(latestDlAmount);
     setDlError("");
     dlOperationRef.current = null;
-  }, [dlServerChanged, dlIsDirty, latestDlId, latestDlRevision, latestDlAsOfDate, latestDlAmount]);
+  }, [
+    latestDlKey,
+    dlSeenServerKey,
+    baseDlKey,
+    dlIsDirty,
+    latestDlId,
+    latestDlRevision,
+    latestDlAsOfDate,
+    latestDlAmount,
+  ]);
 
   function switchDirectorTarget(nextPartyId: string, nextCurrency: Currency) {
     const resolvedParty = directorParties.find((party) => party.id === nextPartyId) ?? null;
-    const nextSnapshot = directorSnapshotFor(resolvedParty?.id ?? "", nextCurrency);
+    const nextPartyKey = resolvedParty?.id ?? "";
+    const nextSnapshot = directorSnapshotFor(nextPartyKey, nextCurrency);
     setDlPartyId(nextPartyId);
     setDlCurrency(nextCurrency);
+    setDlSeenServerKey(`${nextPartyKey}:${nextCurrency}:${snapshotIdentity(nextSnapshot)}`);
     setDlBaseSnapshot(nextSnapshot);
     setDlDate(nextSnapshot.asOfDate);
     setDlAmount(nextSnapshot.amount);
@@ -399,6 +444,7 @@ export function OpeningBalancesSettings({
   }
 
   function adoptLatestDirectorTarget() {
+    setDlSeenServerKey(latestDlKey);
     setDlBaseSnapshot(latestDlSnapshot);
     setDlDate(latestDlSnapshot.asOfDate);
     setDlAmount(latestDlSnapshot.amount);

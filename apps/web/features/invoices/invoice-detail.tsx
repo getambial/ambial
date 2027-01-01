@@ -615,7 +615,7 @@ export function InvoiceDetail({
           {t("invoices.reloadSavedInvoice")}
         </Button>
       ) : null}
-      {canWriteInvoices && confirmation ? (
+      {canWriteInvoices && !locked && confirmation ? (
         <InvoiceConfirmation
           companyName={companyName}
           terms={confirmation.invoice}
@@ -729,7 +729,7 @@ export function InvoiceDetail({
           </div>
         </Dialog>
       ) : null}
-      {canWriteInvoices && voiding && record && actions.voidInvoice ? (
+      {canWriteInvoices && !locked && voiding && record && actions.voidInvoice ? (
         <Dialog
           eyebrow={companyName}
           title={t("invoices.voidInvoiceTitle", { number: record.number ?? "" })}
@@ -766,10 +766,17 @@ export function InvoiceDetail({
                 variant="danger"
                 leadingIcon={<Ban />}
                 loading={voidPending}
-                disabled={!voidReason.trim()}
+                disabled={!voidReason.trim() || locked}
                 onClick={async () => {
                   const trimmed = voidReason.trim();
-                  if (!trimmed || voidPending || !actions.voidInvoice) return;
+                  if (
+                    !trimmed ||
+                    voidPending ||
+                    !actions.voidInvoice ||
+                    !canWriteInvoices ||
+                    locked
+                  )
+                    return;
                   setVoidPending(true);
                   setVoidError("");
                   try {

@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type { ChangeExpenseCategoriesInput } from "../../lib/expenses";
 import { activeExpenseCategory, ExpenseStoreError } from "./approval";
-import { compareCodeUnits, normalizeIdempotencyKey } from "../idempotency-key";
+import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export async function changeExpenseCategories(
@@ -13,7 +13,7 @@ export async function changeExpenseCategories(
   companyId: string,
   input: ChangeExpenseCategoriesInput,
 ): Promise<void> {
-  const approvalId = normalizeIdempotencyKey(input?.approvalId);
+  const approvalId = validateIdempotencyKey(input?.approvalId, 128);
   if (!approvalId) throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
   if (
     typeof input.category !== "string" ||

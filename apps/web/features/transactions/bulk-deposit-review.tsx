@@ -11,6 +11,7 @@ import { t } from "@/i18n";
 import { isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import { defaultCounterpartyForActor, eligibleDirectorLoanParties } from "@/lib/parties";
+import { isDateLocked } from "@/lib/period-locks";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 
 type Review = {
@@ -33,7 +34,8 @@ export function BulkDepositReview({
   onBack: () => void;
 }) {
   const { companyId, companyName } = useCompany();
-  const { capabilities, parties, partiesLoaded, currentUserId } = useShell();
+  const { company, capabilities, parties, partiesLoaded, currentUserId } = useShell();
+  const lockDate = company.lockDate ?? null;
   const router = useRouter();
   const id = useId();
   const directorParties = eligibleDirectorLoanParties(parties);
@@ -62,6 +64,16 @@ export function BulkDepositReview({
     : selectedParty;
   const reviewPartyInvalid = Boolean(review?.partyId) && !reviewParty;
   const reviewPartyName = reviewParty?.displayName ?? review?.partyName ?? null;
+  const liveRowIds = new Set(rows.map((row) => row.id));
+  const reviewRowsLocked = Boolean(
+    review?.rows.some((row) => isDateLocked(row.completedDate, lockDate)),
+  );
+  const reviewSelectionChanged = Boolean(
+    review &&
+      (review.rows.length !== rows.length || review.rows.some((row) => !liveRowIds.has(row.id))),
+  );
+  const reviewInvalidated = reviewRowsLocked || reviewSelectionChanged;
+  const reviewBlocked = stale || !eligible || reviewPartyInvalid || reviewInvalidated;
 
   function openReview() {
     if (!eligible || !totals || source !== "personal" || missingParty) return;
@@ -77,7 +89,7 @@ export function BulkDepositReview({
     });
   }
   async function record() {
-    if (!review || !confirmed || pending || stale || !eligible || reviewPartyInvalid) return;
+    if (!review || !confirmed || pending || reviewBlocked) return;
     setPending(true);
     setError("");
     try {
@@ -210,6 +222,9 @@ export function BulkDepositReview({
             {reviewPartyInvalid && (
               <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
             )}
+            {reviewInvalidated && (
+              <Feedback tone="warning" title={t("transactions.selectionStale")} />
+            )}
             <p>
               {reviewPartyName
                 ? t("bulkDeposits.effectForParty", {
@@ -239,7 +254,7 @@ export function BulkDepositReview({
               <input
                 type="checkbox"
                 checked={confirmed}
-                disabled={pending || stale || reviewPartyInvalid}
+                disabled={pending || reviewBlocked}
                 className="mt-1 accent-foreground"
                 onChange={(event) => setConfirmed(event.currentTarget.checked)}
               />
@@ -274,7 +289,7 @@ export function BulkDepositReview({
                 <Button
                   variant="primary"
                   loading={pending}
-                  disabled={!confirmed || pending || !eligible || reviewPartyInvalid}
+                  disabled={!confirmed || pending || reviewBlocked}
                   onClick={record}
                 >
                   {t("bulkDeposits.record", { count: review.rows.length })}
