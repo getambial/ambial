@@ -302,7 +302,7 @@ describe("readGenericBankCsv", () => {
       amountMode: "signed",
       amountColumn: "Betrag",
       balanceColumn: "Saldo",
-      numberFormat: "comma",
+      numberFormat: "auto",
     });
 
     const rows = readGenericBankCsv(germanCsv, {
@@ -383,9 +383,62 @@ describe("readGenericBankCsv", () => {
     expect(chfRows[0]?.amount).toEqual({ currency: "CHF", minorUnits: 125075n });
 
     const kwdCsv = ["Date,Description,Amount", "2026-04-05,Kuwait Invoice,12.345"].join("\n");
-    const kwdRows = readGenericBankCsv(kwdCsv, {
+    // Ambiguous single 3-digit fractional/thousands value must fail closed in auto mode rather than
+    // guessing from delimiter (preventing 1,000x inflation), and succeed with explicit numberFormat.
+    expect(() =>
+      readGenericBankCsv(kwdCsv, {
+        accountName: "KWD Account",
+        currency: "KWD",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Choose a number format/i);
+
+    const kwdSemiCsv = ["Date;Description;Currency;Amount", "2026-04-04;Invoice;KWD;12.345"].join(
+      "\n",
+    );
+    expect(() =>
+      readGenericBankCsv(kwdSemiCsv, {
+        accountName: "KWD Account",
+        currency: "KWD",
+        currencyColumn: "Currency",
+        delimiter: "auto",
+        numberFormat: "auto",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Choose a number format/i);
+
+    const eurAmbiguousSemi = [
+      "Date;Description;Currency;Amount",
+      "2026-04-04;Invoice;EUR;12.345",
+    ].join("\n");
+    expect(() =>
+      readGenericBankCsv(eurAmbiguousSemi, {
+        accountName: "EUR Account",
+        currency: "EUR",
+        delimiter: "auto",
+        numberFormat: "auto",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Choose a number format/i);
+
+    const kwdRows = readGenericBankCsv(kwdSemiCsv, {
       accountName: "KWD Account",
       currency: "KWD",
+      currencyColumn: "Currency",
+      delimiter: "auto",
+      numberFormat: "dot",
       dateColumn: "Date",
       dateFormat: "iso",
       descriptionColumn: "Description",
@@ -393,6 +446,48 @@ describe("readGenericBankCsv", () => {
       amountColumn: "Amount",
     });
     expect(kwdRows[0]?.amount).toEqual({ currency: "KWD", minorUnits: 12345n });
+  });
+
+  it("preserves auto numberFormat from inspection so late decimal rows parse cleanly and rejects conflicting negative signs", () => {
+    const lateDecimalCsv = [
+      "Date;Description;Currency;Amount",
+      "2026-04-01;A;GBP;10",
+      "2026-04-02;B;GBP;20",
+      "2026-04-03;C;GBP;30",
+      "2026-04-04;D;GBP;40",
+      "2026-04-05;E;GBP;1.25",
+    ].join("\n");
+    const inspected = inspectBankCsv(lateDecimalCsv);
+    expect(inspected.suggested.numberFormat).toBe("auto");
+    const rows = readGenericBankCsv(lateDecimalCsv, {
+      accountName: "Late Decimal",
+      currency: "GBP",
+      delimiter: inspected.suggested.delimiter,
+      numberFormat: inspected.suggested.numberFormat,
+      dateColumn: inspected.suggested.dateColumn ?? "Date",
+      dateFormat: inspected.suggested.dateFormat ?? "auto",
+      descriptionColumn: inspected.suggested.descriptionColumn ?? "Description",
+      amountMode: "signed",
+      amountColumn: inspected.suggested.amountColumn ?? "Amount",
+    });
+    expect(rows[0]?.amount).toEqual({ currency: "GBP", minorUnits: 125n });
+
+    for (const badSign of ["(12,50-)", "(-12.50)", "(+12.50)", "-12.50-"]) {
+      const badCsv = ["Date;Description;Amount", `2026-04-01;Bad Sign;${badSign}`].join("\n");
+      expect(() =>
+        readGenericBankCsv(badCsv, {
+          accountName: "Bad Sign",
+          currency: "EUR",
+          delimiter: ";",
+          numberFormat: badSign.includes(",") ? "comma" : "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount",
+        }),
+      ).toThrow(/Amount/);
+    }
   });
 
   it("fails closed on mixed dot/comma number formats in auto mode and enforces explicit numberFormat", () => {

@@ -37,9 +37,9 @@ export async function cashValuation(
   const wallets = [...grouped].map(([id, history]): CashValuation["wallets"][number] => {
     const latest = history.at(-1);
     if (!latest) throw new Error("Wallet evidence unavailable.");
-    const candidateSynced = isSyncedBankProvider(latest.provider, syncedProviders)
-      ? syncedByWallet.get(id)
-      : undefined;
+    // Look up any linked live-feed observation by durable wallet identity regardless of whether
+    // the latest transaction row came from CSV or the live connector.
+    const candidateSynced = syncedByWallet.get(id);
     // Reject missing or stale API balance observations that predate ANY imported movement in the wallet.
     const synced =
       candidateSynced &&
@@ -52,23 +52,32 @@ export async function cashValuation(
       Boolean(latest.evidence.balance) &&
       latest.evidence.balance.currency === latest.evidence.amount.currency &&
       /^-?\d+$/.test(latest.evidence.balance.minorUnits);
-    const amount = rowHasBalance
-      ? latest.evidence.balance
-      : synced && synced.minor_units !== null
+    const preferSynced = Boolean(
+      synced &&
+        synced.minor_units !== null &&
+        (!rowHasBalance ||
+          (synced.observed_date !== null && synced.observed_date > latest.evidence.completedDate)),
+    );
+    const amount =
+      preferSynced && synced && synced.minor_units !== null
         ? { currency: synced.currency, minorUnits: synced.minor_units }
-        : latest.evidence.balance;
-    const date = rowHasBalance
-      ? latest.evidence.completedDate
-      : synced?.observed_date
-        ? synced.observed_date
-        : latest.evidence.completedDate;
+        : rowHasBalance
+          ? latest.evidence.balance
+          : latest.evidence.balance;
+    const date =
+      preferSynced && synced?.observed_date ? synced.observed_date : latest.evidence.completedDate;
     const day = history.filter(
       (row) => row.evidence.completedDate === latest.evidence.completedDate,
     );
     let issue: CashValuation["wallets"][number]["issue"] = null;
     const isZeroBalance =
       Boolean(amount) && /^-?\d+$/.test(amount.minorUnits) && BigInt(amount.minorUnits) === 0n;
-    if (!rowHasBalance && !synced) {
+    const unresolvedAfterCsv = Boolean(
+      candidateSynced?.unresolved_from_date &&
+        !preferSynced &&
+        candidateSynced.unresolved_from_date > latest.evidence.completedDate,
+    );
+    if ((!rowHasBalance && !synced) || unresolvedAfterCsv) {
       issue = "missing-balance";
     } else if (
       !amount ||
@@ -77,6 +86,7 @@ export async function cashValuation(
     ) {
       issue = "unsupported-currency";
     } else if (
+      !preferSynced &&
       rowHasBalance &&
       (new Set(day.map((row) => row.source_file_hash)).size > 1 ||
         day.some((row, index) => {

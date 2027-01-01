@@ -15,9 +15,9 @@ import {
   type BankSyncRunView,
   type BankSyncTriggerKind,
   type ConnectTokenFeedInput,
-  isBankConnectorId,
   isOAuthCountryCode,
   isOAuthPsuType,
+  isValidConnectorSlug,
   type OAuthInstitutionView,
   type OAuthPsuType,
   type StartOAuthFeedInput,
@@ -27,7 +27,7 @@ import { companyReadOnly, companyWrite } from "../company-transaction";
 import { ensureWalletSource } from "../wallets/store";
 import { BankSyncCryptoError, decryptCredentials, encryptCredentials } from "./crypto";
 import { ingestBankTransactions, ingestStripePayoutBatches } from "./ingest";
-import { getBankConnector } from "./registry";
+import { getBankConnector, syncedBankProvidersFromRegistry } from "./registry";
 import {
   type AccountSyncTarget,
   type BankConnectorRegistryMap,
@@ -767,6 +767,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
               importedAt: startedAt,
               transactions: item.transactions,
               reconcileCoverageWindow,
+              syncedProviders: syncedBankProvidersFromRegistry(options.registry),
             });
             importedCount += counts.importedCount;
             duplicateCount += counts.duplicateCount;
@@ -1347,7 +1348,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       companyId: string,
       input: ConnectTokenFeedInput,
     ): Promise<{ connection: BankConnectionView; initialSync: BankSyncResultView }> {
-      if (!input || !isBankConnectorId(input.connectorId)) {
+      if (!input || !isValidConnectorSlug(input.connectorId)) {
         throw new BankSyncError("validation", "Choose a supported bank or payment connector.");
       }
       const token = typeof input.token === "string" ? input.token.trim() : "";
@@ -1702,7 +1703,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       connectorId: BankConnectorId,
       countryCode: string,
     ): Promise<OAuthInstitutionView[]> {
-      if (!isBankConnectorId(connectorId)) {
+      if (!isValidConnectorSlug(connectorId)) {
         throw new BankSyncError("validation", "Choose a supported Open Banking connector.");
       }
       const cc = typeof countryCode === "string" ? countryCode.trim().toUpperCase() : "";
@@ -1730,7 +1731,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       companyId: string,
       input: StartOAuthFeedInput,
     ): Promise<{ authUrl: string }> {
-      if (!input || !isBankConnectorId(input.connectorId)) {
+      if (!input || !isValidConnectorSlug(input.connectorId)) {
         throw new BankSyncError("validation", "Choose a supported Open Banking connector.");
       }
       const institutionId =
@@ -1958,7 +1959,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       rawState: string,
     ): Promise<{ companyId: string } | null> {
       const state = typeof rawState === "string" ? rawState.trim() : "";
-      if (!state || !isBankConnectorId(connectorId)) return null;
+      if (!state || !isValidConnectorSlug(connectorId)) return null;
       const stateHash = hashOAuthState(state);
       const consumedAt = now();
       const res = await database.query<{ company_id: string }>(
@@ -1989,7 +1990,7 @@ export function bankSyncStore(database: Pool, options: BankSyncStoreOptions = {}
       sync: BankSyncResultView;
       isReconnect: boolean;
     }> {
-      if (!isBankConnectorId(connectorId)) {
+      if (!isValidConnectorSlug(connectorId)) {
         throw new BankSyncError("validation", "Unsupported Open Banking connector.");
       }
       const code = typeof input.code === "string" ? input.code.trim() : "";

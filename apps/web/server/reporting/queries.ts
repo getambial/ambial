@@ -112,6 +112,7 @@ export async function pendingReviewCount(
   client: PoolClient,
   companyId: string,
   period: ReportPeriod,
+  syncedProviders?: readonly string[],
 ) {
   const result = await client.query<{ provider: string; evidence: SerializedStatementRow }>(
     `SELECT t.provider, t.evidence FROM statement_transaction t
@@ -126,8 +127,8 @@ export async function pendingReviewCount(
   );
   return result.rows.filter(
     ({ provider, evidence }) =>
-      statementExpenseAmount(provider, evidence) ||
-      isStatementPayment(provider, evidence.type, evidence.amount) ||
-      isIncomingCreditMovement(provider, evidence),
+      statementExpenseAmount(provider, evidence, syncedProviders) ||
+      isStatementPayment(provider, evidence.type, evidence.amount, syncedProviders) ||
+      isIncomingCreditMovement(provider, evidence, syncedProviders),
   ).length;
 }

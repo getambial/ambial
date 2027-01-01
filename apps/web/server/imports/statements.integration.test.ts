@@ -120,6 +120,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
         earliestDate: "2026-11-03",
         latestDate: "2026-11-03",
         latestBalance: { currency: "GBP", minorUnits: "8950" },
+        sources: [{ provider: "revolut", account: "GBP wallet" }],
       },
     ]);
   });
@@ -332,6 +333,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
         earliestDate: "2026-11-01",
         latestDate: "2026-11-04",
         latestBalance: { currency: "GBP", minorUnits: "9000" },
+        sources: [{ provider: "revolut", account: "GBP wallet" }],
       },
     ]);
     const earlierInput = csv([row("older-file", "2026-11-02", "105.00")]);

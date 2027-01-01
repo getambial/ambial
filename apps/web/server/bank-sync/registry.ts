@@ -1,6 +1,10 @@
 import "server-only";
 
-import type { BankConnectorDescriptor, BankConnectorId } from "../../lib/bank-sync";
+import {
+  type BankConnectorDescriptor,
+  type BankConnectorId,
+  isValidConnectorSlug,
+} from "../../lib/bank-sync";
 import { enableBankingConnector } from "./providers/enable-banking";
 import { starlingConnector } from "./providers/starling";
 import { stripeConnector } from "./providers/stripe";
@@ -28,15 +32,37 @@ function isConnectorAvailable(connector: BankConnector): boolean {
   return connector.descriptor.available;
 }
 
+function assertCanonicalConnectorIdentity(key: string, connector: BankConnector): void {
+  if (!isValidConnectorSlug(key)) {
+    throw new BankSyncError("conflict", `Connector key "${key}" is not a valid provider slug.`);
+  }
+  if (connector.descriptor.id !== key) {
+    throw new BankSyncError(
+      "conflict",
+      `Connector "${key}" descriptor ID "${connector.descriptor.id}" does not match its registry key.`,
+    );
+  }
+  if (connector.dataKind === "bank-transactions" && connector.statementProvider !== key) {
+    throw new BankSyncError(
+      "conflict",
+      `Connector "${key}" statementProvider "${connector.statementProvider}" must match its canonical connector ID.`,
+    );
+  }
+}
+
 export function listConnectorDescriptors(
   registry: BankConnectorRegistryMap = defaultRegistry,
 ): BankConnectorDescriptor[] {
-  return Object.values(registry)
-    .filter((connector): connector is BankConnector => Boolean(connector))
-    .map((connector) => ({
+  const descriptors: BankConnectorDescriptor[] = [];
+  for (const [key, connector] of Object.entries(registry)) {
+    if (!connector) continue;
+    assertCanonicalConnectorIdentity(key, connector);
+    descriptors.push({
       ...connector.descriptor,
       available: isConnectorAvailable(connector),
-    }));
+    });
+  }
+  return descriptors;
 }
 
 /**
@@ -48,8 +74,10 @@ export function syncedBankProvidersFromRegistry(
   registry: BankConnectorRegistryMap = defaultRegistry,
 ): string[] {
   const providers: string[] = [];
-  for (const connector of Object.values(registry)) {
-    if (connector && connector.dataKind === "bank-transactions") {
+  for (const [key, connector] of Object.entries(registry)) {
+    if (!connector) continue;
+    assertCanonicalConnectorIdentity(key, connector);
+    if (connector.dataKind === "bank-transactions") {
       if (!providers.includes(connector.statementProvider)) {
         providers.push(connector.statementProvider);
       }
@@ -59,13 +87,17 @@ export function syncedBankProvidersFromRegistry(
 }
 
 export function getBankConnector(
-  id: BankConnectorId | (string & {}),
+  id: BankConnectorId,
   registry: BankConnectorRegistryMap = defaultRegistry,
 ): BankConnector {
+  if (!isValidConnectorSlug(id)) {
+    throw new BankSyncError("validation", "Choose a supported bank or payment connector.");
+  }
   const connector = registry[id];
   if (!connector) {
     throw new BankSyncError("validation", `Connector "${id}" is not enabled yet.`);
   }
+  assertCanonicalConnectorIdentity(id, connector);
   if (isDirectBankTokenDisabled(connector)) {
     throw new BankSyncError(
       "validation",

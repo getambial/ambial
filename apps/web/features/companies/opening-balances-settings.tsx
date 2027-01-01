@@ -366,6 +366,7 @@ function WalletOpeningRow({
     try {
       const result = await saveOpeningBalanceAction(companyId, {
         accountKind: "wallet",
+        ...(wallet.walletId ? { walletId: wallet.walletId } : {}),
         provider: wallet.provider,
         account: wallet.account,
         currency: wallet.currency,
@@ -856,12 +857,14 @@ export function OpeningBalancesSettings({
           <h3 className="text-body font-medium">{t("company.walletOpeningBalances")}</h3>
           {effectiveData.wallets.length > 0 ? (
             effectiveData.wallets.map((wallet) => {
-              const saved = walletBalances.find(
-                (item) =>
-                  (wallet.walletId && item.walletId === wallet.walletId) ||
-                  (item.provider === wallet.provider &&
+              const saved = walletBalances.find((item) =>
+                wallet.walletId && item.walletId
+                  ? item.walletId === wallet.walletId
+                  : !wallet.walletId &&
+                    !item.walletId &&
+                    item.provider === wallet.provider &&
                     item.account === wallet.account &&
-                    item.currency === wallet.currency),
+                    item.currency === wallet.currency,
               );
               return (
                 <WalletOpeningRow

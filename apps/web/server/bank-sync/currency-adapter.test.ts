@@ -1,3 +1,4 @@
+import { currencies, currencyDecimals } from "@ambial/core/money";
 import { describe, expect, it } from "vitest";
 import {
   convertStripeApiMinorUnits,
@@ -23,29 +24,41 @@ describe("verified connector currency adapters", () => {
     expect(parseStarlingMinorUnits("CHF", 100)).toBeNull();
   });
 
-  it("validates Enable Banking currencies across all 49 ISO kernel currencies", () => {
-    expect(parseEnableBankingCurrency("chf")).toBe("CHF");
-    expect(parseEnableBankingCurrency("JPY")).toBe("JPY");
-    expect(parseEnableBankingCurrency("KWD")).toBe("KWD");
-    expect(parseEnableBankingCurrency("PLN")).toBe("PLN");
-    expect(parseEnableBankingCurrency("SEK")).toBe("SEK");
-    expect(parseEnableBankingCurrency("UGX")).toBeNull();
-    expect(parseEnableBankingCurrency("")).toBeNull();
+  it("validates Enable Banking and Stripe currencies across all 49 ISO kernel currencies", () => {
+    expect(currencies).toHaveLength(49);
+    for (const code of currencies) {
+      expect(parseEnableBankingCurrency(code.toLowerCase())).toBe(code);
+      expect(parseEnableBankingCurrency(code)).toBe(code);
+      expect(parseStripeCurrency(code.toLowerCase())).toBe(code);
+      expect(parseStripeCurrency(code)).toBe(code);
+
+      const apiDecimals = stripeApiDecimals(code);
+      const isoDecimals = currencyDecimals(code);
+      if (code === "ISK") {
+        expect(apiDecimals).toBe(2);
+        expect(isoDecimals).toBe(0);
+        expect(convertStripeApiMinorUnits(10000, code)).toBe(100n);
+        expect(convertStripeApiMinorUnits(10050, code)).toBeNull();
+      } else {
+        expect(apiDecimals).toBe(isoDecimals);
+        expect(convertStripeApiMinorUnits(12345, code)).toBe(12345n);
+      }
+
+      const decimalStr = isoDecimals === 0 ? "125" : `125.${"0".repeat(isoDecimals)}`;
+      const expectedMinor = 125n * 10n ** BigInt(isoDecimals);
+      expect(parseStripeCsvDecimal(decimalStr, code)).toEqual({
+        currency: code,
+        minorUnits: expectedMinor,
+      });
+    }
+
+    for (const unsupported of ["UGX", "XOF", "ZZZ", ""]) {
+      expect(parseEnableBankingCurrency(unsupported)).toBeNull();
+      expect(parseStripeCurrency(unsupported)).toBeNull();
+    }
   });
 
   it("scales Stripe API minor units accurately and fails closed on fractional ISK subunits", () => {
-    expect(stripeApiDecimals("ISK")).toBe(2);
-    expect(stripeApiDecimals("JPY")).toBe(0);
-    expect(stripeApiDecimals("KWD")).toBe(3);
-    expect(stripeApiDecimals("HUF")).toBe(2);
-    expect(stripeApiDecimals("TWD")).toBe(2);
-    expect(stripeApiDecimals("GBP")).toBe(2);
-
-    expect(parseStripeCurrency("isk")).toBe("ISK");
-    expect(parseStripeCurrency("kwd")).toBe("KWD");
-    expect(parseStripeCurrency("ugx")).toBeNull();
-
-    // ISK: Stripe API uses 2-decimal minor units while @ambial/core/money uses 0-decimal minor units.
     expect(convertStripeApiMinorUnits(100000, "ISK")).toBe(1000n);
     expect(convertStripeApiMinorUnits(-5000, "ISK")).toBe(-50n);
     expect(convertStripeApiMinorUnits(0, "ISK")).toBe(0n);
@@ -53,7 +66,6 @@ describe("verified connector currency adapters", () => {
     expect(convertStripeApiMinorUnits(-10050, "ISK")).toBeNull();
     expect(convertStripeApiMinorUnits(1, "ISK")).toBeNull();
 
-    // Zero-, two-, and three-decimal Stripe currencies pass through exact integer minor units.
     expect(convertStripeApiMinorUnits(15000, "JPY")).toBe(15000n);
     expect(convertStripeApiMinorUnits(12345, "KWD")).toBe(12345n);
     expect(convertStripeApiMinorUnits(250000, "HUF")).toBe(250000n);

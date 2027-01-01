@@ -25,6 +25,7 @@ export async function recordExpenses(
   input: RecordExpensesInput,
   role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
+  syncedProviders?: readonly string[],
 ): Promise<void> {
   const rawApprovalId = validateIdempotencyKey(input?.approvalId);
   if (!rawApprovalId)
@@ -107,6 +108,7 @@ export async function recordExpenses(
       undefined,
       role,
       registry,
+      syncedProviders,
     );
   }
 }

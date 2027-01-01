@@ -31,6 +31,7 @@ export async function recordDirectorLoans(
   companyId: string,
   items: RecordDirectorLoanInput[],
   registry: CountryPackRegistry = countryPackRegistry,
+  syncedProviders?: readonly string[],
 ): Promise<void> {
   if (
     !Array.isArray(items) ||
@@ -119,7 +120,7 @@ export async function recordDirectorLoans(
     if (!reviewed || receipt.evidence_hash !== reviewed.evidenceHash)
       throw new DirectorLoanError("conflict", t("server.receiptEvidenceChanged"));
     const { type, amount } = receipt.evidence;
-    if (!isStatementPayment(receipt.provider, type, amount))
+    if (!isStatementPayment(receipt.provider, type, amount, syncedProviders))
       throw new DirectorLoanError("validation", t("server.loanPaymentIneligible"));
   }
 

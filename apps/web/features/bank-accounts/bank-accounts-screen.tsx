@@ -12,6 +12,7 @@ import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import { matchesWalletFilter, type ImportedWallet } from "@/lib/statement-import";
 import { ConnectedFeeds, type FeedNotice } from "./connected-feeds";
+import { WalletManagementControls } from "./wallet-management-controls";
 import { WalletTable, walletKey } from "./wallet-table";
 
 export function BankAccountsScreen({
@@ -37,6 +38,9 @@ export function BankAccountsScreen({
   const canWriteBooks = shell
     ? hasCompanyPermission(shell.capabilities.role, "bookkeeping.write")
     : true;
+  const canManageSettings = shell
+    ? hasCompanyPermission(shell.capabilities.role, "settings.manage")
+    : false;
   const base = `/app/companies/${companyId}`;
   const selected =
     (selectedWalletKey
@@ -134,6 +138,13 @@ export function BankAccountsScreen({
                   : t("banking.theStatementBalanceComesFromTheLatestImported")}
               </p>
             </div>
+            <WalletManagementControls
+              key={`${selected.walletId ?? walletKey(selected)}:${selected.account}`}
+              companyId={companyId}
+              selected={selected}
+              wallets={wallets}
+              canManageSettings={canManageSettings}
+            />
           </Panel>
         </div>
       ) : (

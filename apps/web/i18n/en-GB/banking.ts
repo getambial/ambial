@@ -233,4 +233,15 @@ export default {
     "{count, plural, one {# auto-approved by bank rules.} other {# auto-approved by bank rules.}}",
   importAutoApprovedFootnote:
     "Auto-approved expenses are already recorded in your books and can be reversed or recategorised at any time. Any remaining transactions need review first.",
+  walletRename: "Rename wallet",
+  walletNameSave: "Save name",
+  walletRenamed: "Wallet name updated.",
+  walletSources: "Linked sources",
+  linkSourceTitle: "Link another account source",
+  linkSourceHelp:
+    "Combine a historical CSV statement and a live bank feed in the same currency so balances and transaction history stay continuous.",
+  linkSourceSelect: "Account to link into {wallet}",
+  linkSourceChoose: "Choose an account",
+  linkSourceSubmit: "Link source",
+  linkSourceSuccess: "Account source linked into {wallet}.",
 } as const;

@@ -489,11 +489,38 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
         }
       }
       for (const source of distinctSources.values()) {
-        await ensureWalletSource(client, companyId, {
+        const walletId = await ensureWalletSource(client, companyId, {
           provider,
           accountName: source.accountName,
           currency: source.currency,
         });
+        const sourceInserts = inserts.filter(
+          (item) => item.account === source.accountName && item.currency === source.currency,
+        );
+        const sourceDates = sourceInserts.map((item) => item.completed_date).sort();
+        const minNewDate = sourceDates[0] ?? "";
+        const maxNewDate = sourceDates.at(-1) ?? "";
+        const overlapRes = await client.query<{ min_date: string | null; max_date: string | null }>(
+          `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
+           FROM statement_transaction t
+           JOIN wallet_source ws
+             ON ws.company_id = t.company_id
+            AND ws.provider = t.provider
+            AND ws.account_name = t.account
+            AND ws.currency = t.currency
+           WHERE t.company_id = $1
+             AND ws.wallet_id = $2
+             AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)`,
+          [companyId, walletId, provider, source.accountName, source.currency],
+        );
+        const otherMin = overlapRes.rows[0]?.min_date;
+        const otherMax = overlapRes.rows[0]?.max_date;
+        if (otherMin && otherMax && otherMin <= maxNewDate && minNewDate <= otherMax) {
+          throw new StatementImportError(
+            "conflict",
+            `This statement (${minNewDate} to ${maxNewDate}) overlaps another source linked to this wallet (${otherMin} to ${otherMax}).`,
+          );
+        }
       }
       await client.query(
         `INSERT INTO statement_transaction (id, company_id, provider, account, currency, source_id, completed_date, row_number, evidence, evidence_hash, source_file_hash, imported_by)
@@ -507,6 +534,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
         role,
         provider,
         insertedTransactions: inserts,
+        syncedProviders,
       });
       return {
         importedCount: newRows.length,
@@ -783,7 +811,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
           ...(row.latest_balance_observed_at
             ? { latestBalanceObservedAt: row.latest_balance_observed_at.toISOString() }
             : {}),
-          ...(row.sources && row.sources.length > 1 ? { sources: row.sources } : {}),
+          ...(row.sources && row.sources.length > 0 ? { sources: row.sources } : {}),
         }));
       });
     },

@@ -19,4 +19,6 @@ export type LinkWalletSourceInput = {
   provider: string;
   accountName: string;
   currency: Currency;
+  /** Optional optimistic concurrency guard: current wallet ID owning this source before relinking. */
+  expectedSourceWalletId?: string;
 };

@@ -19,6 +19,8 @@ import { isDateLocked } from "../../lib/period-locks";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
 import { getCountryVatRate } from "../../lib/vat";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import {
   activeExpenseCategory,
   ExpenseStoreError,
@@ -159,6 +161,7 @@ export async function applyAutoApproveBankRules(
     role: CompanyRole;
     provider: StatementProvider;
     insertedTransactions: readonly AutoApproveInsertedRow[];
+    syncedProviders?: readonly string[];
   },
 ): Promise<number> {
   if (!params.insertedTransactions.length) return 0;
@@ -220,7 +223,11 @@ export async function applyAutoApproveBankRules(
 
   for (const tx of ordered) {
     if (isDateLocked(tx.evidence.completedDate, lockDate)) continue;
-    const expenseAmount = statementExpenseAmount(params.provider, tx.evidence);
+    const expenseAmount = statementExpenseAmount(
+      params.provider,
+      tx.evidence,
+      params.syncedProviders,
+    );
     if (!expenseAmount) continue;
 
     const match = matchBankRuleForTransaction(
@@ -272,6 +279,8 @@ export async function applyAutoApproveBankRules(
         autoApproved: true,
       },
       params.role,
+      undefined,
+      params.syncedProviders,
     );
     autoApprovedCount += 1;
   }
@@ -279,7 +288,8 @@ export async function applyAutoApproveBankRules(
   return autoApprovedCount;
 }
 
-export function bankRuleStore(database: Pool) {
+export function bankRuleStore(database: Pool, connectorRegistry?: BankConnectorRegistryMap) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const unavailable = () => new BankRuleError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new BankRuleError("validation", t("server.insufficientPermission"));
   const write = companyWrite(database, unavailable, forbidden);
@@ -648,6 +658,8 @@ export function bankRuleStore(database: Pool) {
                 autoApproved: false,
               },
               role,
+              undefined,
+              syncedProviders,
             );
           }
 

@@ -92,12 +92,20 @@ export function checkStatementHistory(
   }
   for (const [id, wallet] of wallets) {
     const opening = walletOpenings.get(id);
+    const firstDate = wallet[0]?.evidence.completedDate;
+    const latestDate = wallet.at(-1)?.evidence.completedDate;
     const hasSyncedRows = wallet.some((row) => isSyncedBankProvider(row.provider, syncedProviders));
     const synced = syncedByWallet.get(id);
-    // Any known unresolved sync boundary on or before asOf invalidates completeness for synced wallets,
-    // regardless of whether individual rows carry running balances.
-    if (hasSyncedRows && synced?.unresolved_from_date) {
+    // Any known unresolved sync boundary on or before asOf invalidates completeness for synced
+    // wallets even when no synced rows have landed yet on a wallet with historical CSV rows.
+    if (synced?.unresolved_from_date) {
       issues.add("statement-gap");
+    }
+    // Validate late opening dates before selecting any reconciliation branch so a postdated
+    // opening balance can never be substituted with zero while still being booked into cash.
+    if (opening && firstDate && opening.as_of_date > firstDate) {
+      issues.add("opening-balance");
+      continue;
     }
     const allMissingBalances =
       hasSyncedRows &&
@@ -121,10 +129,6 @@ export function checkStatementHistory(
         issues.add("statement-gap");
         continue;
       }
-      if (opening && opening.as_of_date > firstRow.evidence.completedDate) {
-        issues.add("opening-balance");
-        continue;
-      }
       const openingMinor = opening ? BigInt(opening.minor_units) : 0n;
       const netMovements = wallet.reduce(
         (sum, row) => sum + BigInt(row.evidence.amount.minorUnits),
@@ -136,7 +140,6 @@ export function checkStatementHistory(
       continue;
     }
 
-    const firstDate = wallet[0]?.evidence.completedDate;
     const openingMinor =
       opening && firstDate && opening.as_of_date <= firstDate ? BigInt(opening.minor_units) : 0n;
     let previous: bigint | undefined;
@@ -186,10 +189,21 @@ export function checkStatementHistory(
       ) {
         if (!opening) issues.add("opening-balance");
         issues.add("statement-gap");
-      } else if (opening && firstDate && opening.as_of_date > firstDate) {
-        issues.add("opening-balance");
       } else if (openingMinor + runningNet !== BigInt(synced.minor_units)) {
         issues.add(opening ? "statement-gap" : "opening-balance");
+      }
+    } else if (
+      synced &&
+      synced.minor_units !== null &&
+      synced.observed_date &&
+      latestDate &&
+      synced.observed_date >= latestDate &&
+      balanceObservationCoversWallet(synced, wallet)
+    ) {
+      // A linked live feed observation on or after the latest statement row must reconcile with
+      // cumulative net movements even before any live-feed transactions have landed.
+      if (openingMinor + runningNet !== BigInt(synced.minor_units)) {
+        issues.add("statement-gap");
       }
     }
     for (const [date, files] of filesByDate) {
@@ -283,30 +297,37 @@ export function bankEvent(
     }
     payerId = treatment.payer_id;
   }
-  if (row.expense && movement < 0n && statementExpenseAmount(row.provider, evidence)) {
+  if (
+    row.expense &&
+    movement < 0n &&
+    statementExpenseAmount(row.provider, evidence, syncedProviders)
+  ) {
     kind = "bank-expense";
-  } else if (row.advance && isStatementPayment(row.provider, evidence.type, evidence.amount)) {
+  } else if (
+    row.advance &&
+    isStatementPayment(row.provider, evidence.type, evidence.amount, syncedProviders)
+  ) {
     kind = "advance";
-  } else if (row.repayment && isStatementLoanRepayment(row.provider, evidence)) {
+  } else if (row.repayment && isStatementLoanRepayment(row.provider, evidence, syncedProviders)) {
     kind = "repayment";
   } else if (
     row.payment &&
     row.payment.evidence_hash === row.evidence_hash &&
-    isStatementPayment(row.provider, evidence.type, evidence.amount) &&
+    isStatementPayment(row.provider, evidence.type, evidence.amount, syncedProviders) &&
     invoiceAmount?.currency === amount.currency &&
     invoiceAmount.minorUnits === amount.minorUnits
   ) {
     kind = "invoice-payment";
   } else if (
     row.treatment &&
-    eligibleBankTreatments(row.provider, evidence).includes(row.treatment.kind)
+    eligibleBankTreatments(row.provider, evidence, syncedProviders).includes(row.treatment.kind)
   ) {
     kind = row.treatment.kind;
   } else if (
     row.stripePayout &&
     movement > 0n &&
-    (isStatementPayment(row.provider, evidence.type, evidence.amount) ||
-      eligibleBankTreatments(row.provider, evidence).some(
+    (isStatementPayment(row.provider, evidence.type, evidence.amount, syncedProviders) ||
+      eligibleBankTreatments(row.provider, evidence, syncedProviders).some(
         (k) => k === "other-income" || k === "expense-refund",
       ))
   ) {

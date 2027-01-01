@@ -46,6 +46,7 @@ export type OpeningBalancesData = {
 export type SaveOpeningBalanceInput =
   | {
       accountKind: "wallet";
+      walletId?: string;
       provider: string;
       account: string;
       currency: Currency;

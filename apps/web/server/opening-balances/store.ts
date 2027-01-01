@@ -414,20 +414,56 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
         const lockDate = await readCompanyLockDate(client, companyId);
 
         if (input.accountKind === "wallet") {
-          const provider = input.provider.trim();
-          const account = input.account.trim();
-          if (!provider || !account) {
-            throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
+          const requestedWalletId =
+            typeof input.walletId === "string" && input.walletId.trim()
+              ? input.walletId.trim()
+              : null;
+          let walletId: string;
+          let provider: string;
+          let account: string;
+
+          if (requestedWalletId) {
+            const walletRes = await client.query<{
+              id: string;
+              currency: Currency;
+              provider: string;
+              account_name: string;
+            }>(
+              `SELECT w.id, w.currency, ws.provider, ws.account_name
+               FROM wallet w
+               JOIN wallet_source ws
+                 ON ws.company_id = w.company_id AND ws.wallet_id = w.id
+               WHERE w.company_id = $1 AND w.id = $2
+               ORDER BY ws.created_at, ws.provider, ws.account_name
+               LIMIT 1`,
+              [companyId, requestedWalletId],
+            );
+            const resolved = walletRes.rows[0];
+            if (!resolved) {
+              throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
+            }
+            if (resolved.currency !== input.currency) {
+              throw new OpeningBalanceError("validation", t("server.openingCurrencyInvalid"));
+            }
+            walletId = resolved.id;
+            provider = resolved.provider;
+            account = resolved.account_name;
+          } else {
+            provider = input.provider.trim();
+            account = input.account.trim();
+            if (!provider || !account) {
+              throw new OpeningBalanceError("validation", t("server.openingWalletRequired"));
+            }
+            walletId = await ensureWalletSource(client, companyId, {
+              provider,
+              accountName: account,
+              currency: input.currency,
+            });
           }
-          const walletId = await ensureWalletSource(client, companyId, {
-            provider,
-            accountName: account,
-            currency: input.currency,
-          });
+
           const walletFingerprint = JSON.stringify({
             accountKind: "wallet",
-            provider,
-            account,
+            walletId,
             currency: input.currency,
             minorUnits: parsed.minorUnits.toString(),
             asOfDate: input.asOfDate,

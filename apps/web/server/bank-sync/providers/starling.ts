@@ -211,7 +211,7 @@ export const starlingConnector: TokenBankTransactionConnector = {
           fetcher,
         );
         const cleared = parseMinorUnits(balance.clearedBalance);
-        if (cleared && cleared.currency === item.currency) {
+        if (cleared && cleared.currency === currency) {
           latestBalanceMinorUnits = cleared.minorUnits;
           latestBalanceAt = now().toISOString();
         }

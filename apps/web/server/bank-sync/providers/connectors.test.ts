@@ -712,6 +712,64 @@ describe("Stripe API connector", () => {
         latestBalanceAt: null,
       }),
     ]);
+
+    // Fractional ISK in available MUST NOT be overwritten with fabricated 0n from pending
+    const fractionalBalanceFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          available: [{ currency: "isk", amount: 10050 }],
+          pending: [{ currency: "isk", amount: 0 }],
+        });
+      }
+      return jsonResponse({ id: "acct_isk_pending" });
+    });
+    const fractionalDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      fractionalBalanceFetcher,
+      "GBP",
+    );
+    expect(fractionalDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "ISK",
+        latestBalanceMinorUnits: null,
+        latestBalanceAt: null,
+      }),
+    ]);
+  });
+
+  it("matches Starling cleared balances even when raw account currency is lowercase", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/accounts")) {
+        return jsonResponse({
+          accounts: [
+            {
+              accountUid: "acc-lower",
+              defaultCategory: "cat-lower",
+              currency: "gbp",
+              name: "Lowercase GBP",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/balance")) {
+        return jsonResponse({
+          clearedBalance: { currency: "GBP", minorUnits: 42000 },
+        });
+      }
+      return jsonResponse({});
+    });
+    const discovered = await starlingConnector.validateAndDiscover(
+      { token: "starling-token" },
+      fetcher,
+    );
+    expect(discovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: 42000n,
+      }),
+    ]);
   });
 });
 

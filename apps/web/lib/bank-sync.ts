@@ -1,7 +1,19 @@
 import type { Currency, SerializedMoney } from "@ambial/core/money";
 
 export const bankConnectorIds = ["starling", "stripe", "enable-banking"] as const;
-export type BankConnectorId = (typeof bankConnectorIds)[number];
+export type BuiltInBankConnectorId = (typeof bankConnectorIds)[number];
+export type BankConnectorId = BuiltInBankConnectorId | (string & {});
+
+const CONNECTOR_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+export function isValidConnectorSlug(value: unknown): value is BankConnectorId {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 64 &&
+    CONNECTOR_SLUG.test(value)
+  );
+}
 
 export type BankConnectorAuthKind = "token" | "oauth";
 export type BankConnectorDataKind = "bank-transactions" | "payout-batches";
@@ -44,7 +56,7 @@ export const oauthCountries = [
   { code: "LI", label: "Liechtenstein" },
 ] as const;
 
-export function isBankConnectorId(value: unknown): value is BankConnectorId {
+export function isBankConnectorId(value: unknown): value is BuiltInBankConnectorId {
   return typeof value === "string" && (bankConnectorIds as readonly string[]).includes(value);
 }
 

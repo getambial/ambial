@@ -100,6 +100,7 @@ async function repaymentTransaction(
   companyId: string,
   input: PreviewDirectorLoanRepaymentInput,
   readOnly: boolean,
+  syncedProviders?: readonly string[],
 ) {
   const { rows } = await client.query<RepaymentTransaction>(
     `SELECT evidence, evidence_hash, provider
@@ -111,7 +112,7 @@ async function repaymentTransaction(
   if (!transaction) throw new DirectorLoanError("not-found", t("server.transactionUnavailable"));
   if (transaction.evidence_hash !== input.evidenceHash)
     throw new DirectorLoanError("conflict", t("server.paymentEvidenceChanged"));
-  if (!isStatementLoanRepayment(transaction.provider, transaction.evidence))
+  if (!isStatementLoanRepayment(transaction.provider, transaction.evidence, syncedProviders))
     throw new DirectorLoanError("validation", t("server.repaymentPaymentIneligible"));
   return transaction;
 }
@@ -217,8 +218,9 @@ export async function previewDirectorLoanRepayment(
   companyId: string,
   input: PreviewDirectorLoanRepaymentInput,
   registry: CountryPackRegistry = countryPackRegistry,
+  syncedProviders?: readonly string[],
 ) {
-  const transaction = await repaymentTransaction(client, companyId, input, true);
+  const transaction = await repaymentTransaction(client, companyId, input, true, syncedProviders);
   const existing = await client.query(
     "SELECT 1 FROM active_director_loan_repayment WHERE company_id = $1 AND transaction_id = $2",
     [companyId, input.transactionId],
@@ -252,6 +254,7 @@ export async function recordDirectorLoanRepayment(
   companyId: string,
   input: RecordDirectorLoanRepaymentInput,
   registry: CountryPackRegistry = countryPackRegistry,
+  syncedProviders?: readonly string[],
 ): Promise<void> {
   let expectedBefore: ReturnType<typeof deserializeMoney>;
   try {
@@ -264,7 +267,7 @@ export async function recordDirectorLoanRepayment(
     throw new DirectorLoanError("validation", t("server.partyRequired"));
   }
   const lockDate = await readCompanyLockDate(client, companyId);
-  const transaction = await repaymentTransaction(client, companyId, input, false);
+  const transaction = await repaymentTransaction(client, companyId, input, false, syncedProviders);
   const reversalCount = await readRepaymentReversalCount(client, companyId, input.transactionId);
   const previewToken = typeof input.previewToken === "string" ? input.previewToken.trim() : "";
   if (

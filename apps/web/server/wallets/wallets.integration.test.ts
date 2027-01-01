@@ -3,12 +3,20 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { migrate } from "../../scripts/migrate.mjs";
 import { balanceSheetStore } from "../balance-sheet/store";
-import { defaultBankConnectorRegistry } from "../bank-sync/registry";
+import { cashValuation } from "../balance-sheet/cash-valuation";
+import { checkStatementHistory } from "../balance-sheet/evidence";
+import {
+  defaultBankConnectorRegistry,
+  getBankConnector,
+  syncedBankProvidersFromRegistry,
+} from "../bank-sync/registry";
+import { bankSyncStore } from "../bank-sync/store";
 import type { BankConnectorRegistryMap, TokenBankTransactionConnector } from "../bank-sync/types";
 import { companyStore } from "../company-store";
 import { expenseStore } from "../expenses/store";
 import { statementStore } from "../imports/statement-store";
 import { openingBalanceStore } from "../opening-balances/store";
+import { periodLockStore } from "../period-locks/store";
 import { walletStore } from "./store";
 
 vi.mock("server-only", () => ({}));
@@ -19,7 +27,7 @@ const integration = databaseUrl ? describe : describe.skip;
 function syntheticBankConnector(id: string): TokenBankTransactionConnector {
   return {
     descriptor: {
-      id: "starling",
+      id,
       name: "Synthetic Bank",
       authKind: "token",
       dataKind: "bank-transactions",
@@ -32,10 +40,37 @@ function syntheticBankConnector(id: string): TokenBankTransactionConnector {
     statementProvider: id,
     isConfigured: () => true,
     async validateAndDiscover() {
-      return { displayName: "Synthetic Bank", accounts: [] };
+      return {
+        displayName: "Synthetic Bank",
+        principalId: `principal_${id}`,
+        accounts: [
+          {
+            externalAccountId: `ext_${id}_eur`,
+            accountName: "Nordigen EUR",
+            currency: "EUR",
+            latestBalanceMinorUnits: 25000n,
+            latestBalanceDate: "2026-04-04",
+            latestBalanceAt: "2026-04-04T08:00:00Z",
+          },
+        ],
+      };
     },
     async syncAccount() {
-      return { transactions: [] };
+      return {
+        transactions: [
+          {
+            externalId: `${id}_tx_1`,
+            completedDate: "2026-04-03",
+            bookedAt: "2026-04-03T10:00:00Z",
+            amount: { currency: "EUR", minorUnits: -5000n },
+            description: "Synthetic EU SaaS",
+            reference: "SYN-1",
+          },
+        ],
+        latestBalanceMinorUnits: 25000n,
+        latestBalanceDate: "2026-04-04",
+        latestBalanceAt: "2026-04-04T08:00:00Z",
+      };
     },
   };
 }
@@ -310,6 +345,24 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
       expect(savedOpening.walletId).toBe(targetWalletId);
     }
 
+    // 5b. Updating opening balance after renaming wallet uses durable walletId (no phantom wallet or conflict)
+    const existingOpening = openingState.balances[0];
+    expect(existingOpening?.accountKind).toBe("wallet");
+    const updatedOpening = await openings.saveOpeningBalance(owner, company.id, {
+      accountKind: "wallet",
+      walletId: targetWalletId,
+      provider: "csv",
+      account: "Main Operating Account",
+      currency: "GBP",
+      asOfDate: "2026-04-01",
+      amount: "100.00",
+      expectedId: existingOpening?.id ?? null,
+      expectedRevision: existingOpening?.revision ?? null,
+      operationId: randomUUID(),
+    });
+    expect(updatedOpening.revision).toBe(2);
+    expect((await wallets.listWallets(owner, company.id)).length).toBe(1);
+
     const bs = await balanceSheet.loadBalanceSheet(owner, company.id, "2026-04-30");
     expect(bs.issues).toEqual([]);
     const cashLine = bs.lines.find((line) => line.account === "cash");
@@ -439,29 +492,185 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
         currency: "GBP",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
+
+    // Stale expectedSourceWalletId guard blocks delayed stale relinks while allowing idempotent retry
+    const csvWallet = list.find((w) => w.name === "GBP CSV");
+    expect(csvWallet).toBeDefined();
+    await expect(
+      wallets.linkWalletSource(owner, company.id, {
+        targetWalletId: gbpFeedId,
+        provider: "csv",
+        accountName: "GBP CSV",
+        currency: "GBP",
+        expectedSourceWalletId: "wal_wrong_previous_wallet",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const idempotent = await wallets.linkWalletSource(owner, company.id, {
+      targetWalletId: gbpFeedId,
+      provider: "starling",
+      accountName: "GBP Feed",
+      currency: "GBP",
+      expectedSourceWalletId: gbpFeedId,
+    });
+    expect(idempotent.id).toBe(gbpFeedId);
+
+    // Overlapping dates guard: cannot link two sources whose imported transaction dates overlap
+    const overlapCo = await companyStore(database).createCompany(owner, "Overlap Guard Ltd");
+    await seedSyncedRow({
+      companyId: overlapCo.id,
+      userId: owner,
+      provider: "csv",
+      account: "Apr CSV",
+      currency: "GBP",
+      date: "2026-04-10",
+      sourceId: "ov_csv",
+      amountMinorUnits: "-5000",
+      description: "Hosting",
+    });
+    await seedSyncedRow({
+      companyId: overlapCo.id,
+      userId: owner,
+      provider: "starling",
+      account: "Apr Feed",
+      currency: "GBP",
+      date: "2026-04-10",
+      sourceId: "ov_feed",
+      amountMinorUnits: "-5000",
+      description: "Hosting",
+      balanceMinorUnits: "5000",
+    });
+    const ovWallets = await wallets.listWallets(owner, overlapCo.id);
+    const ovTarget = ovWallets.find((w) => w.name === "Apr CSV");
+    expect(ovTarget).toBeDefined();
+    await expect(
+      wallets.linkWalletSource(owner, overlapCo.id, {
+        targetWalletId: ovTarget?.id ?? "",
+        provider: "starling",
+        accountName: "Apr Feed",
+        currency: "GBP",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Period lock guard: cannot relink wallets that hold transactions on or before lock date
+    const lockCo = await companyStore(database).createCompany(owner, "Lock Guard Ltd");
+    await seedSyncedRow({
+      companyId: lockCo.id,
+      userId: owner,
+      provider: "csv",
+      account: "Locked CSV",
+      currency: "GBP",
+      date: "2026-03-15",
+      sourceId: "lk_csv",
+      amountMinorUnits: "1000",
+      description: "March",
+    });
+    await seedSyncedRow({
+      companyId: lockCo.id,
+      userId: owner,
+      provider: "starling",
+      account: "Open Feed",
+      currency: "GBP",
+      date: "2026-04-15",
+      sourceId: "lk_feed",
+      amountMinorUnits: "1000",
+      description: "April",
+      balanceMinorUnits: "2000",
+    });
+    await periodLockStore(database).updateLockDate(owner, lockCo.id, {
+      lockDate: "2026-03-31",
+    });
+    const lkWallets = await wallets.listWallets(owner, lockCo.id);
+    const lkTarget = lkWallets.find((w) => w.name === "Locked CSV");
+    await expect(
+      wallets.linkWalletSource(owner, lockCo.id, {
+        targetWalletId: lkTarget?.id ?? "",
+        provider: "starling",
+        accountName: "Open Feed",
+        currency: "GBP",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("supports synthetic bank-transaction connectors via semantic registry and preserves unconfigured provider history", async () => {
+  it("connects, syncs, books expenses, and reconciles a synthetic custom bank-transaction connector end-to-end", async () => {
     const company = await companyStore(database).createCompany(owner, "Semantic Providers Ltd");
     const customRegistry: BankConnectorRegistryMap = {
       ...defaultBankConnectorRegistry,
       "nordigen-test": syntheticBankConnector("nordigen-test"),
     };
 
-    // Migration 0041 slug CHECK constraint accepts canonical lowercase slugs and rejects invalid slugs
-    await seedSyncedRow({
-      companyId: company.id,
-      userId: owner,
+    // Registry enforces canonical identity (statementProvider === descriptor.id === registry key)
+    const mismatchedRegistry: BankConnectorRegistryMap = {
+      "bad-conn": {
+        ...syntheticBankConnector("other-provider"),
+        descriptor: {
+          ...syntheticBankConnector("other-provider").descriptor,
+          id: "bad-conn",
+        },
+      },
+    };
+    expect(() => syncedBankProvidersFromRegistry(mismatchedRegistry)).toThrow(/must match/);
+    expect(() => getBankConnector("bad-conn", mismatchedRegistry)).toThrow(/must match/);
+
+    // Connect and sync through the real bankSyncStore using the custom connector ID
+    const syncStore = bankSyncStore(database, {
+      registry: customRegistry,
+      encryptionSecret: "a".repeat(64),
+      now: () => new Date("2026-04-04T08:00:00Z"),
+    });
+    const connected = await syncStore.connectTokenFeed(owner, company.id, {
+      connectorId: "nordigen-test",
+      token: "test-token-123",
+      displayName: "Nordigen Live",
+      initialSyncDays: 30,
+    });
+    expect(connected.connection.connectorId).toBe("nordigen-test");
+    expect(connected.initialSync.importedCount).toBe(1);
+
+    // Approve the custom-provider DEBIT through authoritative expenseStore AND reconcile on Balance Sheet
+    const syncedTxs = await statementStore(database, customRegistry).listTransactions(
+      owner,
+      company.id,
+    );
+    expect(syncedTxs).toHaveLength(1);
+    expect(syncedTxs[0]?.reviewable).toBe(true);
+    const catRes = await database.query<{ id: string; name: string }>(
+      "SELECT id, name FROM company_expense_category WHERE company_id = $1 AND NOT archived ORDER BY id LIMIT 1",
+      [company.id],
+    );
+    const cat = catRes.rows[0];
+    await expenseStore(database, undefined, customRegistry).recordExpenses(owner, company.id, {
+      category: cat?.id ?? "",
+      categoryName: cat?.name ?? "",
+      approvalId: randomUUID(),
+      transactions: [
+        {
+          transactionId: syncedTxs[0]?.id ?? "",
+          evidenceHash: syncedTxs[0]?.evidenceHash ?? "",
+        },
+      ],
+    });
+    await openingBalanceStore(database, customRegistry).saveOpeningBalance(owner, company.id, {
+      accountKind: "wallet",
+      walletId: syncedTxs[0]?.walletId,
       provider: "nordigen-test",
       account: "Nordigen EUR",
       currency: "EUR",
-      date: "2026-04-03",
-      sourceId: "n1",
-      amountMinorUnits: "25000",
-      description: "Client wire",
-      balanceMinorUnits: "25000",
-      observedAtIso: "2026-04-04T08:00:00Z",
+      asOfDate: "2026-04-01",
+      amount: "300.00",
+      operationId: randomUUID(),
     });
+    const customBs = await balanceSheetStore(database, undefined, customRegistry).loadBalanceSheet(
+      owner,
+      company.id,
+      "2026-04-30",
+    );
+    expect(customBs.issues).toEqual([]);
+    expect(customBs.lines.find((l) => l.account === "cash")?.amount).toEqual({
+      currency: "EUR",
+      minorUnits: "25000",
+    });
+
+    // Migration 0041 slug CHECK constraint rejects invalid provider slugs
     await expect(
       database.query(
         `INSERT INTO bank_connection (
@@ -512,6 +721,112 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     );
     expect(openingsCustom.wallets.some((w) => w.provider === "nordigen-test")).toBe(true);
     expect(openingsCustom.wallets.some((w) => w.provider === "enable-banking")).toBe(true);
+  });
+
+  it("flags linked dormant/incomplete feeds and late opening balances on mixed wallets without concealing cash discrepancies", async () => {
+    const csvRow = {
+      id: "tx-csv",
+      wallet_id: "wal_1",
+      wallet_name: "Operating",
+      provider: "csv",
+      account: "Old CSV",
+      row_number: 2,
+      evidence: {
+        rowNumber: 2,
+        account: "Old CSV",
+        transactionId: "csv_1",
+        type: "CREDIT",
+        completedDate: "2026-04-02",
+        description: "Deposit",
+        reference: "",
+        amount: { currency: "GBP" as const, minorUnits: "10000" },
+        paymentAmount: { currency: "GBP" as const, minorUnits: "10000" },
+        originalAmount: { currency: "GBP" as const, minorUnits: "10000" },
+        fee: { currency: "GBP" as const, minorUnits: "0" },
+        balance: { currency: "GBP" as const, minorUnits: "10000" },
+        exchangeRate: null,
+      },
+      evidence_hash: "h1",
+      source_file_hash: "f1",
+      imported_at: new Date("2026-04-02T12:00:00Z"),
+      expense: null,
+      advance: null,
+      repayment: null,
+      payment: null,
+      treatment: null,
+      stripePayout: null,
+    };
+    const linkedSynced = {
+      wallet_id: "wal_1",
+      provider: "starling",
+      account: "Operating",
+      currency: "GBP" as const,
+      minor_units: "9000",
+      observed_date: "2026-04-04",
+      observed_at: new Date("2026-04-04T12:00:00Z"),
+      unresolved_from_date: "2026-04-03",
+    };
+
+    const dormantIssues = new Set<
+      "multiple-currencies" | "opening-balance" | "unreviewed" | "unsupported" | "statement-gap"
+    >();
+    checkStatementHistory([csvRow], dormantIssues, [], [linkedSynced]);
+    expect(dormantIssues.has("statement-gap")).toBe(true);
+
+    const valued = await cashValuation([csvRow], "2026-04-30", async () => [], "GBP", [
+      linkedSynced,
+    ]);
+    expect(valued.wallets[0]?.amount).toEqual({ currency: "GBP", minorUnits: "9000" });
+
+    // Late opening balance on a mixed synced+CSV wallet MUST flag opening-balance
+    const lateIssues = new Set<
+      "multiple-currencies" | "opening-balance" | "unreviewed" | "unsupported" | "statement-gap"
+    >();
+    checkStatementHistory(
+      [
+        {
+          ...csvRow,
+          id: "tx-sync-1",
+          provider: "starling",
+          evidence: {
+            ...csvRow.evidence,
+            completedDate: "2026-04-01",
+            amount: { currency: "GBP", minorUnits: "8000" },
+            paymentAmount: { currency: "GBP", minorUnits: "8000" },
+            originalAmount: { currency: "GBP", minorUnits: "8000" },
+            balance: { currency: "GBP", minorUnits: "0" },
+            balanceMissing: true,
+          },
+        },
+        {
+          ...csvRow,
+          id: "tx-csv-3",
+          evidence: {
+            ...csvRow.evidence,
+            completedDate: "2026-04-03",
+            amount: { currency: "GBP", minorUnits: "2000" },
+            paymentAmount: { currency: "GBP", minorUnits: "2000" },
+            originalAmount: { currency: "GBP", minorUnits: "2000" },
+            balance: { currency: "GBP", minorUnits: "10000" },
+          },
+        },
+      ],
+      lateIssues,
+      [
+        {
+          id: "ob-late",
+          wallet_id: "wal_1",
+          account_kind: "wallet",
+          provider: "csv",
+          account: "Old CSV",
+          party_id: null,
+          currency: "GBP",
+          minor_units: "3000",
+          as_of_date: "2026-04-02",
+        },
+      ],
+    );
+    expect(lateIssues.has("opening-balance")).toBe(true);
   });
 
   it("imports a semicolon-delimited European multi-currency CSV end-to-end into distinct currency wallets", async () => {

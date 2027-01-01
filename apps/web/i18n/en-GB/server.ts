@@ -152,6 +152,8 @@ export default {
   genericCsvNumberFormatInvalid: "Choose a supported CSV number format.",
   genericCsvNumberFormatMixed:
     "This CSV mixes decimal dot and decimal comma number formats. Choose a number format or check the file before importing.",
+  genericCsvNumberFormatAmbiguous:
+    "This CSV contains amounts where a dot or comma could be a decimal or thousands separator. Choose a number format before previewing.",
   genericCsvColumnMissing: "Mapped CSV column not found: {name}.",
   genericCsvFieldInvalid: "Row {rowNumber}: invalid {field} value.",
   genericCsvSplitConflict:

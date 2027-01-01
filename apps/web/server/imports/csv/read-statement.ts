@@ -1,12 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  createMoney,
-  type Currency,
-  currencyDecimals,
-  isCurrency,
-  type Money,
-  parseMoney,
-} from "@ambial/core/money";
+import { createMoney, type Currency, isCurrency, type Money, parseMoney } from "@ambial/core/money";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type {
@@ -314,7 +307,9 @@ function stripMoneyDecorators(raw: string): { core: string; negative: boolean } 
   let value = raw.trim();
   if (!value) return null;
   let negative = false;
+  let hasParens = false;
   if (value.startsWith("(") && value.endsWith(")")) {
+    hasParens = true;
     negative = true;
     value = value.slice(1, -1).trim();
   }
@@ -322,19 +317,21 @@ function stripMoneyDecorators(raw: string): { core: string; negative: boolean } 
   value = value.replace(/^[£€$¥\s]+/, "").replace(/[£€$¥\s]+$/, "");
   let hasLeadingSign = false;
   if (value.startsWith("+")) {
+    if (hasParens) return null;
     hasLeadingSign = true;
     value = value.slice(1).trim();
   } else if (value.startsWith("-")) {
+    if (hasParens) return null;
     hasLeadingSign = true;
-    negative = !negative;
+    negative = true;
     value = value.slice(1).trim();
   }
   if (value.endsWith("-")) {
-    if (hasLeadingSign) return null;
-    negative = !negative;
+    if (hasParens || hasLeadingSign) return null;
+    negative = true;
     value = value.slice(0, -1).trim();
   } else if (value.endsWith("+")) {
-    if (hasLeadingSign) return null;
+    if (hasParens || hasLeadingSign) return null;
     value = value.slice(0, -1).trim();
   }
   // Strip currency symbol if placed between sign and digits (e.g. "-£48.50" or "-€ 1.234,56").
@@ -343,68 +340,70 @@ function stripMoneyDecorators(raw: string): { core: string; negative: boolean } 
   return { core: value, negative };
 }
 
-type NumberFormatEvidence = "dot" | "comma" | "ambiguous";
+type NumberFormatEvidence = "dot" | "comma" | "ambiguous-3" | "none";
 
-function classifyNumericCore(core: string, currencyForRow?: Currency): NumberFormatEvidence {
+function classifyNumericCore(core: string): NumberFormatEvidence {
   const hasDot = core.includes(".");
   const hasComma = core.includes(",");
   if (hasDot && hasComma) {
     if (/^\d{1,3}(?:,\d{3})+\.\d+$/.test(core)) return "dot";
     if (/^\d{1,3}(?:\.\d{3})+,\d+$/.test(core)) return "comma";
-    return "ambiguous";
+    return "none";
   }
   if (hasComma) {
     if (/^\d{1,3}(?:,\d{3}){2,}$/.test(core)) return "dot";
     const match = /^(\d+|\d{1,3}(?:[ \u00A0\u202F']\d{3})+),(\d+)$/.exec(core);
-    if (!match) return "ambiguous";
+    if (!match) return "none";
     const whole = match[1] ?? "";
     const frac = match[2] ?? "";
     if (/[ \u00A0\u202F']/.test(whole)) return "comma";
     if (frac.length !== 3) return "comma";
     if (whole === "0" || whole.length > 3) return "comma";
-    if (currencyForRow && currencyDecimals(currencyForRow) !== 3) return "dot";
-    return "ambiguous";
+    // Single separator with 1..3 leading digits and 3 trailing digits (e.g. "12,345") is
+    // genuinely ambiguous between thousands comma and 3-decimal comma.
+    return "ambiguous-3";
   }
   if (hasDot) {
     if (/^\d{1,3}(?:\.\d{3}){2,}$/.test(core)) return "comma";
     const match = /^(\d+|\d{1,3}(?:[ \u00A0\u202F']\d{3})+)\.(\d+)$/.exec(core);
-    if (!match) return "ambiguous";
+    if (!match) return "none";
     const whole = match[1] ?? "";
     const frac = match[2] ?? "";
     if (/[ \u00A0\u202F']/.test(whole)) return "dot";
     if (frac.length !== 3) return "dot";
     if (whole === "0" || whole.length > 3) return "dot";
-    if (currencyForRow && currencyDecimals(currencyForRow) !== 3) return "comma";
-    return "ambiguous";
+    // Single separator with 1..3 leading digits and 3 trailing digits (e.g. "12.345") is
+    // genuinely ambiguous between 3-decimal dot and thousands dot.
+    return "ambiguous-3";
   }
-  return "ambiguous";
+  return "none";
 }
 
 function resolveNumberFormat(
-  samples: Array<{ raw: string; currency?: Currency }>,
+  samples: Array<{ raw: string }>,
   requested: CsvNumberFormat,
-  delimiter: CsvDetectedDelimiter,
-  strictMixed: boolean,
 ): "dot" | "comma" {
   if (requested === "dot" || requested === "comma") return requested;
   let sawDot = false;
   let sawComma = false;
+  let sawAmbiguous3 = false;
   for (const sample of samples) {
     const stripped = stripMoneyDecorators(sample.raw);
     if (!stripped) continue;
-    const evidence = classifyNumericCore(stripped.core, sample.currency);
+    const evidence = classifyNumericCore(stripped.core);
     if (evidence === "dot") sawDot = true;
     else if (evidence === "comma") sawComma = true;
+    else if (evidence === "ambiguous-3") sawAmbiguous3 = true;
   }
   if (sawDot && sawComma) {
-    if (strictMixed) {
-      throw new Error(t("server.genericCsvNumberFormatMixed"));
-    }
-    return delimiter === ";" ? "comma" : "dot";
+    throw new Error(t("server.genericCsvNumberFormatMixed"));
   }
   if (sawComma) return "comma";
   if (sawDot) return "dot";
-  return delimiter === ";" ? "comma" : "dot";
+  if (sawAmbiguous3) {
+    throw new Error(t("server.genericCsvNumberFormatAmbiguous"));
+  }
+  return "dot";
 }
 
 export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHeaderInspection {
@@ -510,33 +509,15 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     sampleDates.length > 0 &&
     sampleDates.every((value) => /^\d{1,2}\.\d{1,2}\.\d{4}(?:[ T].*)?$/.test(value));
 
-  const numericColIndices = [amountColumn, debitColumn, creditColumn, balanceColumn]
-    .filter((name): name is string => Boolean(name))
-    .map((name) => headers.indexOf(name))
-    .filter((idx) => idx >= 0);
-  const numericSamples: Array<{ raw: string; currency?: Currency }> = [];
-  for (const row of sampleRows) {
-    for (const idx of numericColIndices) {
-      const raw = row[idx] ?? "";
-      if (raw.trim()) {
-        numericSamples.push({ raw, currency: currencySuggestion.currency });
-      }
-    }
-  }
-  const detectedNumberFormat = resolveNumberFormat(
-    numericSamples,
-    "auto",
-    detectedDelimiter,
-    false,
-  );
-
   const suggested: Partial<CsvColumnMapping> = {
     ...(currencySuggestion.currency ? { currency: currencySuggestion.currency } : {}),
     ...(currencySuggestion.currencyColumn
       ? { currencyColumn: currencySuggestion.currencyColumn }
       : {}),
     delimiter: delimiter && delimiter !== "auto" ? delimiter : "auto",
-    numberFormat: detectedNumberFormat === "comma" ? "comma" : "auto",
+    // Keep automatic full-file number format detection unless the user overrides it explicitly,
+    // so a 4-row sample never locks in the wrong format for rows further down the file.
+    numberFormat: "auto",
     dateFormat: allEuDotDates ? "eu-dot" : "auto",
     ...(dateColumn ? { dateColumn } : {}),
     ...(descriptionColumn ? { descriptionColumn } : {}),
@@ -795,12 +776,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
       if (cell.trim()) numericSamples.push({ raw: cell, currency: rowCurrency });
     }
   }
-  const resolvedNumberFormat = resolveNumberFormat(
-    numericSamples,
-    requestedNumberFormat,
-    resolvedDelimiter,
-    true,
-  );
+  const resolvedNumberFormat = resolveNumberFormat(numericSamples, requestedNumberFormat);
 
   const resolvedSlash = resolveSlashFormat(
     dataRows.map((row) => row[dateIdx] ?? ""),

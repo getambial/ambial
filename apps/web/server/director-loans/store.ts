@@ -12,6 +12,8 @@ import type {
 import type { DirectorLoanTotals } from "../../lib/reports";
 import { readCompanyCapabilitiesInTx } from "../company-capabilities";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { DirectorLoanError } from "./error";
 import { recordDirectorLoans, type RecordDirectorLoanInput } from "./record";
 import { previewDirectorLoanRepayment, recordDirectorLoanRepayment } from "./repayment";
@@ -30,7 +32,9 @@ export type { ReverseDirectorLoanInput } from "./reverse";
 export function directorLoanStore(
   database: Pool,
   registry: CountryPackRegistry = countryPackRegistry,
+  connectorRegistry?: BankConnectorRegistryMap,
 ) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const unavailable = () => new DirectorLoanError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new DirectorLoanError("validation", t("server.insufficientPermission"));
   const readOnly = companyReadOnly(database, unavailable);
@@ -60,12 +64,12 @@ export function directorLoanStore(
     },
     async recordDirectorLoan(userId: string, companyId: string, input: RecordDirectorLoanInput) {
       return write(userId, companyId, "bookkeeping.write", (client) =>
-        recordDirectorLoans(client, userId, companyId, [input], registry),
+        recordDirectorLoans(client, userId, companyId, [input], registry, syncedProviders),
       );
     },
     async recordDirectorLoans(userId: string, companyId: string, items: RecordDirectorLoanInput[]) {
       return write(userId, companyId, "bookkeeping.write", (client) =>
-        recordDirectorLoans(client, userId, companyId, items, registry),
+        recordDirectorLoans(client, userId, companyId, items, registry, syncedProviders),
       );
     },
     async previewDirectorLoanRepayment(
@@ -74,7 +78,7 @@ export function directorLoanStore(
       input: PreviewDirectorLoanRepaymentInput,
     ) {
       return readOnly(userId, companyId, (client) =>
-        previewDirectorLoanRepayment(client, userId, companyId, input, registry),
+        previewDirectorLoanRepayment(client, userId, companyId, input, registry, syncedProviders),
       );
     },
     async recordDirectorLoanRepayment(
@@ -83,7 +87,7 @@ export function directorLoanStore(
       input: RecordDirectorLoanRepaymentInput,
     ) {
       return write(userId, companyId, "bookkeeping.write", (client) =>
-        recordDirectorLoanRepayment(client, userId, companyId, input, registry),
+        recordDirectorLoanRepayment(client, userId, companyId, input, registry, syncedProviders),
       );
     },
     async reverseDirectorLoanAdvance(

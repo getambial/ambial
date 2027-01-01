@@ -9,6 +9,8 @@ import type { MatchPaymentInput, PaymentCandidate } from "../../lib/payments";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 
@@ -36,8 +38,8 @@ const matchingTerms = `jsonb_build_object(
   'issueDate', i.terms->'issueDate', 'customer', i.terms->'customer'
 )`;
 
-function eligible(row: PaymentTransaction) {
-  return isStatementPayment(row.provider, row.evidence.type, row.evidence.amount);
+function eligible(row: PaymentTransaction, syncedProviders?: readonly string[]) {
+  return isStatementPayment(row.provider, row.evidence.type, row.evidence.amount, syncedProviders);
 }
 
 function canMatch(invoice: InvoiceRow, transaction: PaymentTransaction) {
@@ -55,7 +57,8 @@ function referenceMatches(reference: string, number: string) {
   return new RegExp(`(^|[^a-z0-9_-])${identifier}($|[^a-z0-9_-])`, "i").test(reference);
 }
 
-export function paymentStore(database: Pool) {
+export function paymentStore(database: Pool, connectorRegistry?: BankConnectorRegistryMap) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const unavailable = () => new PaymentMatchError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new PaymentMatchError("validation", t("server.insufficientPermission"));
   const readOnly = companyReadOnly(database, unavailable);
@@ -74,7 +77,7 @@ export function paymentStore(database: Pool) {
         );
         const row = transaction.rows[0];
         if (!row) throw new PaymentMatchError("not-found", t("server.transactionUnavailable"));
-        if (!eligible(row)) return [];
+        if (!eligible(row, syncedProviders)) return [];
         const matched = await client.query(
           `SELECT transaction_id FROM active_invoice_payment_match WHERE company_id = $1 AND transaction_id = $2
            UNION ALL SELECT transaction_id FROM active_director_loan_advance WHERE company_id = $1 AND transaction_id = $2
@@ -233,7 +236,7 @@ export function paymentStore(database: Pool) {
           row.evidence.completedDate,
           (message) => new PaymentMatchError("conflict", message),
         );
-        if (!eligible(row) || !canMatch(invoice, row))
+        if (!eligible(row, syncedProviders) || !canMatch(invoice, row))
           throw new PaymentMatchError("validation", t("server.invoicePaymentIneligible"));
         const insertedMatch = await client.query<{ id: string }>(
           "INSERT INTO invoice_payment_match (company_id, transaction_id, invoice_id, evidence_hash, invoice_version, approved_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",

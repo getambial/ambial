@@ -4,8 +4,10 @@ import { createHash } from "node:crypto";
 import { type Currency, isCurrency } from "@ambial/core/money";
 import type { Pool, PoolClient } from "pg";
 import { t } from "@/i18n/server";
+import { formatDate } from "../../lib/format";
 import type { CompanyWallet, LinkWalletSourceInput, WalletSourceRef } from "../../lib/wallets";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { readCompanyLockDate } from "../period-locks/store";
 import { StoreError } from "../store-error";
 
 export class WalletStoreError extends StoreError {}
@@ -249,6 +251,103 @@ export function walletStore(database: Pool) {
           const wallet = wallets[0];
           if (!wallet) throw new WalletStoreError("not-found", "Target wallet not found.");
           return wallet;
+        }
+
+        const expectedSourceWalletId =
+          typeof input.expectedSourceWalletId === "string"
+            ? input.expectedSourceWalletId.trim()
+            : undefined;
+        if (expectedSourceWalletId !== undefined && previousWalletId !== expectedSourceWalletId) {
+          throw new WalletStoreError(
+            "conflict",
+            "This account's wallet link changed while you were reviewing it. Refresh and try again.",
+          );
+        }
+
+        // Protect locked accounting periods: relinking wallets with transactions, openings, or
+        // balance observations on or before the lock date can alter locked cash/overdraft reports.
+        const lockDate = await readCompanyLockDate(client, companyId);
+        if (lockDate) {
+          const lockedRes = await client.query<{ earliest: string | null }>(
+            `SELECT min(d)::text AS earliest FROM (
+               SELECT t.completed_date AS d
+               FROM statement_transaction t
+               JOIN wallet_source ws
+                 ON ws.company_id = t.company_id
+                AND ws.provider = t.provider
+                AND ws.account_name = t.account
+                AND ws.currency = t.currency
+               WHERE t.company_id = $1
+                 AND t.completed_date <= $2::date
+                 AND (ws.wallet_id = $3 OR (t.provider = $4 AND t.account = $5 AND t.currency = $6))
+               UNION ALL
+               SELECT o.as_of_date AS d
+               FROM company_opening_balance o
+               JOIN wallet_source ws
+                 ON ws.company_id = o.company_id
+                AND ws.provider = o.provider
+                AND ws.account_name = o.account
+                AND ws.currency = o.currency
+               WHERE o.company_id = $1
+                 AND o.account_kind = 'wallet'
+                 AND o.as_of_date <= $2::date
+                 AND (ws.wallet_id = $3 OR (o.provider = $4 AND o.account = $5 AND o.currency = $6))
+               UNION ALL
+               SELECT obs.observed_date AS d
+               FROM bank_account_balance_observation obs
+               JOIN wallet_source ws
+                 ON ws.company_id = obs.company_id
+                AND ws.provider = obs.provider
+                AND ws.account_name = obs.account_name
+                AND ws.currency = obs.currency
+               WHERE obs.company_id = $1
+                 AND obs.observed_date <= $2::date
+                 AND (ws.wallet_id = $3 OR (obs.provider = $4 AND obs.account_name = $5 AND obs.currency = $6))
+             ) affected`,
+            [companyId, lockDate, targetWalletId, provider, accountName, currency],
+          );
+          const earliestLocked = lockedRes.rows[0]?.earliest;
+          if (earliestLocked) {
+            throw new WalletStoreError(
+              "conflict",
+              t("server.periodLocked", {
+                date: formatDate(earliestLocked),
+                lockDate: formatDate(lockDate),
+              }),
+            );
+          }
+        }
+
+        // Reject linking sources whose imported transaction date ranges overlap so CSV and live
+        // feed movements covering the same period cannot double-book expenses or deposits.
+        const [targetRange, sourceRange] = await Promise.all([
+          client.query<{ min_date: string | null; max_date: string | null }>(
+            `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
+             FROM statement_transaction t
+             JOIN wallet_source ws
+               ON ws.company_id = t.company_id
+              AND ws.provider = t.provider
+              AND ws.account_name = t.account
+              AND ws.currency = t.currency
+             WHERE t.company_id = $1 AND ws.wallet_id = $2`,
+            [companyId, targetWalletId],
+          ),
+          client.query<{ min_date: string | null; max_date: string | null }>(
+            `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
+             FROM statement_transaction
+             WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
+            [companyId, provider, accountName, currency],
+          ),
+        ]);
+        const tMin = targetRange.rows[0]?.min_date;
+        const tMax = targetRange.rows[0]?.max_date;
+        const sMin = sourceRange.rows[0]?.min_date;
+        const sMax = sourceRange.rows[0]?.max_date;
+        if (tMin && tMax && sMin && sMax && sMin <= tMax && tMin <= sMax) {
+          throw new WalletStoreError(
+            "conflict",
+            "Cannot link these accounts because their transaction dates overlap. Ensure the historical statement ends before the connected feed begins.",
+          );
         }
 
         // Reject linking if BOTH the target wallet and the source being moved already carry
