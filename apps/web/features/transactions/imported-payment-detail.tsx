@@ -626,7 +626,7 @@ export function ImportedPaymentDetail({
           </p>
         </DetailSection>
       </DetailPanel>
-      {confirmation && !matched && !directorLoan && (
+      {canWriteBooks && confirmation && !matched && !directorLoan && (
         <PaymentMatchDialog
           companyId={companyId}
           companyName={companyName}
@@ -647,7 +647,7 @@ export function ImportedPaymentDetail({
           }}
         />
       )}
-      {treatmentConfirmation ? (
+      {canWriteBooks && treatmentConfirmation ? (
         <BankTreatmentDialog
           companyId={companyId}
           companyName={companyName}
@@ -668,7 +668,7 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {stripeConfirmation ? (
+      {canWriteBooks && stripeConfirmation ? (
         <StripePayoutMatchDialog
           companyId={companyId}
           companyName={companyName}
@@ -688,7 +688,7 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {reverseTarget ? (
+      {canWriteBooks && reverseTarget ? (
         <ReverseClassificationDialog
           companyId={companyId}
           companyName={companyName}
@@ -704,7 +704,7 @@ export function ImportedPaymentDetail({
           }}
         />
       ) : null}
-      {loanConfirmation && canRecordLoan && !matched && !directorLoan && (
+      {canWriteBooks && loanConfirmation && canRecordLoan && !matched && !directorLoan && (
         <DirectorLoanDialog
           companyId={companyId}
           companyName={companyName}

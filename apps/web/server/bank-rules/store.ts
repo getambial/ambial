@@ -26,6 +26,7 @@ import {
   insertExpense,
   validateExpenseDetails,
 } from "../expenses/approval";
+import { compareCodeUnits, normalizeIdempotencyKey } from "../idempotency-key";
 import { findActiveClassification } from "../imports/classification-guard";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -460,7 +461,8 @@ export function bankRuleStore(database: Pool) {
       companyId: string,
       input: ApplyBankRuleBatchInput,
     ): Promise<{ recordedCount: number }> {
-      if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim()) {
+      const approvalId = normalizeIdempotencyKey(input?.approvalId);
+      if (!approvalId) {
         throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
       }
       if (
@@ -508,9 +510,7 @@ export function bankRuleStore(database: Pool) {
               expenseDescription: item.expenseDescription,
             }),
           }))
-          .sort((a, b) =>
-            a.transactionId < b.transactionId ? -1 : a.transactionId > b.transactionId ? 1 : 0,
-          );
+          .sort((a, b) => compareCodeUnits(a.transactionId, b.transactionId));
       } catch (error) {
         if (error instanceof ExpenseStoreError) {
           throw new BankRuleError(error.code, error.message);
@@ -531,14 +531,14 @@ export function bankRuleStore(database: Pool) {
              VALUES ($1, $2, $3, $4::jsonb)
              ON CONFLICT DO NOTHING
              RETURNING approval_id`,
-            [companyId, userId, input.approvalId.trim(), confirmation],
+            [companyId, userId, approvalId, confirmation],
           );
           if (!receipt.rowCount) {
             const previous = await client.query<{ matches: boolean }>(
               `SELECT confirmation = $4::jsonb AS matches
                FROM statement_expense_batch_approval
                WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
-              [companyId, userId, input.approvalId.trim(), confirmation],
+              [companyId, userId, approvalId, confirmation],
             );
             if (!previous.rows[0]?.matches) {
               throw new BankRuleError("conflict", t("server.expenseApprovalConflict"));

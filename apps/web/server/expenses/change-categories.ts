@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type { ChangeExpenseCategoriesInput } from "../../lib/expenses";
 import { activeExpenseCategory, ExpenseStoreError } from "./approval";
+import { compareCodeUnits, normalizeIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export async function changeExpenseCategories(
@@ -12,8 +13,8 @@ export async function changeExpenseCategories(
   companyId: string,
   input: ChangeExpenseCategoriesInput,
 ): Promise<void> {
-  if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())
-    throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  const approvalId = normalizeIdempotencyKey(input?.approvalId);
+  if (!approvalId) throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
   if (
     typeof input.category !== "string" ||
     !input.category.trim() ||
@@ -43,7 +44,7 @@ export async function changeExpenseCategories(
   )
     throw new ExpenseStoreError("validation", t("server.expenseCategoryChangeRequired"));
   const transactions = [...input.transactions].sort((a, b) =>
-    a.transactionId < b.transactionId ? -1 : a.transactionId > b.transactionId ? 1 : 0,
+    compareCodeUnits(a.transactionId, b.transactionId),
   );
   const confirmation = JSON.stringify({
     transactions: transactions.map(
@@ -69,13 +70,13 @@ export async function changeExpenseCategories(
   const receipt = await client.query(
     `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
      VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id`,
-    [companyId, userId, input.approvalId, confirmation],
+    [companyId, userId, approvalId, confirmation],
   );
   if (!receipt.rowCount) {
     const previous = await client.query<{ matches: boolean }>(
       `SELECT confirmation = $4::jsonb AS matches FROM statement_expense_category_approval
        WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
-      [companyId, userId, input.approvalId, confirmation],
+      [companyId, userId, approvalId, confirmation],
     );
     if (!previous.rows[0]?.matches)
       throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
@@ -157,7 +158,7 @@ export async function changeExpenseCategories(
         input.category,
         categoryName,
         userId,
-        input.approvalId,
+        approvalId,
       ],
     );
   }

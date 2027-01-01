@@ -4,6 +4,7 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { hasCompanyPermission } from "../../lib/company-capabilities";
+import { compareCodeUnits } from "../idempotency-key";
 import {
   normalizeManualReceiptMetadata,
   type Receipt,
@@ -258,6 +259,16 @@ export function receiptStore(
       transactionId: string | null,
     ): Promise<void> {
       return write(userId, companyId, "bookkeeping.write", async (client) => {
+        // Global lock hierarchy: lock statement_transaction (level 4) BEFORE receipt (level 7)
+        // so receipt linking cannot form a lock cycle with director loans + personal expenses.
+        if (transactionId !== null) {
+          const transaction = await client.query(
+            "SELECT id FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR SHARE",
+            [companyId, transactionId],
+          );
+          if (!transaction.rowCount)
+            throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
+        }
         const result = await client.query<{
           transaction_id: string | null;
           personal_expense_id: string | null;
@@ -272,14 +283,6 @@ export function receiptStore(
         if (row.transaction_id === transactionId) return;
         if (row.transaction_id !== expectedTransactionId)
           throw new ReceiptError("conflict", t("server.receiptLinkChanged"));
-        if (transactionId !== null) {
-          const transaction = await client.query(
-            "SELECT id FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR SHARE",
-            [companyId, transactionId],
-          );
-          if (!transaction.rowCount)
-            throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
-        }
         await client.query(
           "UPDATE receipt SET transaction_id = $3 WHERE company_id = $1 AND id = $2",
           [companyId, receiptId, transactionId],
@@ -328,13 +331,24 @@ export function receiptStore(
       }
 
       // Deterministic sorted lock ordering prevents deadlocks across concurrent batch requests.
-      const sortedPairs = [...pairs].sort((a, b) =>
-        a.receiptId < b.receiptId ? -1 : a.receiptId > b.receiptId ? 1 : 0,
-      );
+      const sortedPairs = [...pairs].sort((a, b) => compareCodeUnits(a.receiptId, b.receiptId));
       const receiptIds = sortedPairs.map((pair) => pair.receiptId);
-      const transactionIds = [...seenTransactions].sort();
+      const transactionIds = [...seenTransactions].sort(compareCodeUnits);
 
       return write(userId, companyId, "bookkeeping.write", async (client) => {
+        // Global lock hierarchy: lock statement_transaction (level 4) BEFORE receipt (level 7).
+        const lockedTxs = await client.query<{ id: string }>(
+          `SELECT id
+           FROM statement_transaction
+           WHERE company_id = $1 AND id = ANY($2::text[])
+           ORDER BY id
+           FOR SHARE`,
+          [companyId, transactionIds],
+        );
+        if (lockedTxs.rows.length !== transactionIds.length) {
+          throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
+        }
+
         const lockedReceipts = await client.query<{
           id: string;
           transaction_id: string | null;
@@ -349,18 +363,6 @@ export function receiptStore(
         );
         if (lockedReceipts.rows.length !== sortedPairs.length) {
           throw unavailable();
-        }
-
-        const lockedTxs = await client.query<{ id: string }>(
-          `SELECT id
-           FROM statement_transaction
-           WHERE company_id = $1 AND id = ANY($2::text[])
-           ORDER BY id
-           FOR SHARE`,
-          [companyId, transactionIds],
-        );
-        if (lockedTxs.rows.length !== transactionIds.length) {
-          throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
         }
 
         const receiptById = new Map(lockedReceipts.rows.map((row) => [row.id, row]));
@@ -407,11 +409,7 @@ export function receiptStore(
         throw new ReceiptError("validation", t("server.receiptLinkSelectionRequired"));
       }
       return write(userId, companyId, "bookkeeping.write", async (client) => {
-        const foundReceipt = await client.query(
-          "SELECT id FROM receipt WHERE company_id = $1 AND id = $2 FOR SHARE",
-          [companyId, receiptId],
-        );
-        if (!foundReceipt.rowCount) throw unavailable();
+        // Global lock hierarchy: lock statement_transaction (level 4) BEFORE receipt (level 7).
         const foundTx = await client.query(
           "SELECT id FROM statement_transaction WHERE company_id = $1 AND id = $2 FOR SHARE",
           [companyId, transactionId],
@@ -419,6 +417,11 @@ export function receiptStore(
         if (!foundTx.rowCount) {
           throw new ReceiptError("validation", t("server.receiptTransactionRequired"));
         }
+        const foundReceipt = await client.query(
+          "SELECT id FROM receipt WHERE company_id = $1 AND id = $2 FOR SHARE",
+          [companyId, receiptId],
+        );
+        if (!foundReceipt.rowCount) throw unavailable();
         await client.query(
           `INSERT INTO receipt_match_dismissal (company_id, receipt_id, transaction_id, dismissed_by)
            VALUES ($1, $2, $3, $4)

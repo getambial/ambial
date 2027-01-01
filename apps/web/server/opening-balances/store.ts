@@ -13,6 +13,7 @@ import type {
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
+import { normalizeIdempotencyKey } from "../idempotency-key";
 import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { StoreError } from "@/server/store-error";
@@ -257,8 +258,8 @@ export function openingBalanceStore(database: Pool) {
           throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }
 
-        const operationId = typeof input.operationId === "string" ? input.operationId.trim() : "";
-        if (!operationId || operationId.length > 120) {
+        const operationId = normalizeIdempotencyKey(input.operationId);
+        if (!operationId) {
           throw new OpeningBalanceError("validation", t("server.openingOperationRequired"));
         }
 
@@ -439,6 +440,66 @@ export function openingBalanceStore(database: Pool) {
           const racedReplay = await resolveDurableOperationReceipt(walletFingerprint, winner);
           if (racedReplay) {
             return mapRow(racedReplay);
+          }
+          throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
+        }
+
+        // Recognise an already-completed director-loan operation BEFORE requiring current
+        // business-profile or active-party eligibility so retries survive counterparty archival.
+        const priorLoanOp = await client.query<{
+          balance_id: string;
+          resulting_revision: number;
+        }>(
+          `SELECT balance_id, resulting_revision
+           FROM company_opening_balance_operation
+           WHERE company_id = $1 AND recorded_by = $2 AND operation_id = $3`,
+          [companyId, userId, operationId],
+        );
+        const existingLoanReceipt = priorLoanOp.rows[0];
+        if (existingLoanReceipt) {
+          const liveLoan = await client.query<StoredOpeningRow>(
+            `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
+                    minor_units::text, as_of_date::text, revision
+             FROM company_opening_balance
+             WHERE company_id = $1 AND id = $2
+             FOR SHARE`,
+            [companyId, existingLoanReceipt.balance_id],
+          );
+          const row = liveLoan.rows[0];
+          const requestedPartyId =
+            typeof input.partyId === "string" ? input.partyId.trim() : undefined;
+          if (
+            row &&
+            row.account_kind === "director-loan" &&
+            row.party_id &&
+            row.revision === existingLoanReceipt.resulting_revision &&
+            (requestedPartyId === undefined || requestedPartyId === row.party_id)
+          ) {
+            const replayFingerprint = JSON.stringify({
+              accountKind: "director-loan",
+              partyId: row.party_id,
+              currency: input.currency,
+              minorUnits: parsed.minorUnits.toString(),
+              asOfDate: input.asOfDate,
+              expectedId,
+              expectedRevision,
+            });
+            const verified = await client.query<{ matches: boolean }>(
+              `SELECT request_fingerprint = $4::jsonb AS matches
+               FROM company_opening_balance_operation
+               WHERE company_id = $1 AND recorded_by = $2 AND operation_id = $3`,
+              [companyId, userId, operationId, replayFingerprint],
+            );
+            if (verified.rows[0]?.matches) {
+              const partyMeta = await client.query<{ display_name: string }>(
+                "SELECT display_name FROM company_party WHERE company_id = $1 AND id = $2",
+                [companyId, row.party_id],
+              );
+              return mapRow({
+                ...row,
+                party_name: partyMeta.rows[0]?.display_name ?? null,
+              });
+            }
           }
           throw new OpeningBalanceError("conflict", t("server.openingBalanceChanged"));
         }

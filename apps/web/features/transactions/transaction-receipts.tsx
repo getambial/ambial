@@ -101,6 +101,7 @@ export function TransactionReceipts({
   const actionBusy = busy || Boolean(linkingId || dismissingId);
 
   async function upload(file: File) {
+    if (!canWriteBooks) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -338,7 +339,7 @@ export function TransactionReceipts({
           </div>
         )}
       </DetailSection>
-      {confirmation && (
+      {canWriteBooks && confirmation && (
         <ReceiptLinkDialog
           receipt={confirmation.receipt}
           companyId={companyId}

@@ -36,11 +36,14 @@ export function DirectorLoanRepaymentDialog({
   const directorParties = eligibleDirectorLoanParties(shell?.parties ?? []);
   const defaultParty = defaultCounterpartyForActor(shell?.parties ?? [], shell?.currentUserId);
   const [selectedPartyId, setSelectedPartyId] = useState(defaultParty?.id ?? "");
+  const selectedParty = directorParties.find((party) => party.id === selectedPartyId) ?? null;
+  const selectedPartyInvalid = Boolean(selectedPartyId) && !selectedParty;
   const partiesLoaded = Boolean(shell?.partiesLoaded);
   const noEligibleParties = partiesLoaded && directorParties.length === 0;
   const showPartyPicker =
-    directorParties.length > 1 || (directorParties.length > 0 && !defaultParty);
-  const awaitingPartySelection = (partiesLoaded || directorParties.length > 0) && !selectedPartyId;
+    directorParties.length > 1 || (directorParties.length > 0 && !selectedParty);
+  const awaitingPartySelection = (partiesLoaded || directorParties.length > 0) && !selectedParty;
+  const resolvedPartyId = selectedParty?.id ?? "";
   const [preview, setPreview] = useState<DirectorLoanRepaymentPreview | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [loading, startLoading] = useTransition();
@@ -59,7 +62,7 @@ export function DirectorLoanRepaymentDialog({
         const result = await previewDirectorLoanRepaymentAction(companyId, {
           transactionId: row.id,
           evidenceHash: row.evidenceHash,
-          ...(selectedPartyId ? { partyId: selectedPartyId } : {}),
+          ...(resolvedPartyId ? { partyId: resolvedPartyId } : {}),
         });
         if (reqId !== previewRequestId.current) return;
         if ("error" in result) {
@@ -74,18 +77,15 @@ export function DirectorLoanRepaymentDialog({
         setError(t("transactions.repaymentLoadFailed"));
       }
     });
-  }, [awaitingPartySelection, companyId, row.id, row.evidenceHash, selectedPartyId]);
+  }, [awaitingPartySelection, companyId, row.id, row.evidenceHash, resolvedPartyId]);
   useEffect(() => load(), [load]);
 
   const previewMatchesSelection = Boolean(
-    preview && (!selectedPartyId || preview.partyId === selectedPartyId),
+    preview && !awaitingPartySelection && (!resolvedPartyId || preview.partyId === resolvedPartyId),
   );
   const activePreview = previewMatchesSelection ? preview : null;
 
-  const resolvedPartyName =
-    activePreview?.partyName ??
-    directorParties.find((party) => party.id === selectedPartyId)?.displayName ??
-    null;
+  const resolvedPartyName = activePreview?.partyName ?? selectedParty?.displayName ?? null;
 
   function record() {
     if (!confirmed || !activePreview?.eligible || pending || stale) return;
@@ -129,6 +129,9 @@ export function DirectorLoanRepaymentDialog({
           <Feedback tone="warning" title={t("transactions.noEligibleDirectorsTitle")}>
             <p>{t("transactions.noEligibleDirectorsHelp")}</p>
           </Feedback>
+        )}
+        {selectedPartyInvalid && directorParties.length > 0 && (
+          <Feedback tone="warning" title={t("company.selectedDirectorNoLongerActive")} />
         )}
         {showPartyPicker && (
           <label htmlFor={`${id}-party`} className="grid gap-2 text-body font-medium">

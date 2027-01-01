@@ -15,6 +15,7 @@ import type {
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { findActiveClassification } from "../imports/classification-guard";
+import { normalizeIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -76,15 +77,10 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       input: RecordExpenseInput,
     ): Promise<ApprovedExpense> {
       return write(userId, companyId, "bookkeeping.write", async (client, role) => {
-        if (
-          !input ||
-          typeof input.approvalId !== "string" ||
-          !input.approvalId.trim() ||
-          input.approvalId.trim().length > 120
-        ) {
+        const approvalId = normalizeIdempotencyKey(input?.approvalId);
+        if (!approvalId) {
           throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
         }
-        const approvalId = input.approvalId.trim();
         const expenseDescription = validateExpenseDetails(input);
         const requestedVatRateId = input.vatRateId?.trim() || null;
         const confirmation = JSON.stringify({

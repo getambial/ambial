@@ -696,7 +696,7 @@ export function ConnectedFeeds({
         </CardBody>
       </Card>
 
-      {connectOpen ? (
+      {canManageConnections && connectOpen ? (
         <Dialog title={t("banking.connectFeedTitle")} onClose={closeConnectDialog}>
           <form onSubmit={submitConnect} className="grid gap-4 p-6">
             <div className="grid gap-1.5">
@@ -934,7 +934,7 @@ export function ConnectedFeeds({
         </Dialog>
       ) : null}
 
-      {reconnectTarget ? (
+      {canManageConnections && reconnectTarget ? (
         <Dialog
           title={t("banking.reconnectFeedTitle", { name: reconnectTarget.displayName })}
           onClose={closeReconnectDialog}
@@ -980,7 +980,7 @@ export function ConnectedFeeds({
         </Dialog>
       ) : null}
 
-      {disconnectTarget ? (
+      {canManageConnections && disconnectTarget ? (
         <Dialog
           title={t("banking.disconnectConfirmTitle", { name: disconnectTarget.displayName })}
           onClose={closeDisconnectDialog}

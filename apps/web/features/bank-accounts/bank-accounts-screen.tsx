@@ -1,10 +1,14 @@
+"use client";
+
 import { t } from "@/i18n";
 import { deserializeMoney } from "@ambial/core/money";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Landmark, Upload } from "lucide-react";
 import { ButtonLink, EmptyState, PageHeader, Panel, SummaryList } from "@/components/ui";
 import { CompanyPage } from "@/features/shell/company-page";
+import { useOptionalShell } from "@/features/shell/shell-context";
 import type { BankConnectionView, BankConnectorDescriptor } from "@/lib/bank-sync";
+import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
 import type { ImportedWallet } from "@/lib/statement-import";
 import { ConnectedFeeds, type FeedNotice } from "./connected-feeds";
@@ -29,6 +33,10 @@ export function BankAccountsScreen({
   nowIso?: string;
   selectedWalletKey?: string;
 }) {
+  const shell = useOptionalShell();
+  const canWriteBooks = shell
+    ? hasCompanyPermission(shell.capabilities.role, "bookkeeping.write")
+    : true;
   const base = `/app/companies/${companyId}`;
   const selected = wallets.find((wallet) => walletKey(wallet) === selectedWalletKey) ?? wallets[0];
   return (
@@ -36,24 +44,26 @@ export function BankAccountsScreen({
       <PageHeader
         title={t("banking.bankAccounts")}
         actions={
-          <>
-            <ButtonLink
-              href={`${base}/bank-accounts/stripe`}
-              size="sm"
-              variant="secondary"
-              leadingIcon={<Upload />}
-            >
-              {t("banking.importStripePayouts")}
-            </ButtonLink>
-            <ButtonLink
-              href={`${base}/bank-accounts/import`}
-              size="sm"
-              variant="primary"
-              leadingIcon={<Upload />}
-            >
-              {t("banking.importStatement")}
-            </ButtonLink>
-          </>
+          canWriteBooks ? (
+            <>
+              <ButtonLink
+                href={`${base}/bank-accounts/stripe`}
+                size="sm"
+                variant="secondary"
+                leadingIcon={<Upload />}
+              >
+                {t("banking.importStripePayouts")}
+              </ButtonLink>
+              <ButtonLink
+                href={`${base}/bank-accounts/import`}
+                size="sm"
+                variant="primary"
+                leadingIcon={<Upload />}
+              >
+                {t("banking.importStatement")}
+              </ButtonLink>
+            </>
+          ) : undefined
         }
       />
       {connectors.length > 0 ? (
@@ -129,18 +139,22 @@ export function BankAccountsScreen({
             icon={<Landmark />}
             title={t("banking.noBankAccountsYet")}
             description={
-              connectors.length > 0
-                ? t("banking.connectFeedOrImportHint")
-                : t("banking.importARevolutBusinessCsvToSeeIts")
+              !canWriteBooks
+                ? t("banking.noBankAccountsViewer")
+                : connectors.length > 0
+                  ? t("banking.connectFeedOrImportHint")
+                  : t("banking.importARevolutBusinessCsvToSeeIts")
             }
             action={
-              <ButtonLink
-                href={`${base}/bank-accounts/import`}
-                variant="primary"
-                leadingIcon={<Upload />}
-              >
-                {t("banking.importStatement")}
-              </ButtonLink>
+              canWriteBooks ? (
+                <ButtonLink
+                  href={`${base}/bank-accounts/import`}
+                  variant="primary"
+                  leadingIcon={<Upload />}
+                >
+                  {t("banking.importStatement")}
+                </ButtonLink>
+              ) : undefined
             }
           />
         </div>

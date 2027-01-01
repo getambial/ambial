@@ -11,6 +11,11 @@ export default {
   theStatementBalanceComesFromTheLatestImported:
     "The statement balance comes from the latest imported transaction with a recorded balance. Imported transactions need review before they change your books.",
   noBankAccountsYet: "No bank accounts yet",
+  noBankAccountsViewer: "Bank accounts imported by your team will appear here.",
+  importPermissionTitle: "Import access required",
+  importPermissionDescription:
+    "Your role in this company is read-only. Ask an owner, accountant or bookkeeper to import bank statements or Stripe payouts.",
+  backToBankAccounts: "Back to bank accounts",
   importARevolutBusinessCsvToSeeIts:
     "Import a Revolut Business CSV or any bank statement CSV to see its wallets and transactions here.",
   importedWallets: "Imported wallets",

@@ -5,6 +5,8 @@ export default {
   selectABusinessType: "Select a business type",
   supportedBusinessHint: "Currently supported countries: {countries}.",
   companyName: "Company name",
+  settingsReadOnlyNotice: "You can view company settings, but only owners can edit them.",
+  lockDateReadOnlyNotice: "Only owners and accountants can change the period lock date.",
   companyNameHint: "Use the name you want to see in your books.",
   createCompany: "Create company",
   logoUnsupportedFormat: "Choose a PNG or JPEG image.",

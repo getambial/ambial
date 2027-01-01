@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpeningBalancesData } from "@/lib/opening-balances";
 import type { CompanyParty } from "@/lib/parties";
+import { BankAccountsScreen } from "../bank-accounts/bank-accounts-screen";
 import { ConnectedFeeds } from "../bank-accounts/connected-feeds";
 import { DocumentsScreen } from "../documents/documents-screen";
 import { InvoiceDetail } from "../invoices/invoice-detail";
@@ -10,7 +11,11 @@ import { InvoicesScreen } from "../invoices/invoices-screen";
 import { PersonalExpenseDetail } from "../personal-expenses/personal-expense-detail";
 import { ShellProvider } from "../shell/shell-context";
 import { BankRulesPanel } from "../transactions/bank-rules-panel";
+import { DirectorLoanRepaymentDialog } from "../transactions/director-loan-repayment-dialog";
+import { ImportedTransactionDetail } from "../transactions/imported-transaction-detail";
 import { TransactionTable } from "../transactions/transaction-table";
+import { CompanySettings } from "./company-settings";
+import { LockDateSettings } from "./lock-date-settings";
 import { OpeningBalancesSettings } from "./opening-balances-settings";
 
 vi.mock("@/app/app/companies/[companyId]/bank-accounts/sync-actions", () => ({
@@ -28,14 +33,20 @@ vi.mock("@/app/app/companies/[companyId]/transactions/personal-expense-actions",
   attachPersonalReceiptAction: vi.fn(),
   reversePersonalExpenseAction: vi.fn(),
 }));
+const txActions = vi.hoisted(() => ({
+  previewRepayment: vi.fn(),
+  recordRepayment: vi.fn(),
+  reverseRepayment: vi.fn(),
+}));
 vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
   recordExpenseAction: vi.fn(),
   recordExpensesAction: vi.fn(),
   changeExpenseCategoriesAction: vi.fn(),
   recordDirectorLoanAction: vi.fn(),
   recordDirectorLoansAction: vi.fn(),
-  previewDirectorLoanRepaymentAction: vi.fn(),
-  recordDirectorLoanRepaymentAction: vi.fn(),
+  previewDirectorLoanRepaymentAction: txActions.previewRepayment,
+  recordDirectorLoanRepaymentAction: txActions.recordRepayment,
+  reverseDirectorLoanRepaymentAction: txActions.reverseRepayment,
   createBankRuleAction: vi.fn(),
   updateBankRuleAction: vi.fn(),
   deleteBankRuleAction: vi.fn(),
@@ -52,6 +63,10 @@ const boundary = vi.hoisted(() => ({
 vi.mock("@/app/app/companies/[companyId]/settings/opening-balance-actions", () => ({
   saveOpeningBalanceAction: boundary.save,
   deleteOpeningBalanceAction: boundary.remove,
+}));
+vi.mock("@/app/app/companies/[companyId]/settings/period-lock-actions", () => ({
+  loadPeriodLockReadinessAction: vi.fn(),
+  updatePeriodLockAction: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: boundary.refresh, replace: vi.fn() }),
@@ -777,4 +792,219 @@ it("hides financial write controls across Invoices, TransactionTable, BankRulesP
   expect(screen.queryByRole("button", { name: "Reverse expense" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Upload receipt" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Unlink receipt" })).toBeNull();
+});
+
+it("gates BankAccountsScreen, CompanySettings and LockDateSettings by role permissions and closes active dialogs on demotion", async () => {
+  const viewerShell = {
+    company: { ...company, role: "viewer" as const },
+    companies: [company],
+    email: "viewer@example.test",
+    currentUserId: "user-viewer",
+    parties: [],
+  };
+  const bookkeeperShell = {
+    company: { ...company, role: "bookkeeper" as const },
+    companies: [company],
+    email: "bk@example.test",
+    currentUserId: "user-bk",
+    parties: [],
+  };
+  const accountantShell = {
+    company: { ...company, role: "accountant" as const },
+    companies: [company],
+    email: "acc@example.test",
+    currentUserId: "user-acc",
+    parties: [],
+  };
+
+  // M3: BankAccountsScreen hides import CTAs for viewers and shows read-only empty copy
+  render(
+    <ShellProvider value={viewerShell}>
+      <BankAccountsScreen companyId="studio" wallets={[]} />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "Import statement" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Import Stripe payouts" })).toBeNull();
+  expect(screen.getByText("Bank accounts imported by your team will appear here.")).toBeTruthy();
+
+  // M3: CompanySettings is read-only for bookkeepers & accountants (no Save button, disabled fieldset)
+  cleanup();
+  render(
+    <ShellProvider value={bookkeeperShell}>
+      <CompanySettings
+        companyName="Example Studio"
+        businessProfile={{ countryCode: "GB", businessType: "uk-ltd" }}
+        seller={null}
+        categories={{
+          revision: 0,
+          items: [
+            {
+              id: "office",
+              name: "Office",
+              description: "Office supplies",
+              group: "operating",
+              archived: false,
+            },
+          ],
+        }}
+        save={vi.fn()}
+      />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  const companyNameInput = screen.getByLabelText(/Company name on invoices/i) as HTMLInputElement;
+  expect(companyNameInput.closest("fieldset")?.disabled).toBe(true);
+  expect(companyNameInput.matches(":disabled")).toBe(true);
+
+  // M3: LockDateSettings hides period-lock mutations for bookkeepers while exposing them for accountants
+  cleanup();
+  const lockInitial = {
+    lockDate: "2026-03-31",
+    history: [
+      {
+        id: "ev-1",
+        previousLockDate: null,
+        newLockDate: "2026-03-31",
+        reason: "Quarter close",
+        changedAt: "2026-04-02T09:00:00.000Z",
+        changedByName: "Alice",
+      },
+    ],
+  };
+  const lockView = render(
+    <ShellProvider value={bookkeeperShell}>
+      <LockDateSettings initial={lockInitial} />
+    </ShellProvider>,
+  );
+  expect(screen.queryByRole("button", { name: /Update lock date/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Unlock/i })).toBeNull();
+  expect(screen.getByText(/Only owners and accountants can change/i)).toBeTruthy();
+
+  lockView.rerender(
+    <ShellProvider value={accountantShell}>
+      <LockDateSettings initial={lockInitial} />
+    </ShellProvider>,
+  );
+  expect(screen.getByRole("button", { name: /Update lock date/i })).toBeTruthy();
+
+  // M4: Opening a repayment reversal dialog as owner and demoting to viewer immediately closes the dialog
+  cleanup();
+  txActions.reverseRepayment.mockReset();
+  const repaymentRow = {
+    id: "tx-rep-1",
+    transactionId: "bank-rep-1",
+    evidenceHash: "hash-rep-1",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "TRANSFER",
+    completedDate: "2026-04-10",
+    description: "Loan repayment",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "-5000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "95000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: null,
+    expenseCategoryName: null,
+    expenseDescription: null,
+    expenseAmount: null,
+    reviewable: false,
+    directorLoanRepayment: true,
+    directorLoanRepaymentId: "rep-rec-1",
+    directorLoanRepaymentPartyName: "Alice",
+  };
+  const renderTxDetail = (role: "owner" | "viewer") => (
+    <ShellProvider
+      value={{
+        company: { ...company, role },
+        companies: [company],
+        email: `${role}@example.test`,
+        currentUserId: `user-${role}`,
+        parties: [],
+      }}
+    >
+      <ImportedTransactionDetail
+        companyId="studio"
+        companyName="Example Studio"
+        row={repaymentRow}
+        categories={[{ id: "office", name: "Office" }]}
+        receipts={[]}
+        onClose={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const detailView = render(renderTxDetail("owner"));
+  fireEvent.click(screen.getByRole("button", { name: "Reverse classification" }));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  detailView.rerender(renderTxDetail("viewer"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(txActions.reverseRepayment).not.toHaveBeenCalled();
+
+  // L1: DirectorLoanRepaymentDialog keeps director picker visible when empty selection refreshes to 1 director,
+  // and invalidates preview when selected director is archived!
+  cleanup();
+  txActions.previewRepayment.mockResolvedValue({
+    data: {
+      eligible: true,
+      partyId: "party-alice",
+      partyName: "Alice",
+      before: { currency: "GBP", minorUnits: "10000" },
+      repayment: { currency: "GBP", minorUnits: "5000" },
+      after: { currency: "GBP", minorUnits: "5000" },
+      previewToken: "tok-1",
+    },
+  });
+  const aliceUnlinked = {
+    id: "party-alice",
+    companyId: "studio",
+    kind: "director" as const,
+    displayName: "Alice",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const bobUnlinked = {
+    id: "party-bob",
+    companyId: "studio",
+    kind: "director" as const,
+    displayName: "Bob",
+    linkedUserId: null,
+    archived: false,
+    createdAt: "2026-04-01T00:00:00.000Z",
+  };
+  const renderRepaymentDialog = (parties: CompanyParty[]) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "bookkeeper" },
+        companies: [company],
+        email: "bk@example.test",
+        currentUserId: "user-bk",
+        parties,
+      }}
+    >
+      <DirectorLoanRepaymentDialog
+        companyId="studio"
+        companyName="Example Studio"
+        row={{ ...repaymentRow, directorLoanRepayment: false, directorLoanRepaymentId: null }}
+        onClose={vi.fn()}
+        onRecorded={vi.fn()}
+        onStale={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const repView = render(renderRepaymentDialog([aliceUnlinked, bobUnlinked]));
+  expect((screen.getByLabelText("Director") as HTMLSelectElement).value).toBe("");
+  // Refresh down to sole eligible director Alice -> picker stays visible!
+  repView.rerender(renderRepaymentDialog([aliceUnlinked]));
+  const repPicker = screen.getByLabelText("Director") as HTMLSelectElement;
+  fireEvent.change(repPicker, { target: { value: "party-alice" } });
+  expect(await screen.findByRole("button", { name: "Confirm repayment" })).toBeTruthy();
+  // Archive Alice while Bob is active -> warning shown and Confirm repayment immediately hidden!
+  repView.rerender(renderRepaymentDialog([{ ...aliceUnlinked, archived: true }, bobUnlinked]));
+  expect(screen.getByText(/selected director is no longer active/i)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Confirm repayment" })).toBeNull();
 });

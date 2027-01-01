@@ -6,6 +6,7 @@ import type { PoolClient } from "pg";
 import type { CompanyRole } from "../../lib/company-capabilities";
 import { countryPackRegistry } from "../../lib/country-packs";
 import type { RecordExpensesInput } from "../../lib/expenses";
+import { compareCodeUnits, normalizeIdempotencyKey } from "../idempotency-key";
 import { findActiveClassification } from "../imports/classification-guard";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 import {
@@ -24,8 +25,8 @@ export async function recordExpenses(
   role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
 ): Promise<void> {
-  if (!input || typeof input.approvalId !== "string" || !input.approvalId.trim())
-    throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  const approvalId = normalizeIdempotencyKey(input?.approvalId);
+  if (!approvalId) throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
   const expenseDescription = validateExpenseDetails(input);
   if (
     !Array.isArray(input.transactions) ||
@@ -43,7 +44,7 @@ export async function recordExpenses(
   )
     throw new ExpenseStoreError("validation", t("server.expenseTransactionsRequired"));
   const transactions = [...input.transactions].sort((a, b) =>
-    a.transactionId < b.transactionId ? -1 : a.transactionId > b.transactionId ? 1 : 0,
+    compareCodeUnits(a.transactionId, b.transactionId),
   );
   const vatRateId = input.vatRateId?.trim() || undefined;
   const confirmation = JSON.stringify({
@@ -58,12 +59,12 @@ export async function recordExpenses(
   });
   const receipt = await client.query(
     "INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id",
-    [companyId, userId, input.approvalId, confirmation],
+    [companyId, userId, approvalId, confirmation],
   );
   if (!receipt.rowCount) {
     const previous = await client.query<{ matches: boolean }>(
       "SELECT confirmation = $4::jsonb AS matches FROM statement_expense_batch_approval WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3",
-      [companyId, userId, input.approvalId, confirmation],
+      [companyId, userId, approvalId, confirmation],
     );
     if (!previous.rows[0]?.matches)
       throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));

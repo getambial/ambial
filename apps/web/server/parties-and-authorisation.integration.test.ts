@@ -2909,66 +2909,75 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     const nfdId = nfcId.replace("\u00e9", "e\u0301");
     expect(nfcId.localeCompare(nfdId)).toBe(0);
     expect(nfcId === nfdId).toBe(false);
-    // Lock u1 so the first batch claims both approval IDs in strict code-unit order and blocks on
-    // statement_transaction, while the second batch (opposite input order) blocks cleanly on the
-    // FIRST approval ID rather than deadlocking on the pair!
-    const uniLockClient = await db.connect();
-    let uniP1Pid = 0;
-    let uniP2Pid = 0;
+    // Code-unit order puts nfdId ("e\u0301", U+0065) strictly BEFORE nfcId ("\u00e9", U+00E9).
+    // Hold an uncommitted claim on nfdId in `blocker`, launch Batch A in opposite input order
+    // [nfcId, nfdId], wait until Batch A blocks on `blocker`, then probe nfcId inside `blocker`:
+    //   - Fixed code-unit order: Batch A tries nfdId first, never touches nfcId yet -> probe succeeds!
+    //   - Broken localeCompare:  Batch A claims nfcId first then blocks on nfdId -> probe deadlocks (40P01)!
+    const firstByCodeUnit = nfdId < nfcId ? nfdId : nfcId;
+    const secondByCodeUnit = nfdId < nfcId ? nfcId : nfdId;
+    const blocker = await db.connect();
+    let batchAPid = 0;
+    let probeDeadlocked = false;
     let uniOutcomes: PromiseSettledResult<void>[];
     try {
-      await uniLockClient.query("BEGIN");
-      const { rows: uPidRows } = await uniLockClient.query<{ pid: number }>(
+      await blocker.query("BEGIN");
+      const { rows: bPidRows } = await blocker.query<{ pid: number }>(
         "SELECT pg_backend_pid()::int AS pid",
       );
-      const uniLockPid = must(uPidRows[0]?.pid, "uniLockClient pid");
-      await uniLockClient.query("SELECT id FROM statement_transaction WHERE id = $1 FOR UPDATE", [
-        u1.id,
-      ]);
+      const blockerPid = must(bPidRows[0]?.pid, "blocker pid");
+      await blocker.query(
+        `INSERT INTO director_loan_advance_approval (company_id, approved_by, approval_id, confirmation)
+         VALUES ($1, $2, $3, '[]'::jsonb)`,
+        [co.id, owner, firstByCodeUnit],
+      );
       const up1 = settle(
         loans.recordDirectorLoans(owner, co.id, [
-          { transactionId: u1.id, evidenceHash: u1.evidenceHash, approvalId: nfcId },
-          { transactionId: u2.id, evidenceHash: u2.evidenceHash, approvalId: nfdId },
+          { transactionId: u1.id, evidenceHash: u1.evidenceHash, approvalId: secondByCodeUnit },
+          { transactionId: u2.id, evidenceHash: u2.evidenceHash, approvalId: firstByCodeUnit },
         ]),
       );
       for (let attempt = 0; attempt < 50; attempt++) {
         const waiting = await admin.query<{ pid: number }>(
           "SELECT pid::int AS pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-          [uniLockPid],
+          [blockerPid],
         );
         if (waiting.rows[0]?.pid) {
-          uniP1Pid = waiting.rows[0].pid;
+          batchAPid = waiting.rows[0].pid;
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      const up2 = settle(
-        loans.recordDirectorLoans(owner, co.id, [
-          { transactionId: u2.id, evidenceHash: u2.evidenceHash, approvalId: nfdId },
-          { transactionId: u1.id, evidenceHash: u1.evidenceHash, approvalId: nfcId },
-        ]),
-      );
-      if (uniP1Pid > 0) {
-        for (let attempt = 0; attempt < 50; attempt++) {
-          const blocked = await admin.query<{ pid: number }>(
-            "SELECT pid::int AS pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
-            [uniP1Pid],
-          );
-          if (blocked.rows[0]?.pid) {
-            uniP2Pid = blocked.rows[0].pid;
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 20));
+      // Probe secondByCodeUnit inside blocker: succeeds immediately iff Batch A did NOT claim it first!
+      try {
+        await blocker.query("SAVEPOINT probe_second_key");
+        await blocker.query(
+          `INSERT INTO director_loan_advance_approval (company_id, approved_by, approval_id, confirmation)
+           VALUES ($1, $2, $3, '[]'::jsonb)`,
+          [co.id, owner, secondByCodeUnit],
+        );
+        await blocker.query("ROLLBACK TO SAVEPOINT probe_second_key");
+      } catch (err) {
+        if ((err as { code?: string }).code === "40P01") {
+          probeDeadlocked = true;
+        } else {
+          throw err;
         }
       }
-      await uniLockClient.query("COMMIT");
+      const up2 = settle(
+        loans.recordDirectorLoans(owner, co.id, [
+          { transactionId: u2.id, evidenceHash: u2.evidenceHash, approvalId: firstByCodeUnit },
+          { transactionId: u1.id, evidenceHash: u1.evidenceHash, approvalId: secondByCodeUnit },
+        ]),
+      );
+      await blocker.query("ROLLBACK");
       uniOutcomes = await Promise.all([up1, up2]);
     } finally {
-      await uniLockClient.query("ROLLBACK").catch(() => {});
-      uniLockClient.release();
+      await blocker.query("ROLLBACK").catch(() => {});
+      blocker.release();
     }
-    expect(uniP1Pid).toBeGreaterThan(0);
-    expect(uniP2Pid).toBeGreaterThan(0);
+    expect(batchAPid).toBeGreaterThan(0);
+    expect(probeDeadlocked).toBe(false);
     expect(uniOutcomes[0]?.status).toBe("fulfilled");
     expect(uniOutcomes[1]?.status).toBe("fulfilled");
 
@@ -3136,5 +3145,280 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         operationId: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "conflict" });
+  });
+
+  it("prevents three-way deadlocks across loans, personal expenses and receipt linking, rejects malformed Unicode keys, and preserves archived-director opening retries", async () => {
+    const companies = companyStore(db);
+    const parties = partyStore(db);
+    const statements = statementStore(db);
+    const loans = directorLoanStore(db);
+    const personal = personalExpenseStore(db);
+    const receipts = receiptStore(db);
+    const expenses = expenseStore(db);
+    const payments = paymentStore(db);
+    const openingBalances = openingBalanceStore(db);
+    const bankRules = bankRuleStore(db);
+    const cats = categoryStore(db);
+
+    const owner = await seedUser(db, "Owner Three-Way", "owner-3way");
+    const bookkeeper = await seedUser(db, "Bookkeeper Three-Way", "bk-3way");
+    const accountant = await seedUser(db, "Accountant Three-Way", "acc-3way");
+    const co = await companies.createCompany(owner, "Three-Way Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    await addMember(db, co.id, bookkeeper, "bookkeeper");
+    await addMember(db, co.id, accountant, "accountant");
+    const ownerParty = must(
+      (await parties.listParties(owner, co.id)).find((p) => p.linkedUserId === owner),
+      "owner party",
+    );
+    const officeCat = must(
+      (await cats.loadCategories(owner, co.id)).items.find((c) => c.id === "office"),
+      "office category",
+    );
+
+    const csv = makeRevolutCsv([
+      {
+        date: "2026-06-05",
+        id: "tw-topup-1",
+        type: "TOPUP",
+        desc: "Director funding",
+        amount: "200.00",
+        balance: "200.00",
+      },
+      {
+        date: "2026-06-06",
+        id: "tw-exp-1",
+        type: "CARD_PAYMENT",
+        desc: "Office supplies",
+        amount: "-25.00",
+        balance: "175.00",
+      },
+    ]);
+    const prev = await statements.preview(owner, co.id, csv);
+    await statements.confirm(owner, co.id, csv, prev.fileHash);
+    const txs = await statements.listTransactions(owner, co.id);
+    const topupTx = must(
+      txs.find((r) => r.transactionId === "tw-topup-1"),
+      "tw-topup-1",
+    );
+    const expTx = must(
+      txs.find((r) => r.transactionId === "tw-exp-1"),
+      "tw-exp-1",
+    );
+
+    const uploadedReceipt = await receipts.uploadReceipt(
+      owner,
+      co.id,
+      new File([Buffer.from("%PDF-1.4\n%%EOF\n")], "receipt.pdf", {
+        type: "application/pdf",
+      }),
+    );
+
+    // M1: Force the 3-way schedule (Owner loan advance + Bookkeeper personal expense w/ receipt +
+    // Accountant link receipt to statement transaction). Because receipt linking locks
+    // statement_transaction BEFORE receipt, Accountant waits on statement_transaction without
+    // holding receipt, so Bookkeeper finishes cleanly and ZERO 40P01 deadlocks occur!
+    const settle = <T>(promise: Promise<T>): Promise<PromiseSettledResult<T>> =>
+      promise.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      );
+    const holder = await db.connect();
+    let blockedCount = 0;
+    let ownerOutcome: PromiseSettledResult<void>;
+    let bookkeeperOutcome: PromiseSettledResult<unknown>;
+    let accountantOutcome: PromiseSettledResult<void>;
+    try {
+      await holder.query("BEGIN");
+      const { rows: hPidRows } = await holder.query<{ pid: number }>(
+        "SELECT pg_backend_pid()::int AS pid",
+      );
+      const holderPid = must(hPidRows[0]?.pid, "holder pid");
+      await holder.query("SELECT id FROM statement_transaction WHERE id = $1 FOR UPDATE", [
+        topupTx.id,
+      ]);
+
+      const ownerReq = settle(
+        loans.recordDirectorLoan(owner, co.id, {
+          transactionId: topupTx.id,
+          evidenceHash: topupTx.evidenceHash,
+          approvalId: randomUUID(),
+          partyId: ownerParty.id,
+        }),
+      );
+      const accountantReq = settle(
+        receipts.setReceiptLink(accountant, co.id, uploadedReceipt.id, null, topupTx.id),
+      );
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const waiting = await admin.query<{ count: number }>(
+          `WITH direct AS (
+             SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+           )
+           SELECT count(DISTINCT pid)::int AS count
+           FROM pg_stat_activity
+           WHERE pid IN (SELECT pid FROM direct)
+              OR EXISTS (SELECT 1 FROM direct d WHERE d.pid = ANY(pg_blocking_pids(pg_stat_activity.pid)))`,
+          [holderPid],
+        );
+        blockedCount = waiting.rows[0]?.count ?? 0;
+        if (blockedCount >= 2) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      // With Owner and Accountant both waiting on holder's statement_transaction lock, launch
+      // Bookkeeper's personal expense attaching the SAME receipt on the SAME director party.
+      const bookkeeperReq = settle(
+        personal.recordPersonalExpense(bookkeeper, co.id, {
+          approvalId: randomUUID(),
+          supplier: "Stationery Shop",
+          date: "2026-06-05",
+          amount: { currency: "GBP", minorUnits: "1500" },
+          category: officeCat.id,
+          categoryName: officeCat.name,
+          purpose: "Notebooks",
+          receiptId: uploadedReceipt.id,
+          partyId: ownerParty.id,
+        }),
+      );
+      // Bookkeeper MUST complete BEFORE holder even commits (proving Accountant did NOT lock receipt first)!
+      bookkeeperOutcome = await bookkeeperReq;
+      await holder.query("COMMIT");
+      [ownerOutcome, accountantOutcome] = await Promise.all([ownerReq, accountantReq]);
+    } finally {
+      await holder.query("ROLLBACK").catch(() => {});
+      holder.release();
+    }
+    expect(blockedCount).toBe(2);
+    expect(bookkeeperOutcome.status).toBe("fulfilled");
+    expect(ownerOutcome.status).toBe("fulfilled");
+    // Accountant cleanly gets domain conflict (receipt already linked to personal expense), NEVER 40P01!
+    expect(accountantOutcome).toMatchObject({
+      status: "rejected",
+      reason: { code: "conflict" },
+    });
+
+    // M2: Reject unpaired UTF-16 surrogates and NUL bytes across approval/operation keys!
+    const loneSurrogate = "bad-\uD800-key";
+    const nulKey = "bad-\u0000-key";
+    for (const badKey of [loneSurrogate, nulKey]) {
+      await expect(
+        loans.recordDirectorLoan(owner, co.id, {
+          transactionId: topupTx.id,
+          evidenceHash: topupTx.evidenceHash,
+          approvalId: badKey,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        expenses.recordExpense(owner, co.id, {
+          approvalId: badKey,
+          transactionId: expTx.id,
+          evidenceHash: expTx.evidenceHash,
+          category: "office",
+          categoryName: "Office",
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        expenses.recordExpenses(owner, co.id, {
+          approvalId: badKey,
+          category: "office",
+          categoryName: "Office",
+          transactions: [{ transactionId: expTx.id, evidenceHash: expTx.evidenceHash }],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        expenses.changeExpenseCategories(owner, co.id, {
+          approvalId: badKey,
+          category: "payroll",
+          categoryName: "Payroll",
+          transactions: [
+            {
+              transactionId: expTx.id,
+              evidenceHash: expTx.evidenceHash,
+              category: "office",
+              categoryName: "Office",
+              categoryRevision: 0,
+              approvalGeneration: 1,
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        payments.matchPayment(owner, co.id, {
+          approvalId: badKey,
+          transactionId: topupTx.id,
+          evidenceHash: topupTx.evidenceHash,
+          invoiceId: randomUUID(),
+          invoiceVersion: 1,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        openingBalances.saveOpeningBalance(owner, co.id, {
+          accountKind: "wallet",
+          provider: "revolut",
+          account: "Main GBP",
+          currency: "GBP",
+          amount: "50.00",
+          asOfDate: "2026-06-01",
+          operationId: badKey,
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+      await expect(
+        bankRules.applyBankRuleBatch(owner, co.id, {
+          approvalId: badKey,
+          items: [
+            {
+              transactionId: expTx.id,
+              evidenceHash: expTx.evidenceHash,
+              ruleId: randomUUID(),
+              category: "office",
+              categoryName: "Office",
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ code: "validation" });
+    }
+
+    // L2: Completed director opening-balance save remains idempotent even after the director is archived,
+    // while a brand-new operation for that archived director still rejects!
+    const alice = await parties.createParty(owner, co.id, {
+      kind: "director",
+      displayName: "Alice Archivable",
+    });
+    const archivedOpId = randomUUID();
+    const savedAliceOpening = await openingBalances.saveOpeningBalance(owner, co.id, {
+      accountKind: "director-loan",
+      partyId: alice.id,
+      currency: "GBP",
+      amount: "320.00",
+      asOfDate: "2026-06-01",
+      operationId: archivedOpId,
+    });
+    await parties.updateParty(owner, co.id, alice.id, { archived: true });
+
+    // Exact retry with original operationId MUST succeed idempotently!
+    expect(
+      await openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        partyId: alice.id,
+        currency: "GBP",
+        amount: "320.00",
+        asOfDate: "2026-06-01",
+        operationId: archivedOpId,
+      }),
+    ).toEqual(savedAliceOpening);
+
+    // Fresh operationId targeting the archived director MUST still reject!
+    await expect(
+      openingBalances.saveOpeningBalance(owner, co.id, {
+        accountKind: "director-loan",
+        partyId: alice.id,
+        currency: "EUR",
+        amount: "100.00",
+        asOfDate: "2026-06-01",
+        operationId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "validation" });
   });
 });
