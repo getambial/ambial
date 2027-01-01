@@ -800,8 +800,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                           AND (
                             s.observed_date > g.latest_date
                             OR (
-                              g.latest_balance IS NULL
-                              AND s.observed_date = g.latest_date
+                              s.observed_date = g.latest_date
                               AND s.observed_at >= g.latest_date_imported_at
                             )
                           )
@@ -820,8 +819,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                           AND (
                             s.observed_date > g.latest_date
                             OR (
-                              g.latest_balance IS NULL
-                              AND s.observed_date = g.latest_date
+                              s.observed_date = g.latest_date
                               AND s.observed_at >= g.latest_date_imported_at
                             )
                           )
@@ -840,8 +838,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                           AND (
                             s.observed_date > g.latest_date
                             OR (
-                              g.latest_balance IS NULL
-                              AND s.observed_date = g.latest_date
+                              s.observed_date = g.latest_date
                               AND s.observed_at >= g.latest_date_imported_at
                             )
                           )

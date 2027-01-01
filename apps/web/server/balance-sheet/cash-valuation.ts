@@ -56,7 +56,7 @@ export async function cashValuation(
       synced &&
         synced.minor_units !== null &&
         (!rowHasBalance ||
-          (synced.observed_date !== null && synced.observed_date > latest.evidence.completedDate)),
+          (synced.observed_date !== null && synced.observed_date >= latest.evidence.completedDate)),
     );
     const amount =
       preferSynced && synced && synced.minor_units !== null

@@ -1656,5 +1656,204 @@ describe("readGenericBankCsv", () => {
       "\n",
     );
     expect(inspectBankCsv(balanceOnlyCsv).suggested.amountColumn).toBeUndefined();
+
+    // Lowercase underscore-separated currency suffixes (including English collision words like try/pen)
+    const lowerTryCsv = ["Date;Description;Amount_try", "2026-03-01;Istanbul;100"].join("\n");
+    expect(inspectBankCsv(lowerTryCsv).suggested.currency).toBe("TRY");
+    expect(() =>
+      readGenericBankCsv(lowerTryCsv, {
+        accountName: "TRY as GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount_try",
+      }),
+    ).toThrow(/supported currency/);
+
+    const lowerPenCsv = ["Date;Description;Amount_pen", "2026-03-01;Lima;100"].join("\n");
+    expect(inspectBankCsv(lowerPenCsv).suggested.currency).toBe("PEN");
+    expect(() =>
+      readGenericBankCsv(lowerPenCsv, {
+        accountName: "PEN as GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount_pen",
+      }),
+    ).toThrow(/supported currency/);
+
+    const lowerBobCsv = ["Date;Description;Amount_bob", "2026-03-01;La Paz;100"].join("\n");
+    expect(inspectBankCsv(lowerBobCsv).suggested.currency).toBeUndefined();
+    expect(inspectBankCsv(lowerBobCsv).currencyAmbiguous).toBe(true);
+    expect(() =>
+      readGenericBankCsv(lowerBobCsv, {
+        accountName: "BOB as GBP",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount_bob",
+      }),
+    ).toThrow(/supported currency/);
+
+    const sollTryCsv = ["Date;Description;Soll_try;Haben_try", "2026-03-01;Supplier;12;0"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(sollTryCsv).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Soll_try",
+      creditColumn: "Haben_try",
+      currency: "TRY",
+    });
+
+    // Paired "Amount out EUR;Amount in EUR" resolves as split EUR while standalone "AMOUNT IN EUR" stays signed EUR
+    const pairedOutInEur = [
+      "Date;Description;Amount out EUR;Amount in EUR",
+      "2026-03-01;Supplier;12;0",
+    ].join("\n");
+    expect(inspectBankCsv(pairedOutInEur).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Amount out EUR",
+      creditColumn: "Amount in EUR",
+      currency: "EUR",
+    });
+    expect(
+      readGenericBankCsv(pairedOutInEur, {
+        accountName: "Paired Out In EUR",
+        currency: "EUR",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Amount out EUR",
+        creditColumn: "Amount in EUR",
+      })[0]?.amount,
+    ).toEqual({ currency: "EUR", minorUnits: -1200n });
+
+    const upperAmountInEur = ["Date;Description;AMOUNT IN EUR", "2026-03-01;Supplier;-12"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(upperAmountInEur).suggested).toMatchObject({
+      amountMode: "signed",
+      amountColumn: "AMOUNT IN EUR",
+      currency: "EUR",
+    });
+
+    // Combined In/Out and S/H direction columns block unsigned imports in inspection and authoritative parsing
+    for (const [dirHeader, dirToken] of [
+      ["In/Out", "Out"],
+      ["S/H", "S"],
+    ] as const) {
+      const combDirCsv = [
+        `Date;Description;Amount;${dirHeader};Currency`,
+        `2026-03-01;Supplier;12;${dirToken};EUR`,
+      ].join("\n");
+      expect(inspectBankCsv(combDirCsv).suggested.amountColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(combDirCsv, {
+          accountName: "Combined Dir",
+          currency: "EUR",
+          currencyColumn: "Currency",
+          delimiter: ";",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount",
+        }),
+      ).toThrow();
+    }
+
+    // European fee columns (French/German) and competing fallback monetary columns must never replace the transaction amount
+    const frenchFeeCsv = [
+      "Date;Description;Montant des frais;Montant de la transaction;Devise",
+      "2026-03-01;Supplier;1;-100;EUR",
+    ].join("\n");
+    expect(inspectBankCsv(frenchFeeCsv).suggested).toMatchObject({
+      amountMode: "signed",
+      amountColumn: "Montant de la transaction",
+      currency: "EUR",
+    });
+
+    const germanFeeCsv = [
+      "Date;Description;Gebührenbetrag;Buchungsbetrag;Währung",
+      "2026-03-01;Supplier;1;-100;EUR",
+    ].join("\n");
+    expect(inspectBankCsv(germanFeeCsv).suggested).toMatchObject({
+      amountMode: "signed",
+      amountColumn: "Buchungsbetrag",
+      currency: "EUR",
+    });
+
+    const competingFallbackCsv = [
+      "Date;Description;Extra Montant;Principal Montant;Devise",
+      "2026-03-01;Supplier;1;-100;EUR",
+    ].join("\n");
+    expect(inspectBankCsv(competingFallbackCsv).suggested.amountColumn).toBeUndefined();
+
+    // Valid compound-symbol split ("Debit (C$)" / "Credit (C$)") and parenthesised "Amount (Out)" / "Amount (In)" must succeed
+    const cadSplitCsv = ["Date;Description;Debit (C$);Credit (C$)", "2026-03-01;Toronto;12;0"].join(
+      "\n",
+    );
+    expect(inspectBankCsv(cadSplitCsv).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Debit (C$)",
+      creditColumn: "Credit (C$)",
+      currency: "CAD",
+    });
+    expect(
+      readGenericBankCsv(cadSplitCsv, {
+        accountName: "CAD Split",
+        currency: "CAD",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Debit (C$)",
+        creditColumn: "Credit (C$)",
+      })[0]?.amount,
+    ).toEqual({ currency: "CAD", minorUnits: -1200n });
+
+    const parenOutInCsv = [
+      "Date;Description;Amount (Out);Amount (In)",
+      "2026-03-01;Supplier;12;0",
+    ].join("\n");
+    const parenOutInInfo = inspectBankCsv(parenOutInCsv);
+    expect(parenOutInInfo.suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Amount (Out)",
+      creditColumn: "Amount (In)",
+    });
+    expect(parenOutInInfo.currencyAmbiguous).toBeUndefined();
+    expect(
+      readGenericBankCsv(parenOutInCsv, {
+        accountName: "Paren Out In",
+        currency: "GBP",
+        delimiter: ";",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Amount (Out)",
+        creditColumn: "Amount (In)",
+      })[0]?.amount,
+    ).toEqual({ currency: "GBP", minorUnits: -1200n });
   });
 });

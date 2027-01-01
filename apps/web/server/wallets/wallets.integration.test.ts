@@ -2015,4 +2015,86 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
       await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
     }
   });
+
+  it("prefers a newer same-day covering API balance observation on a linked CSV and synced wallet in both listWallets and Balance Sheet", async () => {
+    const company = await companyStore(database).createCompany(owner, "Same Day Sync Ltd");
+    const stmts = statementStore(database);
+    const wStore = walletStore(database);
+
+    const csv = [
+      "Date,Description,Amount (GBP),Balance (GBP)",
+      "2026-04-10,Deposit,100.00,100.00",
+    ].join("\n");
+    const mapping = {
+      accountName: "Operating CSV",
+      currency: "GBP" as const,
+      delimiter: "," as const,
+      numberFormat: "dot" as const,
+      dateColumn: "Date",
+      dateFormat: "iso" as const,
+      descriptionColumn: "Description",
+      amountMode: "signed" as const,
+      amountColumn: "Amount (GBP)",
+      balanceColumn: "Balance (GBP)",
+    };
+    const prev = await stmts.previewGenericCsv(owner, company.id, csv, mapping);
+    await stmts.confirmGenericCsv(owner, company.id, csv, mapping, prev.fileHash);
+    // Anchor CSV import timestamp at 10:00Z on 2026-04-10
+    await database.query(
+      "UPDATE statement_transaction SET imported_at = '2026-04-10T10:00:00Z'::timestamptz WHERE company_id = $1",
+      [company.id],
+    );
+
+    // Seed a Starling connected account and same-day 15:00Z API balance observation of £150.00
+    const connId = randomUUID();
+    const accId = randomUUID();
+    await database.query(
+      `INSERT INTO bank_connection (
+         id, company_id, connector_id, display_name, auth_kind, status,
+         credentials_encrypted, credentials_iv, credentials_tag, created_by
+       ) VALUES ($1,$2,'starling','Starling Live','token','active','enc','iv','tag',$3)`,
+      [connId, company.id, owner],
+    );
+    await database.query(
+      `INSERT INTO bank_connection_account (
+         id, company_id, connection_id, external_account_id, account_name, currency, sync_enabled, created_at
+       ) VALUES ($1,$2,$3,'ext-same-day','Starling Live','GBP',true,'2026-04-10T14:00:00Z'::timestamptz)`,
+      [accId, company.id, connId],
+    );
+    await database.query(
+      `INSERT INTO bank_account_balance_observation (
+         id, company_id, account_id, provider, account_name, currency,
+         balance_minor_units, observed_date, observed_at
+       ) VALUES ($1,$2,$3,'starling','Starling Live','GBP',15000,'2026-04-10'::date,'2026-04-10T15:00:00Z'::timestamptz)`,
+      [randomUUID(), company.id, accId],
+    );
+
+    const csvWallets = await wStore.listWallets(owner, company.id);
+    const targetWallet = csvWallets.find((w) => w.name === "Operating CSV");
+    expect(targetWallet).toBeDefined();
+    await wStore.linkWalletSource(owner, company.id, {
+      targetWalletId: targetWallet?.id ?? "",
+      provider: "starling",
+      accountName: "Starling Live",
+      currency: "GBP",
+    });
+
+    const listed = await stmts.listWallets(owner, company.id);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({
+      walletId: targetWallet?.id,
+      latestBalance: { currency: "GBP", minorUnits: "15000" },
+      latestBalanceSource: "api",
+    });
+
+    const bs = await balanceSheetStore(database).loadBalanceSheet(owner, company.id, "2026-04-10");
+    expect(bs.cashValuation?.missingCount).toBe(0);
+    expect(bs.cashValuation?.wallets).toEqual([
+      expect.objectContaining({
+        amount: { currency: "GBP", minorUnits: "15000" },
+        observedDate: "2026-04-10",
+        issue: null,
+      }),
+    ]);
+  });
 });
