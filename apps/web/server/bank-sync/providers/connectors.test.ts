@@ -736,6 +736,27 @@ describe("Stripe API connector", () => {
         latestBalanceAt: null,
       }),
     ]);
+
+    // Malformed empty `{}` balance response without available/pending arrays must NOT synthesise 0n
+    const malformedBalanceFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({});
+      }
+      return jsonResponse({ id: "acct_malformed" });
+    });
+    const malformedDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      malformedBalanceFetcher,
+      "GBP",
+    );
+    expect(malformedDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: null,
+        latestBalanceAt: null,
+      }),
+    ]);
   });
 
   it("matches Starling cleared balances even when raw account currency is lowercase", async () => {

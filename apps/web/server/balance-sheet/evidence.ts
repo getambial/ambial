@@ -96,9 +96,9 @@ export function checkStatementHistory(
     const latestDate = wallet.at(-1)?.evidence.completedDate;
     const hasSyncedRows = wallet.some((row) => isSyncedBankProvider(row.provider, syncedProviders));
     const synced = syncedByWallet.get(id);
-    // Any known unresolved sync boundary on or before asOf invalidates completeness for synced
-    // wallets even when no synced rows have landed yet on a wallet with historical CSV rows.
-    if (synced?.unresolved_from_date) {
+    // Any known unresolved sync boundary or never-observed connected feed linked to this wallet
+    // invalidates completeness even when historical CSV rows carry running balances.
+    if (synced?.unresolved_from_date || (synced && synced.minor_units === null)) {
       issues.add("statement-gap");
     }
     // Validate late opening dates before selecting any reconciliation branch so a postdated
@@ -197,12 +197,14 @@ export function checkStatementHistory(
       synced.minor_units !== null &&
       synced.observed_date &&
       latestDate &&
-      synced.observed_date >= latestDate &&
-      balanceObservationCoversWallet(synced, wallet)
+      synced.observed_date >= latestDate
     ) {
-      // A linked live feed observation on or after the latest statement row must reconcile with
-      // cumulative net movements even before any live-feed transactions have landed.
-      if (openingMinor + runningNet !== BigInt(synced.minor_units)) {
+      // A linked live feed observation on or after the latest statement row must cover the wallet
+      // and reconcile with cumulative net movements even before live-feed rows have landed.
+      if (
+        !balanceObservationCoversWallet(synced, wallet) ||
+        openingMinor + runningNet !== BigInt(synced.minor_units)
+      ) {
         issues.add("statement-gap");
       }
     }

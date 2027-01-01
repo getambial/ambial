@@ -242,10 +242,13 @@ function accountsFromBalance(
   for (const currency of payoutCurrencies) {
     if (!byCurrency.has(currency)) byCurrency.set(currency, null);
   }
+  const hasValidBalanceArrays = Boolean(
+    balance && Array.isArray(balance.available) && Array.isArray(balance.pending),
+  );
   if (byCurrency.size === 0) {
-    // Only synthesise a zero balance when Stripe genuinely reported an empty balance array;
-    // never fabricate a timestamped zero GBP balance when all reported balances were in unsupported currencies.
-    byCurrency.set(defaultCurrency, balance && !hadAnyBalanceEntry ? 0n : null);
+    // Only synthesise a zero balance when Stripe genuinely reported valid empty balance arrays;
+    // never fabricate a timestamped zero GBP balance on malformed payloads or unsupported currencies.
+    byCurrency.set(defaultCurrency, hasValidBalanceArrays && !hadAnyBalanceEntry ? 0n : null);
   }
   return [...byCurrency.entries()].map(([currency, amount]) => ({
     externalAccountId: `stripe-balance-${currency.toLowerCase()}`,

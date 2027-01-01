@@ -72,12 +72,12 @@ export async function cashValuation(
     let issue: CashValuation["wallets"][number]["issue"] = null;
     const isZeroBalance =
       Boolean(amount) && /^-?\d+$/.test(amount.minorUnits) && BigInt(amount.minorUnits) === 0n;
-    const unresolvedAfterCsv = Boolean(
+    const linkedNeverObserved = Boolean(candidateSynced && candidateSynced.minor_units === null);
+    const unresolvedAfterBalance = Boolean(
       candidateSynced?.unresolved_from_date &&
-        !preferSynced &&
-        candidateSynced.unresolved_from_date > latest.evidence.completedDate,
+        (!date || candidateSynced.unresolved_from_date > date),
     );
-    if ((!rowHasBalance && !synced) || unresolvedAfterCsv) {
+    if ((!rowHasBalance && !synced) || linkedNeverObserved || unresolvedAfterBalance) {
       issue = "missing-balance";
     } else if (
       !amount ||

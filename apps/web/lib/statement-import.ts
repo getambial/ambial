@@ -144,6 +144,7 @@ export type ExpenseCategoryChange = {
 export type ImportedStatementRow = SerializedStatementRow & {
   id: string;
   walletId?: string;
+  walletName?: string;
   provider: StatementProvider;
   importedAt: string;
   evidenceHash: string;

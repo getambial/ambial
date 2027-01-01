@@ -32,9 +32,17 @@ function isConnectorAvailable(connector: BankConnector): boolean {
   return connector.descriptor.available;
 }
 
+const RESERVED_IMPORTER_PROVIDERS = new Set(["csv", "revolut"]);
+
 function assertCanonicalConnectorIdentity(key: string, connector: BankConnector): void {
   if (!isValidConnectorSlug(key)) {
     throw new BankSyncError("conflict", `Connector key "${key}" is not a valid provider slug.`);
+  }
+  if (RESERVED_IMPORTER_PROVIDERS.has(key)) {
+    throw new BankSyncError(
+      "conflict",
+      `Connector key "${key}" is reserved for built-in statement importers.`,
+    );
   }
   if (connector.descriptor.id !== key) {
     throw new BankSyncError(
@@ -93,7 +101,7 @@ export function getBankConnector(
   if (!isValidConnectorSlug(id)) {
     throw new BankSyncError("validation", "Choose a supported bank or payment connector.");
   }
-  const connector = registry[id];
+  const connector = Object.hasOwn(registry, id) ? registry[id] : undefined;
   if (!connector) {
     throw new BankSyncError("validation", `Connector "${id}" is not enabled yet.`);
   }

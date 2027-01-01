@@ -387,7 +387,7 @@ export function TransactionsScreen({
                   );
                   return row ? (
                     <option key={key} value={key}>
-                      {row.account} · {row.amount.currency}
+                      {row.walletName ?? row.account} · {row.amount.currency}
                     </option>
                   ) : null;
                 })}

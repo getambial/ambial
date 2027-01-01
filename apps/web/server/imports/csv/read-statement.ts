@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { createMoney, type Currency, isCurrency, type Money, parseMoney } from "@ambial/core/money";
+import {
+  createMoney,
+  type Currency,
+  currencyDecimals,
+  isCurrency,
+  type Money,
+  parseMoney,
+} from "@ambial/core/money";
 import { CsvError, parse } from "csv-parse/sync";
 import { t } from "@/i18n/server";
 import type {
@@ -380,23 +387,34 @@ function classifyNumericCore(core: string): NumberFormatEvidence {
 }
 
 function resolveNumberFormat(
-  samples: Array<{ raw: string }>,
+  samples: Array<{ raw: string; currency: Currency }>,
   requested: CsvNumberFormat,
 ): "dot" | "comma" {
   if (requested === "dot" || requested === "comma") return requested;
   let sawDot = false;
   let sawComma = false;
   let sawAmbiguous3 = false;
+  let sawThreeDecimalAmbiguous3 = false;
   for (const sample of samples) {
     const stripped = stripMoneyDecorators(sample.raw);
     if (!stripped) continue;
     const evidence = classifyNumericCore(stripped.core);
     if (evidence === "dot") sawDot = true;
     else if (evidence === "comma") sawComma = true;
-    else if (evidence === "ambiguous-3") sawAmbiguous3 = true;
+    else if (evidence === "ambiguous-3") {
+      sawAmbiguous3 = true;
+      if (currencyDecimals(sample.currency) === 3) {
+        sawThreeDecimalAmbiguous3 = true;
+      }
+    }
   }
   if (sawDot && sawComma) {
     throw new Error(t("server.genericCsvNumberFormatMixed"));
+  }
+  // A 3-decimal currency (e.g. KWD 12.345) is always ambiguous in auto mode even if another
+  // currency row in the same file used decimal commas or dots, preventing 1,000x inflation.
+  if (sawThreeDecimalAmbiguous3) {
+    throw new Error(t("server.genericCsvNumberFormatAmbiguous"));
   }
   if (sawComma) return "comma";
   if (sawDot) return "dot";

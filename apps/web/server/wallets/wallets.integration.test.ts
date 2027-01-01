@@ -1,22 +1,31 @@
 import { randomUUID } from "node:crypto";
+import { strFromU8, unzipSync } from "fflate";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { migrate } from "../../scripts/migrate.mjs";
 import { balanceSheetStore } from "../balance-sheet/store";
 import { cashValuation } from "../balance-sheet/cash-valuation";
 import { checkStatementHistory } from "../balance-sheet/evidence";
+import { handleBankOAuthCallback } from "../bank-sync/oauth-callback";
 import {
   defaultBankConnectorRegistry,
   getBankConnector,
   syncedBankProvidersFromRegistry,
 } from "../bank-sync/registry";
 import { bankSyncStore } from "../bank-sync/store";
-import type { BankConnectorRegistryMap, TokenBankTransactionConnector } from "../bank-sync/types";
+import type {
+  BankConnectorRegistryMap,
+  OAuthBankTransactionConnector,
+  TokenBankTransactionConnector,
+} from "../bank-sync/types";
 import { companyStore } from "../company-store";
 import { expenseStore } from "../expenses/store";
+import { accountantPackStore } from "../export/accountant-pack";
 import { statementStore } from "../imports/statement-store";
 import { openingBalanceStore } from "../opening-balances/store";
 import { periodLockStore } from "../period-locks/store";
+import { reportingStore } from "../reporting/store";
+import { vatReturnStore } from "../vat-return/store";
 import { walletStore } from "./store";
 
 vi.mock("server-only", () => ({}));
@@ -879,5 +888,408 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
       rowCount: 1,
       latestBalance: { currency: "CHF", minorUnits: "50000" },
     });
+  });
+
+  it("blocks multi-account overlapping imports, wallet splitting, stale opening deletions, stale API balances, bigint overflow, reserved registry keys, and routes custom OAuth callbacks", async () => {
+    // M6: reserved importer identities and prototype keys are rejected by registry
+    for (const reserved of ["csv", "revolut"]) {
+      const badReg: BankConnectorRegistryMap = {
+        [reserved]: syntheticBankConnector(reserved),
+      };
+      expect(() => syncedBankProvidersFromRegistry(badReg)).toThrow(/reserved/i);
+    }
+    expect(() => getBankConnector("toString", defaultBankConnectorRegistry)).toThrow();
+
+    // H3: never-observed linked feed and unresolved boundary strictly after observed date flag issues
+    const baseCsvRow = {
+      id: "tx-csv-h3",
+      wallet_id: "wal_h3",
+      wallet_name: "Ops",
+      provider: "csv",
+      account: "CSV Ops",
+      row_number: 2,
+      evidence: {
+        rowNumber: 2,
+        account: "CSV Ops",
+        transactionId: "csv_h3",
+        type: "DEBIT",
+        completedDate: "2026-04-02",
+        description: "Fee",
+        reference: "",
+        amount: { currency: "GBP" as const, minorUnits: "-200" },
+        paymentAmount: { currency: "GBP" as const, minorUnits: "-200" },
+        originalAmount: { currency: "GBP" as const, minorUnits: "-200" },
+        fee: { currency: "GBP" as const, minorUnits: "0" },
+        balance: { currency: "GBP" as const, minorUnits: "-200" },
+        exchangeRate: null,
+      },
+      evidence_hash: "hh3",
+      source_file_hash: "fh3",
+      imported_at: new Date("2026-04-02T10:00:00Z"),
+      expense: null,
+      advance: null,
+      repayment: null,
+      payment: null,
+      treatment: null,
+      stripePayout: null,
+    };
+    const neverObserved = {
+      wallet_id: "wal_h3",
+      provider: "starling",
+      account: "Ops",
+      currency: "GBP" as const,
+      minor_units: null,
+      observed_date: null,
+      observed_at: null,
+      unresolved_from_date: null,
+    };
+    const neverObsIssues = new Set<
+      "multiple-currencies" | "opening-balance" | "unreviewed" | "unsupported" | "statement-gap"
+    >();
+    checkStatementHistory([baseCsvRow], neverObsIssues, [], [neverObserved]);
+    expect(neverObsIssues.has("statement-gap")).toBe(true);
+    const neverObsVal = await cashValuation([baseCsvRow], "2026-04-30", async () => [], "GBP", [
+      neverObserved,
+    ]);
+    expect(neverObsVal.wallets[0]?.issue).toBe("missing-balance");
+    expect(neverObsVal.total).toBeNull();
+
+    const unresolvedAfterObs = {
+      wallet_id: "wal_h3",
+      provider: "starling",
+      account: "Ops",
+      currency: "GBP" as const,
+      minor_units: "5000",
+      observed_date: "2026-04-04",
+      observed_at: new Date("2026-04-04T12:00:00Z"),
+      unresolved_from_date: "2026-04-07",
+    };
+    const unresolvedVal = await cashValuation([baseCsvRow], "2026-04-30", async () => [], "GBP", [
+      unresolvedAfterObs,
+    ]);
+    expect(unresolvedVal.wallets[0]?.issue).toBe("missing-balance");
+    expect(unresolvedVal.total).toBeNull();
+
+    // H2: single multi-account Revolut import overlapping across two accounts linked to one wallet fails atomically
+    const revHeader =
+      "Date completed (UTC),ID,Type,State,Description,Reference,Account,Payment currency,Total amount,Amount,Orig currency,Orig amount,Fee,Fee currency,Balance,Exchange rate";
+    const coOverlap = await companyStore(database).createCompany(
+      owner,
+      "Multi Account Overlap Ltd",
+    );
+    const stmts = statementStore(database);
+    const wStore = walletStore(database);
+    const janCsv = [
+      revHeader,
+      "2026-01-05,id-a1,CARD_PAYMENT,COMPLETED,Coffee,,Acct A,GBP,-5.00,-5.00,GBP,-5.00,0.00,GBP,95.00,",
+      "2026-01-10,id-b1,CARD_PAYMENT,COMPLETED,Tea,,Acct B,GBP,-5.00,-5.00,GBP,-5.00,0.00,GBP,90.00,",
+    ].join("\n");
+    const janPrev = await stmts.preview(owner, coOverlap.id, janCsv);
+    await stmts.confirm(owner, coOverlap.id, janCsv, janPrev.fileHash);
+    const janWallets = await wStore.listWallets(owner, coOverlap.id);
+    const walA = janWallets.find((w) => w.name === "Acct A");
+    const walB = janWallets.find((w) => w.name === "Acct B");
+    expect(walA && walB).toBeTruthy();
+    await wStore.linkWalletSource(owner, coOverlap.id, {
+      targetWalletId: walA?.id ?? "",
+      provider: "revolut",
+      accountName: "Acct B",
+      currency: "GBP",
+      expectedSourceWalletId: walB?.id,
+    });
+    const febOverlapCsv = [
+      revHeader,
+      "2026-02-05,id-dup,CARD_PAYMENT,COMPLETED,SaaS,,Acct A,GBP,-10.00,-10.00,GBP,-10.00,0.00,GBP,80.00,",
+      "2026-02-05,id-dup,CARD_PAYMENT,COMPLETED,SaaS,,Acct B,GBP,-10.00,-10.00,GBP,-10.00,0.00,GBP,80.00,",
+    ].join("\n");
+    const febPrev = await stmts.preview(owner, coOverlap.id, febOverlapCsv);
+    await expect(
+      stmts.confirm(owner, coOverlap.id, febOverlapCsv, febPrev.fileHash),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // M1: stale link request trying to split an already-merged multi-source wallet fails closed
+    await seedSyncedRow({
+      companyId: coOverlap.id,
+      userId: owner,
+      provider: "csv",
+      account: "Acct C",
+      currency: "GBP",
+      date: "2026-03-05",
+      sourceId: "c1",
+      amountMinorUnits: "1000",
+      description: "March",
+    });
+    const withC = await wStore.listWallets(owner, coOverlap.id);
+    const walC = withC.find((w) => w.name === "Acct C");
+    await expect(
+      wStore.linkWalletSource(owner, coOverlap.id, {
+        targetWalletId: walC?.id ?? "",
+        provider: "revolut",
+        accountName: "Acct A",
+        currency: "GBP",
+        expectedSourceWalletId: walA?.id,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // L2: renamed wallet name propagates consistently to transactions and report overview wallet series
+    await wStore.renameWallet(owner, coOverlap.id, walA?.id ?? "", "Unified GBP Main");
+    const renamedTxs = await stmts.listTransactions(owner, coOverlap.id);
+    expect(renamedTxs.find((t) => t.account === "Acct A")?.walletName).toBe("Unified GBP Main");
+    const overview = await reportingStore(database).loadReportOverview(owner, coOverlap.id, {
+      from: "2026-01-01",
+      to: "2026-01-31",
+    });
+    expect(overview.wallets.some((w) => w.account === "Unified GBP Main")).toBe(true);
+
+    // M2: moving a source with an opening balance bumps revision & snapshot version, blocking stale deletes
+    const coMoveOb = await companyStore(database).createCompany(owner, "Move Opening Ltd");
+    const openings = openingBalanceStore(database);
+    await seedSyncedRow({
+      companyId: coMoveOb.id,
+      userId: owner,
+      provider: "csv",
+      account: "Src CSV",
+      currency: "GBP",
+      date: "2026-04-02",
+      sourceId: "m2_csv",
+      amountMinorUnits: "-100",
+      description: "A",
+    });
+    await seedSyncedRow({
+      companyId: coMoveOb.id,
+      userId: owner,
+      provider: "starling",
+      account: "Tgt Feed",
+      currency: "GBP",
+      date: "2026-04-05",
+      sourceId: "m2_feed",
+      amountMinorUnits: "-100",
+      description: "B",
+      balanceMinorUnits: "9800",
+    });
+    const savedOb = await openings.saveOpeningBalance(owner, coMoveOb.id, {
+      accountKind: "wallet",
+      provider: "csv",
+      account: "Src CSV",
+      currency: "GBP",
+      asOfDate: "2026-04-01",
+      amount: "100.00",
+      operationId: randomUUID(),
+    });
+    expect(savedOb.revision).toBe(1);
+    const m2Wallets = await wStore.listWallets(owner, coMoveOb.id);
+    const tgtFeed = m2Wallets.find((w) => w.name === "Tgt Feed");
+    await wStore.linkWalletSource(owner, coMoveOb.id, {
+      targetWalletId: tgtFeed?.id ?? "",
+      provider: "csv",
+      accountName: "Src CSV",
+      currency: "GBP",
+    });
+    await expect(
+      openings.deleteOpeningBalance(owner, coMoveOb.id, savedOb.id, savedOb.revision),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // M3: missing-balance row dated Apr 3 imported AFTER Apr 4 API observation returns null latestBalance
+    const coStale = await companyStore(database).createCompany(owner, "Stale Obs Ltd");
+    await seedSyncedRow({
+      companyId: coStale.id,
+      userId: owner,
+      provider: "starling",
+      account: "Stale Feed",
+      currency: "GBP",
+      date: "2026-04-03",
+      sourceId: "m3_late_import",
+      amountMinorUnits: "-5000",
+      description: "Delayed",
+      balanceMinorUnits: "-5000",
+      observedAtIso: "2026-04-04T09:00:00Z",
+    });
+    // Simulate observation on Apr 4 with transaction imported later on Apr 5
+    await database.query(
+      `UPDATE bank_account_balance_observation
+       SET observed_date = '2026-04-04'::date, observed_at = '2026-04-04T09:00:00Z'::timestamptz
+       WHERE company_id = $1`,
+      [coStale.id],
+    );
+    await database.query(
+      `UPDATE statement_transaction
+       SET imported_at = '2026-04-05T12:00:00Z'::timestamptz
+       WHERE company_id = $1`,
+      [coStale.id],
+    );
+    const staleWallets = await stmts.listWallets(owner, coStale.id);
+    expect(staleWallets[0]?.latestBalance).toBeNull();
+
+    // M4: large arbitrary-precision JPY CSV (> Postgres bigint max) loads cleanly in opening balances
+    const coBig = await companyStore(database).createCompany(owner, "Big JPY Ltd");
+    const bigJpyCsv = [
+      "Date,Description,Amount,Balance",
+      "2026-04-01,Huge Wire,9223372036854775808,9223372036854775808",
+    ].join("\n");
+    const bigMap = {
+      accountName: "JPY Huge",
+      currency: "JPY" as const,
+      dateColumn: "Date",
+      dateFormat: "iso" as const,
+      descriptionColumn: "Description",
+      amountMode: "signed" as const,
+      amountColumn: "Amount",
+      balanceColumn: "Balance",
+    };
+    const bigPrev = await stmts.previewGenericCsv(owner, coBig.id, bigJpyCsv, bigMap);
+    await stmts.confirmGenericCsv(owner, coBig.id, bigJpyCsv, bigMap, bigPrev.fileHash);
+    const bigOpenings = await openings.loadOpeningBalances(owner, coBig.id);
+    expect(bigOpenings.wallets[0]?.impliedOpening).toEqual({ currency: "JPY", minorUnits: "0" });
+
+    // H4 + M5: custom OAuth connector flows end-to-end through callback handler, VAT Return pending count, and Accountant Pack
+    const coOAuth = await companyStore(database).createCompany(owner, "Custom OAuth Ltd", {
+      countryCode: "GB",
+      businessType: "uk-ltd",
+    });
+    await database.query(
+      "UPDATE company SET vat_registered = true, vat_effective_from = '2026-01-01'::date WHERE id = $1",
+      [coOAuth.id],
+    );
+    const customOAuth: OAuthBankTransactionConnector = {
+      descriptor: {
+        id: "custom-ob",
+        name: "Custom OB",
+        authKind: "oauth",
+        dataKind: "bank-transactions",
+        available: true,
+        setupHint: "Custom OAuth",
+        docsUrl: "/docs/bank-sync",
+      },
+      authKind: "oauth",
+      dataKind: "bank-transactions",
+      statementProvider: "custom-ob",
+      isConfigured: () => true,
+      async listInstitutions() {
+        return [
+          {
+            id: "inst-1",
+            name: "Demo Bank",
+            countryCode: "GB",
+            psuTypes: ["business"],
+          },
+        ];
+      },
+      async startAuthorization(input) {
+        return {
+          authUrl: `https://bank.example.test/auth?state=${encodeURIComponent(input.state)}&redirect=${encodeURIComponent(input.redirectUrl)}`,
+          state: input.state,
+        };
+      },
+      async completeAuthorization() {
+        return {
+          displayName: "Demo Bank",
+          principalId: "demo-principal",
+          credentials: { sessionId: "sess-1" },
+          consentExpiresAt: "2026-07-01T00:00:00Z",
+          accounts: [
+            {
+              externalAccountId: "ext-ob-1",
+              accountName: "Custom OB GBP",
+              currency: "GBP",
+              latestBalanceMinorUnits: -5000n,
+              latestBalanceDate: "2026-04-04",
+              latestBalanceAt: "2026-04-04T12:00:00Z",
+            },
+          ],
+        };
+      },
+      async syncAccount() {
+        return {
+          transactions: [
+            {
+              externalId: "ob-tx-1",
+              completedDate: "2026-04-03",
+              bookedAt: "2026-04-03T10:00:00Z",
+              amount: { currency: "GBP", minorUnits: -5000n },
+              description: "Unreviewed Custom OB Debit",
+              reference: "OB-1",
+            },
+          ],
+          latestBalanceMinorUnits: -5000n,
+          latestBalanceDate: "2026-04-04",
+          latestBalanceAt: "2026-04-04T12:00:00Z",
+        };
+      },
+    };
+    const oauthRegistry: BankConnectorRegistryMap = {
+      ...defaultBankConnectorRegistry,
+      "custom-ob": customOAuth,
+    };
+    const oauthSync = bankSyncStore(database, {
+      registry: oauthRegistry,
+      encryptionSecret: "b".repeat(64),
+      appBaseUrl: "http://localhost:3000",
+      now: () => new Date("2026-04-04T12:00:00Z"),
+    });
+    const started = await oauthSync.startOAuthConnection(owner, coOAuth.id, {
+      connectorId: "custom-ob",
+      institutionId: "inst-1",
+      countryCode: "GB",
+      psuType: "business",
+      initialSyncDays: 30,
+    });
+    const startedUrl = new URL(started.authUrl);
+    expect(startedUrl.searchParams.get("redirect")).toBe(
+      "http://localhost:3000/app/api/bank-sync/callback/custom-ob",
+    );
+    const oauthState = startedUrl.searchParams.get("state") ?? "";
+
+    // Unknown connector slug returns 404
+    const unknownRes = await handleBankOAuthCallback(
+      new Request("http://localhost:3000/app/api/bank-sync/callback/nope?code=c&state=s"),
+      "nope",
+      {
+        getUser: async () => ({ id: owner }),
+        abortOAuthState: (u, id, s) => oauthSync.abortOAuthState(u, id, s),
+        completeOAuthCallback: (u, id, i) => oauthSync.completeOAuthCallback(u, id, i),
+        registry: oauthRegistry,
+      },
+    );
+    expect(unknownRes).toMatchObject({ kind: "json", status: 404 });
+
+    // Custom OAuth callback completes, syncs transaction, and surfaces in VAT Return + Accountant Pack
+    const cbRes = await handleBankOAuthCallback(
+      new Request(
+        `http://localhost:3000/app/api/bank-sync/callback/custom-ob?code=auth-code&state=${encodeURIComponent(oauthState)}`,
+      ),
+      "custom-ob",
+      {
+        getUser: async () => ({ id: owner }),
+        abortOAuthState: (u, id, s) => oauthSync.abortOAuthState(u, id, s),
+        completeOAuthCallback: (u, id, i) => oauthSync.completeOAuthCallback(u, id, i),
+        registry: oauthRegistry,
+      },
+    );
+    expect(cbRes.kind).toBe("redirect");
+    if (cbRes.kind === "redirect") {
+      expect(cbRes.location).toContain("oauth_status=succeeded");
+      expect(cbRes.location).toContain("imported=1");
+    }
+
+    const vatView = await vatReturnStore(
+      database,
+      undefined,
+      undefined,
+      oauthRegistry,
+    ).loadUkVatReturn(owner, coOAuth.id, { from: "2026-04-01", to: "2026-04-30" });
+    expect(vatView.pendingReviewCount).toBe(1);
+
+    const pack = await accountantPackStore(
+      database,
+      undefined,
+      null,
+      oauthRegistry,
+    ).exportAccountantPack(owner, coOAuth.id, { from: "2026-04-01", to: "2026-04-30" });
+    const entries = unzipSync(pack.bytes);
+    const readme = strFromU8(entries["README.txt"] ?? new Uint8Array());
+    const cashCsv = strFromU8(entries["cash-valuation.csv"] ?? new Uint8Array());
+    expect(readme).toContain("Unreviewed transactions");
+    expect(cashCsv).toContain("-50.00");
+    expect(cashCsv).not.toContain("missing-balance");
   });
 });

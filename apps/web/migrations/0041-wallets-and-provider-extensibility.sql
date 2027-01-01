@@ -48,7 +48,7 @@ CREATE TABLE wallet_source (
   company_id text NOT NULL,
   wallet_id text NOT NULL,
   provider text NOT NULL CHECK (provider ~ '^[a-z0-9]+(-[a-z0-9]+)*$' AND char_length(provider) <= 64),
-  account_name text NOT NULL CHECK (btrim(account_name) <> '' AND char_length(account_name) <= 120),
+  account_name text NOT NULL CHECK (btrim(account_name) <> ''),
   currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
   created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (company_id, provider, account_name, currency),
@@ -91,7 +91,7 @@ prepared AS (
 ),
 inserted_wallets AS (
   INSERT INTO wallet (id, company_id, name, currency)
-  SELECT wallet_id, company_id, account_name, currency
+  SELECT wallet_id, company_id, left(btrim(account_name), 120), currency
   FROM prepared
   ON CONFLICT (id) DO NOTHING
   RETURNING id

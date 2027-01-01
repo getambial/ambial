@@ -5,6 +5,7 @@ import type { SerializedStatementRow } from "../../lib/statement-import";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
 
 export const economicExpenses = `WITH expenses AS (
   SELECT e.transaction_id, NULL::text AS personal_expense_id, e.description, e.expense_description,
@@ -112,7 +113,7 @@ export async function pendingReviewCount(
   client: PoolClient,
   companyId: string,
   period: ReportPeriod,
-  syncedProviders?: readonly string[],
+  syncedProviders: readonly string[] = syncedBankProvidersFromRegistry(),
 ) {
   const result = await client.query<{ provider: string; evidence: SerializedStatementRow }>(
     `SELECT t.provider, t.evidence FROM statement_transaction t

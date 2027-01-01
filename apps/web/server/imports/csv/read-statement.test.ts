@@ -415,6 +415,27 @@ describe("readGenericBankCsv", () => {
       }),
     ).toThrow(/Choose a number format/i);
 
+    // Mixed-currency CSV where EUR establishes comma format MUST STILL fail closed on ambiguous KWD 12.345
+    const mixedCurrencyKwd = [
+      "Date;Description;Currency;Amount",
+      "2026-04-01;Supplier;EUR;1,25",
+      "2026-04-02;Invoice;KWD;12.345",
+    ].join("\n");
+    expect(() =>
+      readGenericBankCsv(mixedCurrencyKwd, {
+        accountName: "Multi Currency",
+        currency: "EUR",
+        currencyColumn: "Currency",
+        delimiter: "auto",
+        numberFormat: "auto",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount",
+      }),
+    ).toThrow(/Choose a number format/i);
+
     const eurAmbiguousSemi = [
       "Date;Description;Currency;Amount",
       "2026-04-04;Invoice;EUR;12.345",

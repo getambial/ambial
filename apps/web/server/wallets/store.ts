@@ -47,12 +47,7 @@ export async function ensureWalletSource(
   const provider = source.provider.trim();
   const accountName = source.accountName.trim();
   const currency = source.currency;
-  if (
-    !validProvider(provider) ||
-    !accountName ||
-    accountName.length > 120 ||
-    !isCurrency(currency)
-  ) {
+  if (!validProvider(provider) || !accountName || !isCurrency(currency)) {
     throw new WalletStoreError("validation", "Wallet source details are invalid.");
   }
 
@@ -67,11 +62,12 @@ export async function ensureWalletSource(
   }
 
   const candidateId = defaultWalletId(companyId, provider, accountName, currency);
+  const displayName = accountName.slice(0, 120);
   await client.query(
     `INSERT INTO wallet (id, company_id, name, currency)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (id) DO NOTHING`,
-    [candidateId, companyId, accountName, currency],
+    [candidateId, companyId, displayName, currency],
   );
   await client.query(
     `INSERT INTO wallet_source (company_id, wallet_id, provider, account_name, currency)
@@ -201,13 +197,7 @@ export function walletStore(database: Pool) {
       const provider = typeof input?.provider === "string" ? input.provider.trim() : "";
       const accountName = typeof input?.accountName === "string" ? input.accountName.trim() : "";
       const currency = input?.currency;
-      if (
-        !targetWalletId ||
-        !validProvider(provider) ||
-        !accountName ||
-        accountName.length > 120 ||
-        !isCurrency(currency)
-      ) {
+      if (!targetWalletId || !validProvider(provider) || !accountName || !isCurrency(currency)) {
         throw new WalletStoreError("validation", "Wallet link details are invalid.");
       }
 
@@ -261,6 +251,21 @@ export function walletStore(database: Pool) {
           throw new WalletStoreError(
             "conflict",
             "This account's wallet link changed while you were reviewing it. Refresh and try again.",
+          );
+        }
+
+        // Reject splitting a source out of an already-merged multi-source wallet so a stale link
+        // request cannot silently tear apart two sources that were just merged.
+        const sourceWalletCountRes = await client.query<{ count: number }>(
+          `SELECT count(*)::integer AS count
+           FROM wallet_source
+           WHERE company_id = $1 AND wallet_id = $2`,
+          [companyId, previousWalletId],
+        );
+        if ((sourceWalletCountRes.rows[0]?.count ?? 0) > 1) {
+          throw new WalletStoreError(
+            "conflict",
+            "This account is already linked with other sources in its current wallet. Refresh and review before relinking.",
           );
         }
 
@@ -390,6 +395,24 @@ export function walletStore(database: Pool) {
            WHERE company_id = $1 AND provider = $2 AND account_name = $3 AND currency = $4`,
           [companyId, provider, accountName, currency, targetWalletId],
         );
+
+        // If moving this source transferred an opening balance onto the target wallet, bump both
+        // the opening balance revision and the company opening-balance snapshot version so any
+        // stale deletion or edit tab holding the old revision fails closed with a conflict.
+        if (sourceOpenings.rowCount && sourceOpenings.rows[0]) {
+          await client.query(
+            `UPDATE company_opening_balance
+             SET revision = revision + 1
+             WHERE company_id = $1 AND id = $2`,
+            [companyId, sourceOpenings.rows[0].id],
+          );
+          await client.query(
+            `UPDATE company
+             SET opening_balance_version = opening_balance_version + 1
+             WHERE id = $1`,
+            [companyId],
+          );
+        }
 
         // Clean up the superseded wallet row if no other sources still point to it.
         await client.query(

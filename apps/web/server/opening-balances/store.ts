@@ -193,8 +193,8 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
                coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency) AS wallet_key,
                ws.wallet_id,
                w.name AS wallet_name,
-               (t.evidence->'amount'->>'minorUnits')::bigint AS movement,
-               (t.evidence->'balance'->>'minorUnits')::bigint AS balance,
+               (t.evidence->'amount'->>'minorUnits')::numeric AS movement,
+               (t.evidence->'balance'->>'minorUnits')::numeric AS balance,
                coalesce((t.evidence->>'balanceMissing')::boolean, false) AS balance_missing,
                min(t.completed_date) OVER (
                  PARTITION BY coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency)
@@ -333,6 +333,7 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
         const resolveDurableOperationReceipt = async (
           fingerprint: string,
           current: StoredOpeningRow | undefined,
+          expectedWalletId?: string,
         ): Promise<{ row: StoredOpeningRow; snapshotVersion: number } | null> => {
           const prior = await client.query<{
             matches: boolean;
@@ -351,11 +352,17 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
             let liveRow = current;
             if (!liveRow) {
               const refreshed = await client.query<StoredOpeningRow>(
-                `SELECT id, account_kind, provider, account, payer_user_id, party_id, currency,
-                        minor_units::text, as_of_date::text, revision
-                 FROM company_opening_balance
-                 WHERE company_id = $1 AND id = $2
-                 FOR SHARE`,
+                `SELECT o.id, ws.wallet_id, o.account_kind, o.provider, o.account, o.payer_user_id,
+                        o.party_id, o.currency, o.minor_units::text, o.as_of_date::text, o.revision
+                 FROM company_opening_balance o
+                 LEFT JOIN wallet_source ws
+                   ON o.account_kind = 'wallet'
+                  AND ws.company_id = o.company_id
+                  AND ws.provider = o.provider
+                  AND ws.account_name = o.account
+                  AND ws.currency = o.currency
+                 WHERE o.company_id = $1 AND o.id = $2
+                 FOR SHARE OF o`,
                 [companyId, receipt.balance_id],
               );
               liveRow = refreshed.rows[0];
@@ -363,7 +370,8 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
             if (
               liveRow &&
               liveRow.id === receipt.balance_id &&
-              liveRow.revision === receipt.resulting_revision
+              liveRow.revision === receipt.resulting_revision &&
+              (!expectedWalletId || liveRow.wallet_id === expectedWalletId)
             ) {
               return { row: liveRow, snapshotVersion: receipt.snapshot_version };
             }
@@ -489,6 +497,7 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
           const replayedWallet = await resolveDurableOperationReceipt(
             walletFingerprint,
             currentWallet,
+            walletId,
           );
           if (replayedWallet) {
             return mapRow(
@@ -576,7 +585,11 @@ export function openingBalanceStore(database: Pool, registry?: BankConnectorRegi
             [companyId, provider, account, input.currency],
           );
           const winner = raced.rows[0];
-          const racedReplay = await resolveDurableOperationReceipt(walletFingerprint, winner);
+          const racedReplay = await resolveDurableOperationReceipt(
+            walletFingerprint,
+            winner,
+            walletId,
+          );
           if (racedReplay) {
             return mapRow({ ...racedReplay.row, wallet_id: walletId }, racedReplay.snapshotVersion);
           }

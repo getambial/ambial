@@ -4,6 +4,7 @@ import type { ReportOverview, ReportPeriod } from "../../lib/reports";
 import { parameters } from "./queries";
 
 type WalletDay = {
+  wallet_key: string;
   provider: string;
   account: string;
   currency: Currency;
@@ -18,38 +19,64 @@ export async function walletObservations(
   period: ReportPeriod,
 ) {
   const result = await client.query<WalletDay>(
-    `WITH period_rows AS (
-       SELECT * FROM statement_transaction
-       WHERE company_id = $1 AND completed_date BETWEEN $2::date AND $3::date
-         AND NOT coalesce((evidence->>'balanceMissing')::boolean, false)
-     ), wallets AS (SELECT DISTINCT provider, account, currency FROM period_rows), prior_dates AS (
-       SELECT w.*, (SELECT max(t.completed_date) FROM statement_transaction t
-         WHERE t.company_id = $1 AND t.provider = w.provider AND t.account = w.account AND t.currency = w.currency AND t.completed_date < $2::date
-           AND NOT coalesce((t.evidence->>'balanceMissing')::boolean, false)) AS date
+    `WITH annotated AS (
+       SELECT t.*,
+         coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency) AS wallet_key,
+         coalesce(w.name, t.account) AS wallet_name
+       FROM statement_transaction t
+       LEFT JOIN wallet_source ws
+         ON ws.company_id = t.company_id
+        AND ws.provider = t.provider
+        AND ws.account_name = t.account
+        AND ws.currency = t.currency
+       LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
+       WHERE t.company_id = $1
+         AND NOT coalesce((t.evidence->>'balanceMissing')::boolean, false)
+     ),
+     period_rows AS (
+       SELECT * FROM annotated
+       WHERE completed_date BETWEEN $2::date AND $3::date
+     ),
+     wallets AS (SELECT DISTINCT wallet_key, currency FROM period_rows),
+     prior_dates AS (
+       SELECT w.wallet_key, w.currency, (
+         SELECT max(a.completed_date) FROM annotated a
+         WHERE a.wallet_key = w.wallet_key AND a.currency = w.currency AND a.completed_date < $2::date
+       ) AS date
        FROM wallets w
-     ), history AS (
+     ),
+     history AS (
        SELECT * FROM period_rows
-       UNION ALL SELECT t.* FROM statement_transaction t JOIN prior_dates p
-         ON t.provider = p.provider AND t.account = p.account AND t.currency = p.currency AND t.completed_date = p.date
-         WHERE t.company_id = $1 AND NOT coalesce((t.evidence->>'balanceMissing')::boolean, false)
-     ), movements AS (
+       UNION ALL
+       SELECT a.* FROM annotated a JOIN prior_dates p
+         ON a.wallet_key = p.wallet_key AND a.currency = p.currency AND a.completed_date = p.date
+     ),
+     movements AS (
        SELECT *, (evidence->'amount'->>'minorUnits')::numeric AS movement,
          (evidence->'balance'->>'minorUnits')::numeric AS balance FROM history
-     ), ordered AS (
+     ),
+     ordered AS (
        -- row_number is stored newest-first (Revolut convention), so DESC walks oldest-to-newest within a day.
-       SELECT *, lag(balance) OVER (PARTITION BY provider, account, currency ORDER BY completed_date, row_number DESC, id) AS previous
+       SELECT *, lag(balance) OVER (PARTITION BY wallet_key, currency ORDER BY completed_date, row_number DESC, id) AS previous
        FROM movements
-     ), daily AS (
-       SELECT provider, account, currency, completed_date AS date,
+     ),
+     daily AS (
+       SELECT wallet_key,
+         (array_agg(provider ORDER BY row_number, id))[1] AS provider,
+         max(wallet_name) AS account,
+         currency,
+         completed_date AS date,
          (array_agg(balance ORDER BY row_number, id))[1]::text AS balance,
          count(DISTINCT source_file_hash) = 1 AS ordered,
          bool_and(previous IS NULL OR previous + movement = balance) AS continuous
-       FROM ordered GROUP BY provider, account, currency, completed_date
-     ), checked AS (
-       SELECT *, ordered AND continuous AND coalesce(lag(ordered) OVER (PARTITION BY provider, account, currency ORDER BY date), true) AS valid
+       FROM ordered GROUP BY wallet_key, currency, completed_date
+     ),
+     checked AS (
+       SELECT *, ordered AND continuous AND coalesce(lag(ordered) OVER (PARTITION BY wallet_key, currency ORDER BY date), true) AS valid
        FROM daily
-     ) SELECT provider, account, currency, date::text, balance, valid FROM checked
-       WHERE date BETWEEN $2::date AND $3::date ORDER BY account, currency, provider, date`,
+     )
+     SELECT wallet_key, provider, account, currency, date::text, balance, valid FROM checked
+     WHERE date BETWEEN $2::date AND $3::date ORDER BY account, currency, wallet_key, date`,
     parameters(companyId, period),
   );
   return result.rows;
@@ -65,7 +92,7 @@ function nextDate(value: string, monthly: boolean) {
 export function walletSeries(rows: WalletDay[], period: ReportPeriod): ReportOverview["wallets"] {
   const grouped = new Map<string, WalletDay[]>();
   for (const row of rows) {
-    const key = JSON.stringify([row.provider, row.account, row.currency]);
+    const key = JSON.stringify([row.wallet_key, row.currency]);
     const wallet = grouped.get(key) ?? [];
     wallet.push(row);
     grouped.set(key, wallet);

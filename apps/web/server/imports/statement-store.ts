@@ -111,6 +111,7 @@ function genericFileHash(input: string, mapping: CsvColumnMapping) {
 type StoredRow = {
   id: string;
   wallet_id: string | null;
+  wallet_name: string | null;
   evidence: SerializedStatementRow;
   imported_at: Date;
   evidence_hash: string;
@@ -208,7 +209,7 @@ export async function queryTransactions(
        ) combined
        GROUP BY transaction_id
      )
-     SELECT t.id, ws.wallet_id, t.evidence, t.imported_at, t.evidence_hash, t.provider, e.category AS expense_category,
+     SELECT t.id, ws.wallet_id, w.name AS wallet_name, t.evidence, t.imported_at, t.evidence_hash, t.provider, e.category AS expense_category,
             c.name AS expense_category_name, e.expense_description, e.approval_generation AS expense_approval_generation,
             e.bank_rule_id, e.bank_rule_name,
             e.auto_approved, e.category_revision,
@@ -239,6 +240,7 @@ export async function queryTransactions(
       AND ws.provider = t.provider
       AND ws.account_name = t.account
       AND ws.currency = t.currency
+     LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
      LEFT JOIN current_statement_expense e ON e.transaction_id = t.id AND e.company_id = t.company_id
      LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
      LEFT JOIN category_histories ch ON ch.transaction_id = t.id
@@ -279,6 +281,7 @@ export async function queryTransactions(
       ...row.evidence,
       id: row.id,
       ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
+      ...(row.wallet_name ? { walletName: row.wallet_name } : {}),
       provider: row.provider as StatementProvider,
       importedAt: row.imported_at.toISOString(),
       evidenceHash: row.evidence_hash,
@@ -488,6 +491,10 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
           distinctSources.set(key, { accountName: item.account, currency: item.currency });
         }
       }
+      const incomingByWallet = new Map<
+        string,
+        Array<{ accountName: string; minDate: string; maxDate: string }>
+      >();
       for (const source of distinctSources.values()) {
         const walletId = await ensureWalletSource(client, companyId, {
           provider,
@@ -500,6 +507,21 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
         const sourceDates = sourceInserts.map((item) => item.completed_date).sort();
         const minNewDate = sourceDates[0] ?? "";
         const maxNewDate = sourceDates.at(-1) ?? "";
+        const siblingIncoming = incomingByWallet.get(walletId) ?? [];
+        for (const prior of siblingIncoming) {
+          if (prior.minDate <= maxNewDate && minNewDate <= prior.maxDate) {
+            throw new StatementImportError(
+              "conflict",
+              `This statement contains overlapping dates (${minNewDate} to ${maxNewDate}) across accounts linked to the same wallet.`,
+            );
+          }
+        }
+        siblingIncoming.push({
+          accountName: source.accountName,
+          minDate: minNewDate,
+          maxDate: maxNewDate,
+        });
+        incomingByWallet.set(walletId, siblingIncoming);
         const overlapRes = await client.query<{ min_date: string | null; max_date: string | null }>(
           `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
            FROM statement_transaction t
@@ -662,6 +684,7 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                min(completed_date)::text AS earliest_date,
                max(completed_date)::text AS latest_date,
                max(imported_at) FILTER (WHERE completed_date = latest_date) AS latest_date_imported_at,
+               max(imported_at) FILTER (WHERE coalesce((evidence->>'balanceMissing')::boolean, false)) AS latest_missing_imported_at,
                CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
                  AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
                  THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
@@ -747,11 +770,16 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                     WHEN s.latest_balance IS NOT NULL
                       AND (
                         g.row_count IS NULL
-                        OR s.observed_date > g.latest_date
                         OR (
-                          g.latest_balance IS NULL
-                          AND s.observed_date = g.latest_date
-                          AND s.observed_at >= g.latest_date_imported_at
+                          s.observed_at >= coalesce(g.latest_missing_imported_at, '-infinity'::timestamptz)
+                          AND (
+                            s.observed_date > g.latest_date
+                            OR (
+                              g.latest_balance IS NULL
+                              AND s.observed_date = g.latest_date
+                              AND s.observed_at >= g.latest_date_imported_at
+                            )
+                          )
                         )
                       )
                     THEN s.latest_balance
@@ -762,11 +790,16 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                     WHEN s.latest_balance IS NOT NULL
                       AND (
                         g.row_count IS NULL
-                        OR s.observed_date > g.latest_date
                         OR (
-                          g.latest_balance IS NULL
-                          AND s.observed_date = g.latest_date
-                          AND s.observed_at >= g.latest_date_imported_at
+                          s.observed_at >= coalesce(g.latest_missing_imported_at, '-infinity'::timestamptz)
+                          AND (
+                            s.observed_date > g.latest_date
+                            OR (
+                              g.latest_balance IS NULL
+                              AND s.observed_date = g.latest_date
+                              AND s.observed_at >= g.latest_date_imported_at
+                            )
+                          )
                         )
                       )
                     THEN 'api'
@@ -777,11 +810,16 @@ export function statementStore(database: Pool, registry?: BankConnectorRegistryM
                     WHEN s.latest_balance IS NOT NULL
                       AND (
                         g.row_count IS NULL
-                        OR s.observed_date > g.latest_date
                         OR (
-                          g.latest_balance IS NULL
-                          AND s.observed_date = g.latest_date
-                          AND s.observed_at >= g.latest_date_imported_at
+                          s.observed_at >= coalesce(g.latest_missing_imported_at, '-infinity'::timestamptz)
+                          AND (
+                            s.observed_date > g.latest_date
+                            OR (
+                              g.latest_balance IS NULL
+                              AND s.observed_date = g.latest_date
+                              AND s.observed_at >= g.latest_date_imported_at
+                            )
+                          )
                         )
                       )
                     THEN s.observed_at
