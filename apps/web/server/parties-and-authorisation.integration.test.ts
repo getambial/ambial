@@ -3544,7 +3544,8 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       "office category",
     );
 
-    const paddedKey = `  pe-${randomUUID()}  `;
+    const rawKey = `pe-${randomUUID()}`;
+    const paddedKey = `  ${rawKey}  `;
     const first = await personal.recordPersonalExpense(owner, co.id, {
       approvalId: paddedKey,
       supplier: "Stationer",
@@ -3567,12 +3568,24 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       receiptId: null,
       partyId: ownerParty.id,
     });
+    const trimmedRetry = await personal.recordPersonalExpense(owner, co.id, {
+      approvalId: rawKey,
+      supplier: "Stationer",
+      date: "2026-06-05",
+      amount: { currency: "GBP", minorUnits: "800" },
+      category: officeCat.id,
+      categoryName: officeCat.name,
+      purpose: "Pens",
+      receiptId: null,
+      partyId: ownerParty.id,
+    });
     expect(identicalPaddedRetry.id).toBe(first.id);
+    expect(trimmedRetry.id).toBe(first.id);
 
-    // Changed counterparty (explicit different director OR omitted partyId) MUST reject with conflict!
+    // Changed counterparty (explicit different director OR omitted partyId) using equivalent key MUST reject!
     await expect(
       personal.recordPersonalExpense(owner, co.id, {
-        approvalId: paddedKey,
+        approvalId: rawKey,
         supplier: "Stationer",
         date: "2026-06-05",
         amount: { currency: "GBP", minorUnits: "800" },
@@ -3585,7 +3598,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
     ).rejects.toMatchObject({ code: "conflict" });
     await expect(
       personal.recordPersonalExpense(owner, co.id, {
-        approvalId: paddedKey,
+        approvalId: rawKey,
         supplier: "Stationer",
         date: "2026-06-05",
         amount: { currency: "GBP", minorUnits: "800" },
@@ -3596,11 +3609,11 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       }),
     ).rejects.toMatchObject({ code: "conflict" });
 
-    // Concurrent identical padded submissions create exactly one expense!
-    const concKey = `  pe-conc-${randomUUID()}  `;
+    // Concurrent equivalent padded & trimmed submissions create exactly one expense!
+    const concKey = `pe-conc-${randomUUID()}`;
     const [concA, concB] = await Promise.all([
       personal.recordPersonalExpense(owner, co.id, {
-        approvalId: concKey,
+        approvalId: `  ${concKey}\u00A0`,
         supplier: "Bookshop",
         date: "2026-06-06",
         amount: { currency: "GBP", minorUnits: "1200" },
@@ -3713,18 +3726,21 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         .digest("hex");
       const paddedPeId = randomUUID();
       const trimmedPeId = randomUUID();
+      const singlePaddedPeId = randomUUID();
       await legacyDb.query(
         `INSERT INTO personal_expense (
            id, company_id, paid_by, approval_id, approval_hash, supplier, expense_date,
            currency, minor_units, category, purpose
          ) VALUES
-           ($1,$3,$4,' legacy-key ',$5,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper'),
-           ($2,$3,$4,'legacy-key',$5,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper')`,
-        [paddedPeId, trimmedPeId, coId, founder, legacyDetailsHash],
+           ($1,$4,$5,' legacy-key ',$6,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper'),
+           ($2,$4,$5,'legacy-key',$6,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper'),
+           ($3,$4,$5,' single-padded ',$6,'Legacy Stationer','2026-04-01','GBP',2500,'office','Paper')`,
+        [paddedPeId, trimmedPeId, singlePaddedPeId, coId, founder, legacyDetailsHash],
       );
 
       const txId = randomUUID();
       const evHash = "hash-legacy-batch-tx";
+      const longBatchKey = "l".repeat(129);
       await legacyDb.query(
         `INSERT INTO statement_transaction (
            id, company_id, provider, account, currency, source_id, completed_date,
@@ -3744,8 +3760,10 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       });
       await legacyDb.query(
         `INSERT INTO statement_expense_batch_approval (company_id, approved_by, approval_id, confirmation)
-         VALUES ($1, $2, ' legacy-batch ', $3::jsonb)`,
-        [coId, founder, legacyBatchConfirmation],
+         VALUES
+           ($1, $2, ' legacy-batch ', $3::jsonb),
+           ($1, $2, $4, $3::jsonb)`,
+        [coId, founder, legacyBatchConfirmation, longBatchKey],
       );
       await legacyDb.query(
         `INSERT INTO statement_expense (
@@ -3791,7 +3809,32 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       });
       expect(retriedPadded.id).toBe(paddedPeId);
       expect(retriedTrimmed.id).toBe(trimmedPeId);
-      expect(await personal.listPersonalExpenses(founder, coId)).toHaveLength(2);
+      // Unambiguous single legacy padded key resolves for BOTH exact padded AND canonical trimmed replay!
+      const retriedSingleCanonical = await personal.recordPersonalExpense(founder, coId, {
+        approvalId: "single-padded",
+        supplier: "Legacy Stationer",
+        date: "2026-04-01",
+        amount: { currency: "GBP", minorUnits: "2500" },
+        category: "office",
+        categoryName: "Office",
+        purpose: "Paper",
+        receiptId: null,
+      });
+      expect(retriedSingleCanonical.id).toBe(singlePaddedPeId);
+      // Ambiguous third variant when padded + trimmed already coexist MUST reject with conflict!
+      await expect(
+        personal.recordPersonalExpense(founder, coId, {
+          approvalId: "  legacy-key  ",
+          supplier: "Legacy Stationer",
+          date: "2026-04-01",
+          amount: { currency: "GBP", minorUnits: "2500" },
+          category: "office",
+          categoryName: "Office",
+          purpose: "Paper",
+          receiptId: null,
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
+      expect(await personal.listPersonalExpenses(founder, coId)).toHaveLength(3);
       // Retrying legacy padded key with a DIFFERENT explicit director MUST reject with conflict!
       await expect(
         personal.recordPersonalExpense(founder, coId, {
@@ -3807,20 +3850,22 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
         }),
       ).rejects.toMatchObject({ code: "conflict" });
 
-      // H2: Reverse the legacy batch expense, then replay the identical padded batch approval ->
-      // MUST NOT reactivate the reversed expense or insert a second trimmed receipt!
+      // H2 & M3: Reverse the legacy batch expense, then replay exact padded key, canonical trimmed
+      // equivalent, AND historical 129-char key -> NONE may reactivate the reversed expense!
       await treatments.reverseExpense(founder, coId, {
         transactionId: txId,
         evidenceHash: evHash,
         approvalGeneration: 1,
         reason: "Wrong category",
       });
-      await expenses.recordExpenses(founder, coId, {
-        approvalId: " legacy-batch ",
-        category: "office",
-        categoryName: "Office",
-        transactions: [{ transactionId: txId, evidenceHash: evHash }],
-      });
+      for (const replayKey of [" legacy-batch ", "legacy-batch", longBatchKey]) {
+        await expenses.recordExpenses(founder, coId, {
+          approvalId: replayKey,
+          category: "office",
+          categoryName: "Office",
+          transactions: [{ transactionId: txId, evidenceHash: evHash }],
+        });
+      }
       const expAfterReplay = await legacyDb.query<{
         active: boolean;
         approval_generation: number;
@@ -3830,10 +3875,13 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       );
       expect(expAfterReplay.rows[0]).toEqual({ active: false, approval_generation: 1 });
       const batchReceipts = await legacyDb.query<{ approval_id: string }>(
-        "SELECT approval_id FROM statement_expense_batch_approval WHERE company_id = $1",
+        "SELECT approval_id FROM statement_expense_batch_approval WHERE company_id = $1 ORDER BY approval_id",
         [coId],
       );
-      expect(batchReceipts.rows).toEqual([{ approval_id: " legacy-batch " }]);
+      expect(batchReceipts.rows).toEqual([
+        { approval_id: " legacy-batch " },
+        { approval_id: longBatchKey },
+      ]);
     } finally {
       await legacyDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${legacySchema} CASCADE`);

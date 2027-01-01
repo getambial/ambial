@@ -14,6 +14,7 @@ import type {
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { lockLoanAccount, requireLoanBusinessProfile } from "../director-loans/account";
 import { DirectorLoanError } from "../director-loans/error";
+import { ECMA_TRIM_CHARS } from "../idempotency-key";
 import { activeExpenseCategory, ExpenseStoreError, resolveExpenseVat } from "../expenses/approval";
 import { PartyStoreError, resolveCompanyParty } from "../parties/store";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -100,23 +101,31 @@ export function personalExpenseStore(
       input: RecordPersonalExpenseInput,
     ): Promise<PersonalExpense> {
       return write(userId, companyId, "bookkeeping.write", async (client, role) => {
-        const { approvalId, details, hash } = personalExpenseDetails(input);
-        const lockDate = await readCompanyLockDate(client, companyId);
+        const { approvalId: rawApprovalId, details, hash } = personalExpenseDetails(input);
+        const canonicalApprovalId = rawApprovalId.trim();
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-          JSON.stringify(["personal-expense", companyId, userId, approvalId]),
+          JSON.stringify(["personal-expense", companyId, userId, canonicalApprovalId]),
         ]);
-        const previous = await client.query<ExpenseRow>(
-          `SELECT ${columns} FROM personal_expense p ${joins} WHERE p.company_id = $1 AND p.recorded_by = $2 AND p.approval_id = $3`,
-          [companyId, userId, approvalId],
+        const lockDate = await readCompanyLockDate(client, companyId);
+        const previous = await client.query<ExpenseRow & { approval_id: string }>(
+          `SELECT ${columns}, p.approval_id
+           FROM personal_expense p ${joins}
+           WHERE p.company_id = $1 AND p.recorded_by = $2
+             AND (p.approval_id = $3 OR btrim(p.approval_id, $5) = $4)`,
+          [companyId, userId, rawApprovalId, canonicalApprovalId, ECMA_TRIM_CHARS],
         );
-        const saved = previous.rows[0];
-        if (saved) {
+        const exact = previous.rows.find((row) => row.approval_id === rawApprovalId);
+        const matched = exact ?? (previous.rows.length === 1 ? previous.rows[0] : undefined);
+        if (!exact && previous.rows.length > 1) {
+          throw new PersonalExpenseError("conflict", t("personalStore.approvalChanged"));
+        }
+        if (matched) {
           if (
-            saved.approval_hash !== hash ||
-            (details.partyId !== undefined && saved.party_id !== details.partyId)
+            matched.approval_hash !== hash ||
+            (details.partyId !== undefined && matched.party_id !== details.partyId)
           )
             throw new PersonalExpenseError("conflict", t("personalStore.approvalChanged"));
-          return expense(saved);
+          return expense(matched);
         }
         assertDatesAfterLock(
           lockDate,
@@ -163,7 +172,7 @@ export function personalExpenseStore(
             party.linkedUserId,
             party.id,
             userId,
-            approvalId,
+            canonicalApprovalId,
             hash,
             details.supplier,
             details.date,

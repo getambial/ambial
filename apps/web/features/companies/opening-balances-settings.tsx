@@ -58,8 +58,47 @@ function walletSnapshotFromSaved(
   };
 }
 
+type DirectorLoanBalance = Extract<OpeningBalance, { accountKind: "director-loan" }>;
+
+type AcknowledgedWalletMutation =
+  | { kind: "saved"; snapshot: OpeningSnapshot }
+  | { kind: "removed"; id: string; revision: number };
+
+type AcknowledgedDirectorMutation =
+  | { kind: "saved"; balance: DirectorLoanBalance }
+  | { kind: "removed"; id: string; revision: number };
+
 function snapshotIdentity(snapshot: OpeningSnapshot): string {
   return `${snapshot.id ?? ""}:${snapshot.revision ?? ""}`;
+}
+
+function isStaleWalletProp(
+  incoming: OpeningSnapshot,
+  ack: AcknowledgedWalletMutation | null,
+): boolean {
+  if (!ack) return false;
+  if (ack.kind === "saved") {
+    if (incoming.id === null) return true;
+    return (
+      incoming.id === ack.snapshot.id && (incoming.revision ?? 0) < (ack.snapshot.revision ?? 0)
+    );
+  }
+  return incoming.id === ack.id && (incoming.revision ?? 0) <= ack.revision;
+}
+
+function isStaleDirectorProp(
+  incoming: DirectorLoanBalance | undefined,
+  ack: AcknowledgedDirectorMutation,
+): boolean {
+  if (ack.kind === "saved") {
+    if (!incoming) return true;
+    return incoming.id === ack.balance.id && incoming.revision < ack.balance.revision;
+  }
+  return Boolean(incoming && incoming.id === ack.id && incoming.revision <= ack.revision);
+}
+
+function directorTargetKey(partyId: string | undefined, currency: Currency): string {
+  return `${partyId ?? ""}:${currency}`;
 }
 
 function WalletOpeningRow({
@@ -87,26 +126,40 @@ function WalletOpeningRow({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const operationRef = useRef<{ key: string; id: string } | null>(null);
-  const latestSnapshot = walletSnapshotFromSaved(wallet, saved);
+  const [acknowledged, setAcknowledged] = useState<AcknowledgedWalletMutation | null>(null);
+  const rawLatestSnapshot = walletSnapshotFromSaved(wallet, saved);
+  const latestSnapshot = isStaleWalletProp(rawLatestSnapshot, acknowledged)
+    ? acknowledged?.kind === "saved"
+      ? acknowledged.snapshot
+      : { id: null, revision: null, asOfDate: previousDay(wallet.earliestDate), amount: "" }
+    : rawLatestSnapshot;
   const latestKey = snapshotIdentity(latestSnapshot);
   const baseKey = snapshotIdentity(baseSnapshot);
   const [seenServerKey, setSeenServerKey] = useState(latestKey);
   // Treat server state as changed only when incoming props advance past the last server snapshot
   // we have already seen AND differ from our current local base snapshot. That prevents unrefreshed
-  // props from overwriting a just-saved or just-removed local state while router.refresh() settles.
+  // or out-of-order delayed refreshes from overwriting a just-saved or just-removed local state.
   const serverChanged = latestKey !== seenServerKey && latestKey !== baseKey;
   const isDirty = date !== baseSnapshot.asOfDate || amount !== baseSnapshot.amount;
   const draftStale = serverChanged && isDirty;
   const locked = Boolean(
     (baseSnapshot.id !== null && isDateLocked(baseSnapshot.asOfDate, lockDate)) ||
-      (saved && isDateLocked(saved.asOfDate, lockDate)),
+      (latestSnapshot.id !== null && isDateLocked(latestSnapshot.asOfDate, lockDate)),
   );
+  const dateLocked = Boolean(lockDate && date && isDateLocked(date, lockDate));
   const readOnly = !canEdit || locked;
 
   const latestId = latestSnapshot.id;
   const latestRevision = latestSnapshot.revision;
   const latestAsOfDate = latestSnapshot.asOfDate;
   const latestAmount = latestSnapshot.amount;
+  const propCaughtUp = Boolean(acknowledged && !isStaleWalletProp(rawLatestSnapshot, acknowledged));
+
+  useEffect(() => {
+    if (propCaughtUp) {
+      setAcknowledged(null);
+    }
+  }, [propCaughtUp]);
 
   useEffect(() => {
     if (latestKey === seenServerKey) return;
@@ -138,6 +191,7 @@ function WalletOpeningRow({
   ]);
 
   function adoptLatest() {
+    setAcknowledged(null);
     setSeenServerKey(latestKey);
     setBaseSnapshot(latestSnapshot);
     setDate(latestSnapshot.asOfDate);
@@ -154,7 +208,7 @@ function WalletOpeningRow({
   }
 
   async function save() {
-    if (pending || readOnly || draftStale) return;
+    if (pending || readOnly || dateLocked || draftStale) return;
     setPending(true);
     setError("");
     const draftKey = JSON.stringify([baseSnapshot.id, baseSnapshot.revision, date, amount.trim()]);
@@ -178,6 +232,8 @@ function WalletOpeningRow({
           asOfDate: result.data.asOfDate,
           amount: moneyDecimal(deserializeMoney(result.data.amount)),
         };
+        setAcknowledged({ kind: "saved", snapshot: next });
+        setSeenServerKey(snapshotIdentity(next));
         setBaseSnapshot(next);
         setDate(next.asOfDate);
         setAmount(next.amount);
@@ -195,14 +251,12 @@ function WalletOpeningRow({
   async function remove() {
     if (!baseSnapshot.id || baseSnapshot.revision === null || pending || readOnly || draftStale)
       return;
+    const removedId = baseSnapshot.id;
+    const removedRevision = baseSnapshot.revision;
     setPending(true);
     setError("");
     try {
-      const result = await deleteOpeningBalanceAction(
-        companyId,
-        baseSnapshot.id,
-        baseSnapshot.revision,
-      );
+      const result = await deleteOpeningBalanceAction(companyId, removedId, removedRevision);
       if ("error" in result) setError(result.error);
       else {
         const cleared: OpeningSnapshot = {
@@ -211,6 +265,8 @@ function WalletOpeningRow({
           asOfDate: previousDay(wallet.earliestDate),
           amount: "",
         };
+        setAcknowledged({ kind: "removed", id: removedId, revision: removedRevision });
+        setSeenServerKey(snapshotIdentity(cleared));
         setBaseSnapshot(cleared);
         setDate(cleared.asOfDate);
         setAmount("");
@@ -305,7 +361,7 @@ function WalletOpeningRow({
               size="sm"
               variant="primary"
               loading={pending}
-              disabled={locked || draftStale || !amount.trim() || !date}
+              disabled={locked || dateLocked || draftStale || !amount.trim() || !date}
               onClick={() => void save()}
             >
               {t("company.saveOpeningBalance")}
@@ -324,6 +380,11 @@ function WalletOpeningRow({
           </div>
         )}
       </div>
+      {canEdit && !locked && dateLocked && lockDate && (
+        <p className="text-caption text-muted-foreground">
+          {t("company.lockDateOpeningBalanceHint", { date: formatDate(lockDate) })}
+        </p>
+      )}
       {error && <Feedback tone="danger" title={error} />}
     </div>
   );
@@ -361,14 +422,62 @@ export function OpeningBalancesSettings({
   const [dlError, setDlError] = useState("");
   const dlOperationRef = useRef<{ key: string; id: string } | null>(null);
 
+  const [acknowledgedDirectorByTarget, setAcknowledgedDirectorByTarget] = useState<
+    Record<string, AcknowledgedDirectorMutation>
+  >({});
+
   const walletBalances = data.balances.filter(
     (item): item is Extract<OpeningBalance, { accountKind: "wallet" }> =>
       item.accountKind === "wallet",
   );
-  const directorBalances = data.balances.filter(
-    (item): item is Extract<OpeningBalance, { accountKind: "director-loan" }> =>
-      item.accountKind === "director-loan",
+  const rawDirectorBalances = data.balances.filter(
+    (item): item is DirectorLoanBalance => item.accountKind === "director-loan",
   );
+  // Overlay acknowledged local director-loan saves & removals onto incoming props so delayed
+  // intermediate refreshes, currency switches, and immediate removals always use the latest revision.
+  const directorBalances: DirectorLoanBalance[] = (() => {
+    const byTarget = new Map<string, DirectorLoanBalance>();
+    for (const item of rawDirectorBalances) {
+      byTarget.set(directorTargetKey(item.partyId, item.currency), item);
+    }
+    for (const [targetKey, ack] of Object.entries(acknowledgedDirectorByTarget)) {
+      const incoming = byTarget.get(targetKey);
+      if (!isStaleDirectorProp(incoming, ack)) continue;
+      if (ack.kind === "saved") byTarget.set(targetKey, ack.balance);
+      else byTarget.delete(targetKey);
+    }
+    return [...byTarget.values()];
+  })();
+
+  const caughtUpDirectorKeys = (() => {
+    const entries = Object.entries(acknowledgedDirectorByTarget);
+    if (entries.length === 0) return "";
+    const incomingByTarget = new Map<string, DirectorLoanBalance>(
+      rawDirectorBalances.map((item) => [directorTargetKey(item.partyId, item.currency), item]),
+    );
+    return entries
+      .filter(([targetKey, ack]) => !isStaleDirectorProp(incomingByTarget.get(targetKey), ack))
+      .map(([targetKey]) => targetKey)
+      .sort()
+      .join("|");
+  })();
+
+  useEffect(() => {
+    if (!caughtUpDirectorKeys) return;
+    const dropKeys = new Set(caughtUpDirectorKeys.split("|"));
+    setAcknowledgedDirectorByTarget((current) => {
+      let changed = false;
+      const next: Record<string, AcknowledgedDirectorMutation> = {};
+      for (const [targetKey, ack] of Object.entries(current)) {
+        if (dropKeys.has(targetKey)) {
+          changed = true;
+        } else {
+          next[targetKey] = ack;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [caughtUpDirectorKeys]);
 
   function directorSnapshotFor(partyId: string, currency: Currency): OpeningSnapshot {
     const existing = directorBalances.find(
@@ -490,12 +599,19 @@ export function OpeningBalancesSettings({
       });
       if ("error" in result) setDlError(result.error);
       else {
+        const savedBalance = result.data as DirectorLoanBalance;
         const nextSnapshot: OpeningSnapshot = {
-          id: result.data.id,
-          revision: result.data.revision,
-          asOfDate: result.data.asOfDate,
-          amount: moneyDecimal(deserializeMoney(result.data.amount)),
+          id: savedBalance.id,
+          revision: savedBalance.revision,
+          asOfDate: savedBalance.asOfDate,
+          amount: moneyDecimal(deserializeMoney(savedBalance.amount)),
         };
+        const targetKey = directorTargetKey(savedBalance.partyId ?? currentPartyKey, dlCurrency);
+        setAcknowledgedDirectorByTarget((current) => ({
+          ...current,
+          [targetKey]: { kind: "saved", balance: savedBalance },
+        }));
+        setDlSeenServerKey(`${currentPartyKey}:${dlCurrency}:${snapshotIdentity(nextSnapshot)}`);
         setDlBaseSnapshot(nextSnapshot);
         setDlDate(nextSnapshot.asOfDate);
         setDlAmount(nextSnapshot.amount);
@@ -510,21 +626,27 @@ export function OpeningBalancesSettings({
     }
   }
 
-  async function removeDirectorLoan(balanceId: string, revision: number) {
+  async function removeDirectorLoan(item: DirectorLoanBalance) {
     if (dlPending || !canEditDirectorLoan) return;
     setDlPending(true);
     setDlError("");
     try {
-      const result = await deleteOpeningBalanceAction(companyId, balanceId, revision);
+      const result = await deleteOpeningBalanceAction(companyId, item.id, item.revision);
       if ("error" in result) setDlError(result.error);
       else {
-        if (dlBaseSnapshot.id === balanceId) {
+        const targetKey = directorTargetKey(item.partyId, item.currency);
+        setAcknowledgedDirectorByTarget((current) => ({
+          ...current,
+          [targetKey]: { kind: "removed", id: item.id, revision: item.revision },
+        }));
+        if (dlBaseSnapshot.id === item.id) {
           const cleared: OpeningSnapshot = {
             id: null,
             revision: null,
             asOfDate: defaultDlDate,
             amount: "",
           };
+          setDlSeenServerKey(`${currentPartyKey}:${dlCurrency}:${snapshotIdentity(cleared)}`);
           setDlBaseSnapshot(cleared);
           setDlDate(cleared.asOfDate);
           setDlAmount("");
@@ -616,7 +738,7 @@ export function OpeningBalancesSettings({
                             size="xs"
                             variant="ghost"
                             disabled={dlPending || itemLocked}
-                            onClick={() => void removeDirectorLoan(item.id, item.revision)}
+                            onClick={() => void removeDirectorLoan(item)}
                           >
                             {t("company.removeOpeningBalance")}
                           </Button>

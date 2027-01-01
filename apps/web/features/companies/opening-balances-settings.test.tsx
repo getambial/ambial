@@ -14,6 +14,7 @@ import { PersonalReceiptDialog } from "../personal-expenses/personal-receipt-dia
 import { ShellProvider } from "../shell/shell-context";
 import { BankRulesPanel } from "../transactions/bank-rules-panel";
 import { BulkDepositReview } from "../transactions/bulk-deposit-review";
+import { CategoryChangeDialog } from "../transactions/category-change-review";
 import { DirectorLoanRepaymentDialog } from "../transactions/director-loan-repayment-dialog";
 import { ImportedTransactionDetail } from "../transactions/imported-transaction-detail";
 import { TransactionTable } from "../transactions/transaction-table";
@@ -48,11 +49,12 @@ const txActions = vi.hoisted(() => ({
   recordRepayment: vi.fn(),
   reverseRepayment: vi.fn(),
   recordLoans: vi.fn(),
+  changeCategories: vi.fn(),
 }));
 vi.mock("@/app/app/companies/[companyId]/transactions/actions", () => ({
   recordExpenseAction: vi.fn(),
   recordExpensesAction: vi.fn(),
-  changeExpenseCategoriesAction: vi.fn(),
+  changeExpenseCategoriesAction: txActions.changeCategories,
   recordDirectorLoanAction: vi.fn(),
   recordDirectorLoansAction: txActions.recordLoans,
   previewDirectorLoanRepaymentAction: txActions.previewRepayment,
@@ -1518,7 +1520,7 @@ it("retains successful wallet and director-loan opening-balance mutations when r
         revision: 4,
       },
     });
-  render(
+  const walletView = render(
     <ShellProvider
       value={{
         company: { ...company, role: "owner" },
@@ -1535,7 +1537,6 @@ it("retains successful wallet and director-loan opening-balance mutations when r
   fireEvent.change(walletInput, { target: { value: "250.00" } });
   fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
   await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
-  // Props still carry rev 2 (£200), but UI MUST retain £250 and NOT revert to £200!
   expect(walletInput.value).toBe("250.00");
 
   fireEvent.change(walletInput, { target: { value: "275.00" } });
@@ -1547,15 +1548,33 @@ it("retains successful wallet and director-loan opening-balance mutations when r
     amount: "275.00",
   });
 
+  // Delayed intermediate refresh (rev 3) arriving AFTER rev 4 was acknowledged MUST NOT overwrite rev 4!
+  walletView.rerender(
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <OpeningBalancesSettings data={makeData(3, "25000")} supportsDirectorLoan={false} />
+    </ShellProvider>,
+  );
+  expect(walletInput.value).toBe("275.00");
+
   // Removing wallet WITHOUT prop refresh keeps input cleared and hides Remove button!
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   await waitFor(() => expect(boundary.remove).toHaveBeenCalledWith("studio", "ob-wallet-1", 4));
   expect(walletInput.value).toBe("");
   expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+});
 
-  // Director-loan save £100 (rev 1) -> £150 (rev 2) WITHOUT prop refresh MUST retain "150.00"!
-  cleanup();
+it("retains acknowledged director-loan saves across currency switches and uses the latest revision for immediate removal", async () => {
   boundary.save.mockReset();
+  boundary.remove.mockReset();
+  boundary.remove.mockResolvedValue({ success: true });
   boundary.save.mockResolvedValueOnce({
     data: {
       id: "ob-dl-1",
@@ -1615,4 +1634,181 @@ it("retains successful wallet and director-loan opening-balance mutations when r
   fireEvent.click(screen.getByRole("button", { name: "Save balance" }));
   await waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
   expect(dlInput.value).toBe("150.00");
+
+  // Switch GBP -> EUR -> GBP while stale rev 1 props remain mounted -> MUST retain acknowledged £150!
+  const currencySelect = screen.getByLabelText("Currency") as HTMLSelectElement;
+  fireEvent.change(currencySelect, { target: { value: "EUR" } });
+  fireEvent.change(currencySelect, { target: { value: "GBP" } });
+  expect(dlInput.value).toBe("150.00");
+
+  // Immediate Remove MUST submit acknowledged revision 2 (NOT stale prop revision 1)!
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(boundary.remove).toHaveBeenCalledWith("studio", "ob-dl-1", 2));
+});
+
+it("blocks locked BulkCategoryChange, CreditNote, and new Wallet opening-balance submissions", () => {
+  // M1: CategoryChangeDialog invalidates when a selected expense becomes locked
+  txActions.changeCategories.mockReset();
+  const expRow1 = {
+    id: "tx-cat-1",
+    transactionId: "bank-cat-1",
+    evidenceHash: "hash-cat-1",
+    rowNumber: 1,
+    provider: "revolut" as const,
+    account: "Main GBP",
+    type: "CARD_PAYMENT",
+    completedDate: "2026-04-10",
+    description: "Host 1",
+    reference: "",
+    amount: { currency: "GBP" as const, minorUnits: "-5000" },
+    paymentAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    originalAmount: { currency: "GBP" as const, minorUnits: "-5000" },
+    fee: { currency: "GBP" as const, minorUnits: "0" },
+    balance: { currency: "GBP" as const, minorUnits: "95000" },
+    exchangeRate: null,
+    importedAt: "2026-04-11T00:00:00.000Z",
+    expenseCategory: "office",
+    expenseCategoryName: "Office",
+    expenseCategoryRevision: 0,
+    expenseApprovalGeneration: 1,
+    expenseDescription: null,
+    expenseAmount: { currency: "GBP" as const, minorUnits: "5000" },
+    reviewable: true,
+  };
+  const expRow2 = { ...expRow1, id: "tx-cat-2", completedDate: "2026-04-12" };
+  const renderCatDialog = (rows = [expRow1, expRow2], lockDate: string | null = null) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <CategoryChangeDialog
+        companyId="studio"
+        companyName="Example Studio"
+        rows={rows}
+        category={{ id: "payroll", name: "Payroll" }}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onStale={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const catView = render(renderCatDialog());
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(
+    (screen.getByRole("button", { name: "Change category" }) as HTMLButtonElement).disabled,
+  ).toBe(false);
+  catView.rerender(renderCatDialog([expRow2], "2026-04-10"));
+  expect(
+    (screen.getByRole("button", { name: "Change category" }) as HTMLButtonElement).disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Change category" }));
+  expect(txActions.changeCategories).not.toHaveBeenCalled();
+
+  // M1: Credit-note dialog blocks confirmation if its chosen date becomes locked
+  cleanup();
+  const issueCreditNote = vi.fn();
+  const issuedInvoice = {
+    id: "inv-cn-1",
+    companyId: "studio",
+    version: 2,
+    number: "INV-0002",
+    shareToken: "tok-cn",
+    voided: null,
+    creditNote: null,
+    createdAt: "2026-04-10T10:00:00.000Z",
+    updatedAt: "2026-04-10T10:00:00.000Z",
+    invoice: {
+      customer: "Acme Client",
+      description: "Design",
+      amount: "100.00",
+      currency: "GBP" as const,
+      issueDate: "2026-04-10",
+      dueDate: "2026-05-10",
+      issuedAt: "2026-04-10T10:00:00.000Z",
+      seller: {
+        name: "Example Studio",
+        addressLine1: "1 High St",
+        addressLine2: "",
+        city: "London",
+        postalCode: "SW1A 1AA",
+        country: "United Kingdom",
+        email: "billing@example.test",
+      },
+    },
+  };
+  const renderCreditInvoice = (lockDate: string | null) => (
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <InvoiceDetail
+        record={issuedInvoice}
+        companyName="Example Studio"
+        customers={[]}
+        seller={issuedInvoice.invoice.seller}
+        actions={{
+          saveDraft: vi.fn(),
+          issue: vi.fn(),
+          saveCustomer: vi.fn(),
+          voidInvoice: vi.fn(),
+          issueCreditNote,
+        }}
+        onSaved={vi.fn()}
+        onCustomerSaved={vi.fn()}
+        onCancelNew={vi.fn()}
+      />
+    </ShellProvider>
+  );
+  const cnView = render(renderCreditInvoice(null));
+  fireEvent.click(screen.getByRole("button", { name: "Issue credit note" }));
+  fireEvent.change(screen.getByLabelText("Credit note date"), { target: { value: "2026-04-19" } });
+  fireEvent.change(screen.getByLabelText("Reason for credit note"), {
+    target: { value: "Discount" },
+  });
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(
+    (screen.getByRole("button", { name: "Issue credit note", hidden: false }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  cnView.rerender(renderCreditInvoice("2026-04-30"));
+  const confirmCnButtons = screen.getAllByRole("button", { name: /Issue credit note/i });
+  const confirmCnBtn = confirmCnButtons[confirmCnButtons.length - 1] as HTMLButtonElement;
+  expect(confirmCnBtn.disabled).toBe(true);
+  fireEvent.click(confirmCnBtn);
+  expect(issueCreditNote).not.toHaveBeenCalled();
+
+  // M1: Creating a NEW wallet opening balance on a locked date disables Save!
+  cleanup();
+  boundary.save.mockReset();
+  render(
+    <ShellProvider
+      value={{
+        company: { ...company, role: "owner", lockDate: "2026-04-04" },
+        companies: [company],
+        email: "owner@example.test",
+        currentUserId: "user-owner",
+        parties: [],
+      }}
+    >
+      <OpeningBalancesSettings
+        data={{ wallets: [wallet], balances: [] }}
+        supportsDirectorLoan={false}
+      />
+    </ShellProvider>,
+  );
+  fireEvent.change(screen.getByLabelText("Opening balance (GBP)"), { target: { value: "200.00" } });
+  const saveWalletBtn = screen.getByRole("button", { name: "Save balance" }) as HTMLButtonElement;
+  expect(saveWalletBtn.disabled).toBe(true);
+  fireEvent.click(saveWalletBtn);
+  expect(boundary.save).not.toHaveBeenCalled();
 });

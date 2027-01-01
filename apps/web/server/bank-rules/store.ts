@@ -461,7 +461,7 @@ export function bankRuleStore(database: Pool) {
       companyId: string,
       input: ApplyBankRuleBatchInput,
     ): Promise<{ recordedCount: number }> {
-      const approvalId = normalizeTrimmedIdempotencyKey(input?.approvalId, 128);
+      const approvalId = normalizeTrimmedIdempotencyKey(input?.approvalId);
       if (!approvalId) {
         throw new BankRuleError("validation", t("server.expenseApprovalRequired"));
       }

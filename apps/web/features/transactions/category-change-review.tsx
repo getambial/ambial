@@ -6,10 +6,11 @@ import { useId, useState } from "react";
 import { changeExpenseCategoriesAction } from "@/app/app/companies/[companyId]/transactions/actions";
 import { MoneyAmount } from "@/components/money/money-amount";
 import { Button, DetailPanel, Dialog, Feedback, NativeSelect, SummaryList } from "@/components/ui";
-import { useCompany } from "@/features/shell/shell-context";
+import { useCompany, useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import type { ExpenseCategoryChoice } from "@/lib/expenses";
 import { formatDate } from "@/lib/format";
+import { isDateLocked } from "@/lib/period-locks";
 import type { ImportedStatementRow } from "@/lib/statement-import";
 import { cn } from "@/lib/utils";
 
@@ -195,6 +196,8 @@ export function CategoryChangeDialog({
   onStale: () => void;
 }) {
   const router = useRouter();
+  const shell = useOptionalShell();
+  const lockDate = shell?.company.lockDate ?? null;
   const [rows] = useState(() => currentRows.map((row) => ({ ...row })));
   const [category] = useState(() => ({ ...currentCategory }));
   const changedCount = rows.filter((row) => row.expenseCategory !== category.id).length;
@@ -203,9 +206,15 @@ export function CategoryChangeDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
+  const liveRowIds = new Set(currentRows.map((row) => row.id));
+  const selectionInvalidated =
+    rows.some((row) => isDateLocked(row.completedDate, lockDate)) ||
+    rows.length !== currentRows.length ||
+    rows.some((row) => !liveRowIds.has(row.id));
+  const blocked = stale || selectionInvalidated;
   const totals = expenseTotals(rows);
   async function change() {
-    if (!confirmed || pending || stale || !changedCount) return;
+    if (!confirmed || pending || blocked || !changedCount) return;
     setPending(true);
     setError("");
     try {
@@ -282,12 +291,15 @@ export function CategoryChangeDialog({
             </li>
           ))}
         </ul>
+        {selectionInvalidated && (
+          <Feedback tone="warning" title={t("transactions.selectionStale")} />
+        )}
         <label className="flex items-start gap-2 text-body">
           <input
             type="checkbox"
             className="mt-1 accent-foreground"
             checked={confirmed}
-            disabled={pending || stale}
+            disabled={pending || blocked}
             onChange={(event) => setConfirmed(event.currentTarget.checked)}
           />
           {t("transactions.categoryChangeConsent", { companyName })}
@@ -314,7 +326,7 @@ export function CategoryChangeDialog({
             <Button
               variant="primary"
               loading={pending}
-              disabled={!confirmed || pending || !changedCount}
+              disabled={!confirmed || pending || blocked || !changedCount}
               onClick={change}
             >
               {t("transactions.changeCategory")}

@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { t } from "@/i18n/server";
 import type { ChangeExpenseCategoriesInput } from "../../lib/expenses";
 import { activeExpenseCategory, ExpenseStoreError } from "./approval";
-import { compareCodeUnits, validateIdempotencyKey } from "../idempotency-key";
+import { compareCodeUnits, ECMA_TRIM_CHARS, validateIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
 
 export async function changeExpenseCategories(
@@ -13,8 +13,10 @@ export async function changeExpenseCategories(
   companyId: string,
   input: ChangeExpenseCategoriesInput,
 ): Promise<void> {
-  const approvalId = validateIdempotencyKey(input?.approvalId, 128);
-  if (!approvalId) throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  const rawApprovalId = validateIdempotencyKey(input?.approvalId);
+  if (!rawApprovalId)
+    throw new ExpenseStoreError("validation", t("server.expenseApprovalRequired"));
+  const canonicalApprovalId = rawApprovalId.trim();
   if (
     typeof input.category !== "string" ||
     !input.category.trim() ||
@@ -67,20 +69,32 @@ export async function changeExpenseCategories(
     category: input.category,
     categoryName: input.categoryName,
   });
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    JSON.stringify(["category-change", companyId, userId, canonicalApprovalId]),
+  ]);
+  const existingReceipts = await client.query<{ approval_id: string; matches: boolean }>(
+    `SELECT approval_id, confirmation = $5::jsonb AS matches
+     FROM statement_expense_category_approval
+     WHERE company_id = $1 AND approved_by = $2
+       AND (approval_id = $3 OR btrim(approval_id, $6) = $4)`,
+    [companyId, userId, rawApprovalId, canonicalApprovalId, confirmation, ECMA_TRIM_CHARS],
+  );
+  if (existingReceipts.rows.length > 0) {
+    const exact = existingReceipts.rows.find((row) => row.approval_id === rawApprovalId);
+    const matched =
+      exact ?? (existingReceipts.rows.length === 1 ? existingReceipts.rows[0] : undefined);
+    if (!matched?.matches) {
+      throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
+    }
+    return;
+  }
   const receipt = await client.query(
     `INSERT INTO statement_expense_category_approval (company_id, approved_by, approval_id, confirmation)
      VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT DO NOTHING RETURNING approval_id`,
-    [companyId, userId, approvalId, confirmation],
+    [companyId, userId, canonicalApprovalId, confirmation],
   );
   if (!receipt.rowCount) {
-    const previous = await client.query<{ matches: boolean }>(
-      `SELECT confirmation = $4::jsonb AS matches FROM statement_expense_category_approval
-       WHERE company_id = $1 AND approved_by = $2 AND approval_id = $3`,
-      [companyId, userId, approvalId, confirmation],
-    );
-    if (!previous.rows[0]?.matches)
-      throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
-    return;
+    throw new ExpenseStoreError("conflict", t("server.expenseApprovalConflict"));
   }
   const lockDate = await readCompanyLockDate(client, companyId);
   const transactionIds = transactions.map((row) => row.transactionId);
@@ -158,7 +172,7 @@ export async function changeExpenseCategories(
         input.category,
         categoryName,
         userId,
-        approvalId,
+        canonicalApprovalId,
       ],
     );
   }

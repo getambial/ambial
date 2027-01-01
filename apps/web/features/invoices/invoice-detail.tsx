@@ -684,6 +684,12 @@ export function InvoiceDetail({
                 companyName,
               })}
             </label>
+            {lockDate && creditDate && isDateLocked(creditDate, lockDate) ? (
+              <Feedback
+                tone="warning"
+                title={t("company.lockDateBannerTitle", { date: formatDate(lockDate) })}
+              />
+            ) : null}
             {creditError ? (
               <Feedback tone="danger" title={t("invoices.creditNoteFailed")}>
                 <p>{creditError}</p>
@@ -697,10 +703,23 @@ export function InvoiceDetail({
                 variant="primary"
                 leadingIcon={<FileMinus />}
                 loading={creditPending}
-                disabled={!creditConfirmed || !creditReason.trim() || !creditDate}
+                disabled={
+                  !creditConfirmed ||
+                  !creditReason.trim() ||
+                  !creditDate ||
+                  Boolean(lockDate && isDateLocked(creditDate, lockDate))
+                }
                 onClick={async () => {
                   const trimmed = creditReason.trim();
-                  if (!trimmed || !creditDate || !creditConfirmed || creditPending) return;
+                  if (
+                    !trimmed ||
+                    !creditDate ||
+                    !creditConfirmed ||
+                    creditPending ||
+                    !canWriteInvoices ||
+                    (lockDate && isDateLocked(creditDate, lockDate))
+                  )
+                    return;
                   if (!actions.issueCreditNote) return;
                   setCreditPending(true);
                   setCreditError("");
