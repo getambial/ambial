@@ -710,55 +710,40 @@ const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
   "montant",
 ]);
 
-const STRUCTURAL_OR_CONVERSION_ANCILLARY_TOKENS = new Set([
-  "fx",
-  "exchange",
-  "converted",
-  "conversion",
-  "orig",
-  "original",
-  "balance",
-  "saldo",
-  "solde",
-  "eindsaldo",
-  "rate",
-  "count",
-  "cnt",
-  "qty",
-  "quantity",
-  "number",
-  "no",
-  "num",
-  "id",
-  "ref",
-  "reference",
-  "referenz",
-  "referentie",
-  "code",
-  "note",
-  "notes",
-  "memo",
-  "description",
-  "date",
-  "datum",
-  "time",
-  "timestamp",
-  "account",
-  "iban",
-  "bic",
-  "limit",
-  "percent",
-  "percentage",
-  "pct",
-  "ratio",
+const FEE_OR_TAX_HEAD_NOUNS = new Set([
+  "fee",
+  "fees",
+  "charge",
+  "charges",
+  "commission",
+  "commissions",
+  "tax",
+  "taxes",
+  "vat",
+  "gst",
+  "mwst",
+  "btw",
+  "tva",
+  "iva",
+  "frais",
+  "gebühr",
+  "gebühren",
+  "gebuehr",
+  "gebuehren",
+  "kosten",
+  "steuer",
+  "steuern",
+  "deduction",
+  "deductions",
+  "withholding",
 ]);
 
 function hasAncillaryNonAmountToken(header: string): boolean {
   // Normalise header tokens first so space, underscore, hyphen, and camelCase fee/tax-qualified
-  // transaction amounts (e.g. "Net Amount After Processing Fees (GBP)", "Net Amount After Fees (in GBP)",
-  // "Net Amt After Service Charges", "NetAmountAfterFeesAndTax") truncate their trailing fee/tax
-  // modifier clause while preserving FX, conversion, original, and structural exclusions
-  // (e.g. "Amount After FX Conversion (GBP)").
+  // transaction amounts (e.g. "Net Amount After FX Fees (GBP)", "Net Amount After Currency
+  // Conversion Fees (GBP)", "Net Amount After Account Maintenance Fees") truncate trailing
+  // prepositional clauses that describe a fee/tax adjustment, while preserving pure conversion
+  // or original-amount exclusions (e.g. "Amount After FX Conversion (GBP)", "Original Amount (EUR)").
   const tokens = tokenizeHeader(header);
   const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
   let effectiveEnd = tokens.length;
@@ -771,10 +756,7 @@ function hasAncillaryNonAmountToken(header: string): boolean {
         (tok === "of" && (prev === "net" || prev === "gross"));
       if (!startsQualifierClause) continue;
       const trailingTokens = tokens.slice(i + 1);
-      const hasStructuralOrConversion = trailingTokens.some((t) =>
-        STRUCTURAL_OR_CONVERSION_ANCILLARY_TOKENS.has(t),
-      );
-      if (trailingTokens.length > 0 && !hasStructuralOrConversion) {
+      if (trailingTokens.some((t) => FEE_OR_TAX_HEAD_NOUNS.has(t))) {
         effectiveEnd = i;
         break;
       }

@@ -2157,13 +2157,19 @@ describe("readGenericBankCsv", () => {
       ).toThrow(/supported currency/);
     }
 
-    // Descriptive fee/tax modifier clauses must still compete with Gross and withhold auto-selection
+    // Descriptive fee/tax modifier clauses (including FX/exchange/conversion/account fee names)
+    // must still compete with Gross and withhold auto-selection
     for (const netHdr of [
       "Net Amount After Processing Fees (GBP)",
       "Net Amount After Transaction Fees",
       "Net Amount After Platform Fees",
       "Net Amount After Fees (in GBP)",
       "Net Amt After Service Charges",
+      "Net Amount After FX Fees (GBP)",
+      "Net Amount After Exchange Fees (GBP)",
+      "Net Amount After Currency Conversion Fees (GBP)",
+      "Net Amount After Account Fees (GBP)",
+      "Net Amount After Account Maintenance Fees",
     ]) {
       const descFeeCsv = [
         `Date,Description,Amount (Gross) (GBP),${netHdr}`,
