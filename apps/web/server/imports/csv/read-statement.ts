@@ -890,6 +890,38 @@ function isAdjustmentHeadToken(token: string): boolean {
   return ADJUSTMENT_HEAD_NOUNS.has(token) || ANCILLARY_COMPOUND_PATTERN.test(token);
 }
 
+const FEE_MODIFIER_IN_NEXT_TOKENS = new Set(["person", "store", "app", "branch", "network"]);
+const FEE_MODIFIER_IN_PREV_TOKENS = new Set(["cash", "pay", "paid", "money"]);
+
+function isFeeModifierIn(
+  items: readonly StructuredHeaderToken[],
+  idx: number,
+  pairSegment: number,
+): boolean {
+  const item = items[idx];
+  if (item?.token !== "in") return false;
+  if (item.hyphenated) return true;
+  const prevItem = idx > 0 ? items[idx - 1] : undefined;
+  const nextItem = items[idx + 1];
+  if (
+    prevItem &&
+    prevItem.segment === pairSegment &&
+    prevItem.depth === item.depth &&
+    FEE_MODIFIER_IN_PREV_TOKENS.has(prevItem.token)
+  ) {
+    return true;
+  }
+  if (
+    nextItem &&
+    nextItem.segment === pairSegment &&
+    nextItem.depth === item.depth &&
+    FEE_MODIFIER_IN_NEXT_TOKENS.has(nextItem.token)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const TRAILING_DIRECTION_PAIR_KEYS = new Set([
   "d:c",
   "c:d",
@@ -977,30 +1009,27 @@ function effectiveAmountTokens(header: string): string[] {
           const item = trailingItems[k];
           if (!item || item.segment !== pairSegment || item.depth < pairDepth) break;
           const afterTok = item.token;
+          // Inside parentheses, stop only on genuine currency boundaries (e.g. "D/C (GBP) VAT 20%",
+          // "D/C (in GBP) VAT inc.", "D/C (in Sterling) VAT paid", "D/C (local currency) VAT 20%")
+          // while skipping benign parenthetical fee modifiers ("(Card)", "(Card Type)", "(including VAT)").
+          if (item.depth > pairDepth) {
+            if (
+              (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) ||
+              afterTok === "currency" ||
+              afterTok === "curr" ||
+              afterTok === "ccy" ||
+              (afterTok === "in" && !isFeeModifierIn(trailingItems, k, pairSegment))
+            ) {
+              break;
+            }
+            continue;
+          }
           if (DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS.has(afterTok)) break;
-          // Stop on ISO currency codes even inside parentheses (e.g. "D/C (GBP) VAT 20%",
-          // "D/C (in GBP) VAT inc.") so currency qualifiers never bridge into trailing tax notes.
           if (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) break;
-          // Skip benign parenthetical modifiers such as "(Card)" in "Debit/Credit (Card) Fees"
-          // while never matching adjustment/tax nouns inside trailing parentheses.
-          if (item.depth > pairDepth) continue;
-          // Stop on standalone currency prepositions ("in £", "in GBP", "in local currency") while
-          // permitting both hyphenated and spaced fee modifiers ("In-Person", "In Person", "Cash In").
+          // Stop on currency prepositions ("in Sterling", "in GBP", "in local currency", "to EUR")
+          // while explicitly permitting recognised fee modifiers ("In Person", "In Store", "Cash In").
           if (CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok) && !item.hyphenated) {
-            if (afterTok !== "in") break;
-            const nextItem = trailingItems[k + 1];
-            const nextAfterItem = trailingItems[k + 2];
-            const isCurrencyInClause =
-              !nextItem ||
-              nextItem.segment !== pairSegment ||
-              (nextItem.token.length === 3 && isIsoCurrencyCode(nextItem.token.toUpperCase())) ||
-              nextItem.token === "currency" ||
-              nextItem.token === "curr" ||
-              nextItem.token === "ccy" ||
-              nextAfterItem?.token === "currency" ||
-              nextAfterItem?.token === "curr" ||
-              nextAfterItem?.token === "ccy";
-            if (isCurrencyInClause) break;
+            if (afterTok !== "in" || !isFeeModifierIn(trailingItems, k, pairSegment)) break;
           }
           if (isAdjustmentHeadToken(afterTok)) {
             const nextTok = trailingItems[k + 1]?.token ?? "";
@@ -1179,7 +1208,16 @@ function isNonZeroMonetaryCell(raw: string): boolean {
   return /[1-9]/.test(stripped.core);
 }
 
-const NUMERIC_CELL_CORE_PATTERN = /^\d+(?:[ \u00A0\u202F'.,]\d+)*$/;
+function isValidMonetaryCore(core: string): boolean {
+  return (
+    /^\d+(?:\.\d+)?$/.test(core) ||
+    /^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(core) ||
+    /^\d{1,3}(?:[ \u00A0\u202F']\d{3})+(?:\.\d+)?$/.test(core) ||
+    /^\d+(?:,\d+)?$/.test(core) ||
+    /^\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(core) ||
+    /^\d{1,3}(?:[ \u00A0\u202F']\d{3})+(?:,\d+)?$/.test(core)
+  );
+}
 
 function classifyMoneyLikeCell(raw: string): {
   isNumeric: boolean;
@@ -1187,12 +1225,18 @@ function classifyMoneyLikeCell(raw: string): {
 } {
   const trimmed = raw.trim();
   const stripped = stripMoneyDecorators(trimmed);
-  if (!stripped || !NUMERIC_CELL_CORE_PATTERN.test(stripped.core)) {
+  if (!stripped || !isValidMonetaryCore(stripped.core)) {
     return { isNumeric: false, isUnadornedBinaryFlag: false };
   }
   const isUnadornedBinaryFlag =
     stripped.symbol === null && !stripped.negative && (trimmed === "0" || trimmed === "1");
   return { isNumeric: true, isUnadornedBinaryFlag };
+}
+
+function isExplicitAlphabeticDirectionCell(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "-" || trimmed === "+") return false;
+  return classifyDirectionToken(trimmed) !== null || /^(?:dbit|crdt|dbt|cdt)$/i.test(trimmed);
 }
 
 function rawHeaderHasDirectionEvidence(header: string): boolean {
@@ -1232,22 +1276,23 @@ function findConflictingDirectionColumn(
     if (mode.kind === "split" && (i === mode.debitIdx || i === mode.creditIdx)) continue;
     const header = (headers[i] ?? "").trim();
     const isDirectionByHeader = isDirectionIndicatorHeader(header);
-    // Safety net: if a column's raw header contains direction-indicator tokens/pairs and its
-    // cells are non-monetary (e.g. "D"/"C"/"DBIT"/"CRDT") with no non-binary numeric money cells,
-    // always validate it as a direction column even when the header resembled a fee-qualified column.
+    // Safety net: if a column's raw header contains direction-indicator tokens/pairs and either
+    // contains explicit alphabetic direction markers ("D", "C", "DBIT", "CRDT", etc.) or contains
+    // non-monetary cells with no valid non-binary monetary cells, validate it as a direction column.
     const isDirectionByCells =
       !isDirectionByHeader &&
       rawHeaderHasDirectionEvidence(header) &&
-      rows.some((row) => {
-        const rawCell = (row[i] ?? "").trim();
-        return rawCell.length > 0 && !classifyMoneyLikeCell(rawCell).isNumeric;
-      }) &&
-      !rows.some((row) => {
-        const rawCell = (row[i] ?? "").trim();
-        if (!rawCell) return false;
-        const cell = classifyMoneyLikeCell(rawCell);
-        return cell.isNumeric && !cell.isUnadornedBinaryFlag;
-      });
+      (rows.some((row) => isExplicitAlphabeticDirectionCell(row[i] ?? "")) ||
+        (rows.some((row) => {
+          const rawCell = (row[i] ?? "").trim();
+          return rawCell.length > 0 && !classifyMoneyLikeCell(rawCell).isNumeric;
+        }) &&
+          !rows.some((row) => {
+            const rawCell = (row[i] ?? "").trim();
+            if (!rawCell) return false;
+            const cell = classifyMoneyLikeCell(rawCell);
+            return cell.isNumeric && !cell.isUnadornedBinaryFlag;
+          })));
     if (!isDirectionByHeader && !isDirectionByCells) continue;
 
     if (mode.kind === "signed") {

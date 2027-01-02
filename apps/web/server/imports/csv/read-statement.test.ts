@@ -2175,6 +2175,8 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Debit/Credit Card Fees (GBP)",
       "Net Amount After Debit / Credit Card Fees (GBP)",
       "Net Amount After Debit/Credit (Card) Fees (GBP)",
+      "Net Amount After Debit/Credit (Card Type) Fees (GBP)",
+      "Net Amount After Debit/Credit (including VAT) Fees (GBP)",
       "Net Amount After Service Charges and Debit/Credit Card Fees (GBP)",
       "Net Amount After Service Charges & Debit/Credit Card Fees (GBP)",
       "Net Amount After Tax and Cash-In/Out Fees (GBP)",
@@ -2274,6 +2276,8 @@ describe("readGenericBankCsv", () => {
       "Amount After Settlement D/C (VAT inclusive)",
       "Amount After Settlement D/C (GBP) VAT 20%",
       "Amount After Settlement D/C (in GBP) VAT inc.",
+      "Amount After Settlement D/C (in Sterling) VAT paid",
+      "Amount After Settlement D/C in Sterling VAT paid",
       "Amount After Settlement D/C in £ VAT inclusive",
       "Amount After Settlement D/C in € VAT inclusive",
       "Amount After Settlement D/C in US$ VAT inclusive",
@@ -2326,47 +2330,78 @@ describe("readGenericBankCsv", () => {
       }
     }
 
-    // Cell-level safety net must catch direction tokens even under a fee-qualified header, while
-    // allowing unused monetary columns with placeholder "-" alongside formatted money ("£1", "£0").
-    for (const token of ["D", "DBIT"]) {
-      const signedFallbackCsv = [
-        "Date,Description,Amount (GBP),Net Amount After Debit/Credit (Card) Fees (GBP)",
-        `2026-03-01,Purchase,12,${token}`,
-      ].join("\n");
-      expect(() =>
-        readGenericBankCsv(signedFallbackCsv, {
-          accountName: "Fallback Signed",
-          currency: "GBP",
-          delimiter: ",",
-          numberFormat: "dot",
-          dateColumn: "Date",
-          dateFormat: "iso",
-          descriptionColumn: "Description",
-          amountMode: "signed",
-          amountColumn: "Amount (GBP)",
-        }),
-      ).toThrow();
+    // Cell-level safety net must catch direction tokens even under a fee-qualified header (and even
+    // when another row contains malformed numeric text like "1.2.3" or a valid number like "1.00"),
+    // while allowing unused monetary columns with placeholder "-" alongside formatted money.
+    for (const extraRowCell of [null, "1.2.3", "1 2", "1.00"] as const) {
+      for (const token of ["D", "DBIT"]) {
+        const signedLines = [
+          "Date,Description,Amount (GBP),Net Amount After Debit/Credit (Card) Fees (GBP)",
+          `2026-03-01,Purchase,12,${token}`,
+        ];
+        if (extraRowCell !== null) {
+          signedLines.push(`2026-03-02,Other,13,${extraRowCell}`);
+        }
+        const signedFallbackCsv = signedLines.join("\n");
+        expect(() =>
+          readGenericBankCsv(signedFallbackCsv, {
+            accountName: "Fallback Signed",
+            currency: "GBP",
+            delimiter: ",",
+            numberFormat: "dot",
+            dateColumn: "Date",
+            dateFormat: "iso",
+            descriptionColumn: "Description",
+            amountMode: "signed",
+            amountColumn: "Amount (GBP)",
+          }),
+        ).toThrow();
 
-      const splitFallbackCsv = [
-        "Date,Description,Debit (GBP),Credit (GBP),Net Amount After Debit/Credit (Card) Fees (GBP)",
-        `2026-03-01,Purchase,0,12,${token}`,
-      ].join("\n");
-      expect(inspectBankCsv(splitFallbackCsv).suggested.debitColumn).toBeUndefined();
-      expect(() =>
-        readGenericBankCsv(splitFallbackCsv, {
-          accountName: "Fallback Split",
-          currency: "GBP",
-          delimiter: ",",
-          numberFormat: "dot",
-          dateColumn: "Date",
-          dateFormat: "iso",
-          descriptionColumn: "Description",
-          amountMode: "split",
-          debitColumn: "Debit (GBP)",
-          creditColumn: "Credit (GBP)",
-        }),
-      ).toThrow();
+        const splitLines = [
+          "Date,Description,Debit (GBP),Credit (GBP),Net Amount After Debit/Credit (Card) Fees (GBP)",
+          `2026-03-01,Purchase,0,12,${token}`,
+        ];
+        if (extraRowCell !== null) {
+          splitLines.push(`2026-03-02,Other,0,13,${extraRowCell}`);
+        }
+        const splitFallbackCsv = splitLines.join("\n");
+        expect(inspectBankCsv(splitFallbackCsv).suggested.debitColumn).toBeUndefined();
+        expect(() =>
+          readGenericBankCsv(splitFallbackCsv, {
+            accountName: "Fallback Split",
+            currency: "GBP",
+            delimiter: ",",
+            numberFormat: "dot",
+            dateColumn: "Date",
+            dateFormat: "iso",
+            descriptionColumn: "Description",
+            amountMode: "split",
+            debitColumn: "Debit (GBP)",
+            creditColumn: "Credit (GBP)",
+          }),
+        ).toThrow();
+      }
     }
+
+    // Standalone "Amount After Settlement D/C in Sterling VAT paid" with flag "1" must not auto-select
+    const sterlingFlagCsv = [
+      "Date,Description,Amount After Settlement D/C in Sterling VAT paid",
+      "2026-03-01,Purchase,1",
+    ].join("\n");
+    expect(inspectBankCsv(sterlingFlagCsv).suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(sterlingFlagCsv, {
+        accountName: "Sterling Flag",
+        currency: "GBP",
+        delimiter: ",",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount After Settlement D/C in Sterling VAT paid",
+      }),
+    ).toThrow();
 
     for (const moneyCell of ["£1", "£1.00", "£0", "£0.00", "97"]) {
       const placeholderMoneyCsv = [
