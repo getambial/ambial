@@ -2200,10 +2200,12 @@ describe("readGenericBankCsv", () => {
       ).toEqual({ currency: "GBP", minorUnits: 9700n });
     }
 
-    // Pure FX conversion headers with destination currency prepositions ("to GBP", "to £") remain excluded
+    // Pure FX conversion/translation/revaluation headers with destination currency prepositions remain excluded
     for (const convHdr of [
       "Amount After FX Conversion to GBP",
       "Amount After FX Conversion to £",
+      "Amount After Currency Translation to £",
+      "Amount After Currency Revaluation to £",
     ]) {
       const fxToGbpCsv = [
         `Date,Description,Original Amount (EUR),${convHdr}`,
@@ -2212,45 +2214,48 @@ describe("readGenericBankCsv", () => {
       expect(inspectBankCsv(fxToGbpCsv).suggested.amountColumn).toBeUndefined();
     }
 
-    // Genuine direction-indicator suffixes ("Amount After Fees Sign") must still block split and signed contradictions
-    const splitAfterFeesSign = [
-      "Date,Description,Debit (GBP),Credit (GBP),Amount After Fees Sign",
-      "2026-03-01,Purchase,0,12,D",
-    ].join("\n");
-    expect(inspectBankCsv(splitAfterFeesSign).suggested.debitColumn).toBeUndefined();
-    expect(() =>
-      readGenericBankCsv(splitAfterFeesSign, {
-        accountName: "Split After Fees Sign",
-        currency: "GBP",
-        delimiter: ",",
-        numberFormat: "dot",
-        dateColumn: "Date",
-        dateFormat: "iso",
-        descriptionColumn: "Description",
-        amountMode: "split",
-        debitColumn: "Debit (GBP)",
-        creditColumn: "Credit (GBP)",
-      }),
-    ).toThrow(/Amount After Fees Sign/);
+    // Genuine direction-indicator suffixes must block both split and signed contradictions
+    for (const suffix of ["Sign", "D/C", "Flag", "DR/CR", "Debit/Credit", "In/Out"]) {
+      const dirHdr = `Amount After Fees ${suffix}`;
+      const splitAfterFeesDir = [
+        `Date,Description,Debit (GBP),Credit (GBP),${dirHdr}`,
+        "2026-03-01,Purchase,0,12,D",
+      ].join("\n");
+      expect(inspectBankCsv(splitAfterFeesDir).suggested.debitColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(splitAfterFeesDir, {
+          accountName: "Split After Fees Dir",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "split",
+          debitColumn: "Debit (GBP)",
+          creditColumn: "Credit (GBP)",
+        }),
+      ).toThrow();
 
-    const signedAfterFeesSign = [
-      "Date,Description,Amount (GBP),Amount After Fees Sign",
-      "2026-03-01,Purchase,12,D",
-    ].join("\n");
-    expect(inspectBankCsv(signedAfterFeesSign).suggested.amountColumn).toBeUndefined();
-    expect(() =>
-      readGenericBankCsv(signedAfterFeesSign, {
-        accountName: "Signed After Fees Sign",
-        currency: "GBP",
-        delimiter: ",",
-        numberFormat: "dot",
-        dateColumn: "Date",
-        dateFormat: "iso",
-        descriptionColumn: "Description",
-        amountMode: "signed",
-        amountColumn: "Amount (GBP)",
-      }),
-    ).toThrow(/Amount After Fees Sign/);
+      const signedAfterFeesDir = [
+        `Date,Description,Amount (GBP),${dirHdr}`,
+        "2026-03-01,Purchase,12,D",
+      ].join("\n");
+      expect(inspectBankCsv(signedAfterFeesDir).suggested.amountColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(signedAfterFeesDir, {
+          accountName: "Signed After Fees Dir",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount (GBP)",
+        }),
+      ).toThrow();
+    }
 
     // Negative zero (-0.00) must NOT satisfy negative-sign evidence alongside a blank D/C column
     const negZeroDirCsv = [

@@ -521,6 +521,8 @@ const ANCILLARY_NON_AMOUNT_TOKENS = new Set([
   "exchange",
   "converted",
   "conversion",
+  "translation",
+  "revaluation",
   "orig",
   "original",
   "balance",
@@ -681,13 +683,38 @@ const CONVERSION_HEAD_NOUNS = new Set([
 
 const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
 
+const TRAILING_DIRECTION_PAIR_KEYS = new Set([
+  "d:c",
+  "c:d",
+  "dr:cr",
+  "cr:dr",
+  "s:h",
+  "h:s",
+  "in:out",
+  "out:in",
+  "af:bij",
+  "bij:af",
+  "soll:haben",
+  "haben:soll",
+  "debit:credit",
+  "credit:debit",
+  "débit:crédit",
+  "crédit:débit",
+  "dbit:crdt",
+  "crdt:dbit",
+  "dbt:cdt",
+  "cdt:dbt",
+]);
+
 /**
  * Strips trailing prepositional adjustment clauses on a primary transaction-amount header
  * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Debit/Credit Card Fees (GBP)",
  * "Net Amount After Cash-Out Fees (GBP)", "Net Amount After Discount (GBP)") so adjustment nouns
  * are not misread as standalone ancillary columns, direction phrases, or direction indicators,
- * while preserving pure FX-conversion headers ("Amount After FX Conversion to £") and genuine
- * direction-indicator suffixes ("Amount After Fees Sign").
+ * while preserving pure FX-conversion headers ("Amount After FX Conversion to £",
+ * "Amount After Currency Translation to £") and genuine direction-indicator suffixes
+ * ("Amount After Fees Sign", "Amount After Fees Flag", "Amount After Fees DR/CR",
+ * "Amount After Fees Debit/Credit", "Amount After Fees In/Out").
  */
 function effectiveAmountTokens(header: string): string[] {
   const tokens = tokenizeHeader(header);
@@ -701,15 +728,21 @@ function effectiveAmountTokens(header: string): string[] {
       FEE_QUALIFIER_PREPOSITIONS.has(tok) || (tok === "of" && (prev === "net" || prev === "gross"));
     if (!startsQualifierClause) continue;
     const trailingTokens = tokens.slice(i + 1);
+    const trailingContent = trailingTokens.filter(
+      (t) => !(t.length === 3 && isIsoCurrencyCode(t.toUpperCase())),
+    );
+    const lastTwoKey =
+      trailingContent.length >= 2
+        ? `${trailingContent.at(-2) ?? ""}:${trailingContent.at(-1) ?? ""}`
+        : "";
     // Preserve genuine direction-indicator suffixes (e.g. "Amount After Fees Sign",
-    // "Amount After Fees D/C", "Amount After Fees Flag").
+    // "Amount After Fees Flag", "Amount After Fees D/C", "Amount After Fees DR/CR",
+    // "Amount After Fees Debit/Credit", "Amount After Fees In/Out").
     const hasTrailingDirectionIndicator =
-      trailingTokens.some(
+      trailingContent.some(
         (t) =>
           DIRECTION_INDICATOR_STANDALONE_TOKENS.has(t) || DIRECTION_INDICATOR_NOUN_TOKENS.has(t),
-      ) ||
-      (trailingTokens.includes("d") && trailingTokens.includes("c")) ||
-      (trailingTokens.includes("s") && trailingTokens.includes("h"));
+      ) || TRAILING_DIRECTION_PAIR_KEYS.has(lastTwoKey);
     if (hasTrailingDirectionIndicator) continue;
     // Find the last semantic head token in the trailing clause (ignoring trailing currency codes
     // and currency prepositions like "in GBP", "to GBP", "to £", "into EUR").
@@ -790,7 +823,10 @@ function isDirectionIndicatorHeader(header: string): boolean {
   const hasDebit = hasDebitQualifier(header);
   const hasCredit = hasCreditQualifier(header);
   if (hasDAndC || hasSAndH || hasInAndOut || (hasDebit && hasCredit)) return true;
-  if ((hasDebit || hasCredit) && tokens.some((tok) => DIRECTION_INDICATOR_NOUN_TOKENS.has(tok))) {
+  if (
+    (hasDebit || hasCredit || tokens.some((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok))) &&
+    tokens.some((tok) => DIRECTION_INDICATOR_NOUN_TOKENS.has(tok))
+  ) {
     return true;
   }
   return false;
