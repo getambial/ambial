@@ -2173,15 +2173,19 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Credit Card Fees (GBP)",
       "Net Amount After Debit Card Fees (GBP)",
       "Net Amount After Debit/Credit Card Fees (GBP)",
+      "Net Amount After Debit / Credit Card Fees (GBP)",
       "Net Amount After Debit/Credit (Card) Fees (GBP)",
       "Net Amount After Service Charges and Debit/Credit Card Fees (GBP)",
       "Net Amount After Service Charges & Debit/Credit Card Fees (GBP)",
       "Net Amount After Tax and Cash-In/Out Fees (GBP)",
       "Net Amount After Debit/Credit Fees (GBP)",
       "Net Amount After Debit/Credit Processing Fees (GBP)",
+      "Net Amount After Debit/Credit Local Processing Fees (GBP)",
       "Net Amount After Debit/Credit In-Person Processing Fees (GBP)",
+      "Net Amount After Debit/Credit In Person Fees (GBP)",
       "Net Amount After Debit/Credit In-Store Fees (GBP)",
       "Net Amount After Debit/Credit Cash-In Fees (GBP)",
+      "Net Amount After Debit/Credit Cash In Fees (GBP)",
       "Net Amount After Cash-In/Out Fees (GBP)",
       "Net Amount After Cash-Out Fees (GBP)",
       "Net Amount After Fees Paid Out (GBP)",
@@ -2268,22 +2272,89 @@ describe("readGenericBankCsv", () => {
       "Amount After Debit/Credit Fees D/C (VAT incl.)",
       "Amount After Debit/Credit Fees Sign",
       "Amount After Settlement D/C (VAT inclusive)",
+      "Amount After Settlement D/C (GBP) VAT 20%",
+      "Amount After Settlement D/C (in GBP) VAT inc.",
       "Amount After Settlement D/C in £ VAT inclusive",
       "Amount After Settlement D/C in € VAT inclusive",
       "Amount After Settlement D/C in US$ VAT inclusive",
       "Amount After Settlement D/C in local currency VAT inclusive",
-      "Amount After Settlement D/C — VAT inclusive",
+      "Amount After Settlement D/C \u2014 VAT inclusive",
       "Amount After Settlement D/C • VAT inclusive",
       "Amount After Settlement D/C / VAT inclusive",
     ]) {
-      const splitAfterFeesDir = [
-        `Date,Description,Debit (GBP),Credit (GBP),${dirHdr}`,
-        "2026-03-01,Purchase,0,12,D",
+      for (const dirCell of ["D", "1", ""]) {
+        const splitAfterFeesDir = [
+          `Date,Description,Debit (GBP),Credit (GBP),${dirHdr}`,
+          `2026-03-01,Purchase,0,12,${dirCell}`,
+        ].join("\n");
+        if (dirCell !== "") {
+          expect(inspectBankCsv(splitAfterFeesDir).suggested.debitColumn).toBeUndefined();
+          expect(() =>
+            readGenericBankCsv(splitAfterFeesDir, {
+              accountName: "Split After Fees Dir",
+              currency: "GBP",
+              delimiter: ",",
+              numberFormat: "dot",
+              dateColumn: "Date",
+              dateFormat: "iso",
+              descriptionColumn: "Description",
+              amountMode: "split",
+              debitColumn: "Debit (GBP)",
+              creditColumn: "Credit (GBP)",
+            }),
+          ).toThrow();
+        }
+
+        const signedAfterFeesDir = [
+          `Date,Description,Amount (GBP),${dirHdr}`,
+          `2026-03-01,Purchase,12,${dirCell}`,
+        ].join("\n");
+        expect(inspectBankCsv(signedAfterFeesDir).suggested.amountColumn).toBeUndefined();
+        expect(() =>
+          readGenericBankCsv(signedAfterFeesDir, {
+            accountName: "Signed After Fees Dir",
+            currency: "GBP",
+            delimiter: ",",
+            numberFormat: "dot",
+            dateColumn: "Date",
+            dateFormat: "iso",
+            descriptionColumn: "Description",
+            amountMode: "signed",
+            amountColumn: "Amount (GBP)",
+          }),
+        ).toThrow();
+      }
+    }
+
+    // Cell-level safety net must catch direction tokens even under a fee-qualified header, while
+    // allowing unused monetary columns with placeholder "-" alongside formatted money ("£1", "£0").
+    for (const token of ["D", "DBIT"]) {
+      const signedFallbackCsv = [
+        "Date,Description,Amount (GBP),Net Amount After Debit/Credit (Card) Fees (GBP)",
+        `2026-03-01,Purchase,12,${token}`,
       ].join("\n");
-      expect(inspectBankCsv(splitAfterFeesDir).suggested.debitColumn).toBeUndefined();
       expect(() =>
-        readGenericBankCsv(splitAfterFeesDir, {
-          accountName: "Split After Fees Dir",
+        readGenericBankCsv(signedFallbackCsv, {
+          accountName: "Fallback Signed",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount (GBP)",
+        }),
+      ).toThrow();
+
+      const splitFallbackCsv = [
+        "Date,Description,Debit (GBP),Credit (GBP),Net Amount After Debit/Credit (Card) Fees (GBP)",
+        `2026-03-01,Purchase,0,12,${token}`,
+      ].join("\n");
+      expect(inspectBankCsv(splitFallbackCsv).suggested.debitColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(splitFallbackCsv, {
+          accountName: "Fallback Split",
           currency: "GBP",
           delimiter: ",",
           numberFormat: "dot",
@@ -2295,15 +2366,17 @@ describe("readGenericBankCsv", () => {
           creditColumn: "Credit (GBP)",
         }),
       ).toThrow();
+    }
 
-      const signedAfterFeesDir = [
-        `Date,Description,Amount (GBP),${dirHdr}`,
-        "2026-03-01,Purchase,12,D",
+    for (const moneyCell of ["£1", "£1.00", "£0", "£0.00", "97"]) {
+      const placeholderMoneyCsv = [
+        "Date,Description,Amount (GBP),Net Amount After Debit/Credit Fees (GBP)",
+        "2026-03-01,Purchase,12,-",
+        `2026-03-02,Other,13,${moneyCell}`,
       ].join("\n");
-      expect(inspectBankCsv(signedAfterFeesDir).suggested.amountColumn).toBeUndefined();
-      expect(() =>
-        readGenericBankCsv(signedAfterFeesDir, {
-          accountName: "Signed After Fees Dir",
+      expect(
+        readGenericBankCsv(placeholderMoneyCsv, {
+          accountName: "Monetary Placeholder",
           currency: "GBP",
           delimiter: ",",
           numberFormat: "dot",
@@ -2312,8 +2385,8 @@ describe("readGenericBankCsv", () => {
           descriptionColumn: "Description",
           amountMode: "signed",
           amountColumn: "Amount (GBP)",
-        }),
-      ).toThrow();
+        }).map((row) => row.amount.minorUnits),
+      ).toEqual([1300n, 1200n]);
     }
 
     // Negative zero (-0.00) must NOT satisfy negative-sign evidence alongside a blank D/C column

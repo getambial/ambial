@@ -444,11 +444,28 @@ function tokenizeHeaderWithStructure(header: string): StructuredHeaderToken[] {
     }
     const prevChar = pos > 0 ? (prepared[pos - 1] ?? "") : "";
     const nextChar = pos + 1 < prepared.length ? (prepared[pos + 1] ?? "") : "";
-    const isIntraWordJoiner =
+    let isIntraWordJoiner =
       ch === "_" ||
       ((ch === "-" || ch === "/" || ch === "'" || ch === "’") &&
         WORD_CHAR_PATTERN.test(prevChar) &&
         WORD_CHAR_PATTERN.test(nextChar));
+    // Keep spaced direction pairs such as "Debit / Credit" or "D / C" in the same phrase segment
+    // while still splitting clause separators such as "D/C / VAT inclusive".
+    if (!isIntraWordJoiner && ch === "/") {
+      const prevTok = items[items.length - 1]?.token ?? "";
+      let nextPos = pos + 1;
+      while (nextPos < prepared.length && /\s/.test(prepared[nextPos] ?? "")) {
+        nextPos += 1;
+      }
+      const nextWordStart = nextPos;
+      while (nextPos < prepared.length && WORD_CHAR_PATTERN.test(prepared[nextPos] ?? "")) {
+        nextPos += 1;
+      }
+      const nextWord = prepared.slice(nextWordStart, nextPos);
+      if (prevTok && nextWord && TRAILING_DIRECTION_PAIR_KEYS.has(`${prevTok}:${nextWord}`)) {
+        isIntraWordJoiner = true;
+      }
+    }
     if (!isIntraWordJoiner && depth === 0) {
       segment += 1;
       pendingCoordinator = false;
@@ -851,7 +868,6 @@ const DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS = new Set([
   "currency",
   "curr",
   "ccy",
-  "local",
 ]);
 
 const TAX_QUALIFIER_NOUNS = new Set(["tax", "taxes", "vat", "gst", "mwst", "btw", "tva", "iva"]);
@@ -860,7 +876,10 @@ const TAX_TREATMENT_QUALIFIERS = new Set([
   "inclusive",
   "exclusive",
   "incl",
+  "inc",
   "excl",
+  "exc",
+  "ex",
   "included",
   "excluded",
   "exempt",
@@ -957,17 +976,38 @@ function effectiveAmountTokens(header: string): string[] {
         for (let k = j + 2; k < trailingItems.length; k += 1) {
           const item = trailingItems[k];
           if (!item || item.segment !== pairSegment || item.depth < pairDepth) break;
-          // Skip parenthetical modifiers such as "(Card)" in "Debit/Credit (Card) Fees" while
-          // never matching tax qualifiers inside trailing parentheses such as "(VAT inclusive)".
-          if (item.depth > pairDepth) continue;
           const afterTok = item.token;
           if (DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS.has(afterTok)) break;
+          // Stop on ISO currency codes even inside parentheses (e.g. "D/C (GBP) VAT 20%",
+          // "D/C (in GBP) VAT inc.") so currency qualifiers never bridge into trailing tax notes.
+          if (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) break;
+          // Skip benign parenthetical modifiers such as "(Card)" in "Debit/Credit (Card) Fees"
+          // while never matching adjustment/tax nouns inside trailing parentheses.
+          if (item.depth > pairDepth) continue;
           // Stop on standalone currency prepositions ("in £", "in GBP", "in local currency") while
-          // permitting hyphenated fee modifiers ("In-Person", "In-Store", "Cash-In").
-          if (CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok) && !item.hyphenated) break;
+          // permitting both hyphenated and spaced fee modifiers ("In-Person", "In Person", "Cash In").
+          if (CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok) && !item.hyphenated) {
+            if (afterTok !== "in") break;
+            const nextItem = trailingItems[k + 1];
+            const nextAfterItem = trailingItems[k + 2];
+            const isCurrencyInClause =
+              !nextItem ||
+              nextItem.segment !== pairSegment ||
+              (nextItem.token.length === 3 && isIsoCurrencyCode(nextItem.token.toUpperCase())) ||
+              nextItem.token === "currency" ||
+              nextItem.token === "curr" ||
+              nextItem.token === "ccy" ||
+              nextAfterItem?.token === "currency" ||
+              nextAfterItem?.token === "curr" ||
+              nextAfterItem?.token === "ccy";
+            if (isCurrencyInClause) break;
+          }
           if (isAdjustmentHeadToken(afterTok)) {
             const nextTok = trailingItems[k + 1]?.token ?? "";
-            if (TAX_QUALIFIER_NOUNS.has(afterTok) && TAX_TREATMENT_QUALIFIERS.has(nextTok)) {
+            if (
+              TAX_QUALIFIER_NOUNS.has(afterTok) &&
+              (TAX_TREATMENT_QUALIFIERS.has(nextTok) || /^\d+$/.test(nextTok))
+            ) {
               break;
             }
             modifiesAdjustmentNoun = true;
@@ -1139,6 +1179,22 @@ function isNonZeroMonetaryCell(raw: string): boolean {
   return /[1-9]/.test(stripped.core);
 }
 
+const NUMERIC_CELL_CORE_PATTERN = /^\d+(?:[ \u00A0\u202F'.,]\d+)*$/;
+
+function classifyMoneyLikeCell(raw: string): {
+  isNumeric: boolean;
+  isUnadornedBinaryFlag: boolean;
+} {
+  const trimmed = raw.trim();
+  const stripped = stripMoneyDecorators(trimmed);
+  if (!stripped || !NUMERIC_CELL_CORE_PATTERN.test(stripped.core)) {
+    return { isNumeric: false, isUnadornedBinaryFlag: false };
+  }
+  const isUnadornedBinaryFlag =
+    stripped.symbol === null && !stripped.negative && (trimmed === "0" || trimmed === "1");
+  return { isNumeric: true, isUnadornedBinaryFlag };
+}
+
 function rawHeaderHasDirectionEvidence(header: string): boolean {
   if (/^[+-]\s*\/\s*[+-]$/.test(header.trim())) return true;
   const tokens = tokenizeHeader(header);
@@ -1177,20 +1233,20 @@ function findConflictingDirectionColumn(
     const header = (headers[i] ?? "").trim();
     const isDirectionByHeader = isDirectionIndicatorHeader(header);
     // Safety net: if a column's raw header contains direction-indicator tokens/pairs and its
-    // cells are non-monetary (e.g. "D"/"C"/"DBIT"/"CRDT"), always validate it as a direction
-    // column even when the header phrasing resembled a fee-qualified monetary column.
+    // cells are non-monetary (e.g. "D"/"C"/"DBIT"/"CRDT") with no non-binary numeric money cells,
+    // always validate it as a direction column even when the header resembled a fee-qualified column.
     const isDirectionByCells =
       !isDirectionByHeader &&
       rawHeaderHasDirectionEvidence(header) &&
       rows.some((row) => {
         const rawCell = (row[i] ?? "").trim();
-        return rawCell.length > 0 && stripMoneyDecorators(rawCell) === null;
+        return rawCell.length > 0 && !classifyMoneyLikeCell(rawCell).isNumeric;
       }) &&
       !rows.some((row) => {
         const rawCell = (row[i] ?? "").trim();
         if (!rawCell) return false;
-        const stripped = stripMoneyDecorators(rawCell);
-        return stripped !== null && stripped.core !== "0" && stripped.core !== "1";
+        const cell = classifyMoneyLikeCell(rawCell);
+        return cell.isNumeric && !cell.isUnadornedBinaryFlag;
       });
     if (!isDirectionByHeader && !isDirectionByCells) continue;
 
