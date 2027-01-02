@@ -2176,6 +2176,8 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Debit / Credit Card Fees (GBP)",
       "Net Amount After Debit/Credit (Card) Fees (GBP)",
       "Net Amount After Debit/Credit (Card Type) Fees (GBP)",
+      "Net Amount After Debit/Credit (Card (Visa) Type) Fees (GBP)",
+      "Net Amount After Debit/Credit (Card [product] Type) Fees (GBP)",
       "Net Amount After Debit/Credit (including VAT) Fees (GBP)",
       "Net Amount After Debit/Credit (Card) (including VAT) Fees (GBP)",
       "Net Amount After Service Charges and Debit/Credit Card Fees (GBP)",

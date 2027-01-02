@@ -1042,6 +1042,12 @@ function effectiveAmountTokens(header: string): string[] {
       if (canModifyFeeNoun && sameContext && !hadAdjustmentInCurrentClause) {
         const pairSegment = firstItem.segment;
         const pairDepth = firstItem.depth;
+        const parenGroupCounts = new Map<number, number>();
+        for (const item of trailingItems) {
+          if (item.parenGroup > 0) {
+            parenGroupCounts.set(item.parenGroup, (parenGroupCounts.get(item.parenGroup) ?? 0) + 1);
+          }
+        }
         for (let k = j + 2; k < trailingItems.length; k += 1) {
           const item = trailingItems[k];
           if (!item || item.segment !== pairSegment || item.depth < pairDepth) break;
@@ -1049,11 +1055,9 @@ function effectiveAmountTokens(header: string): string[] {
           // Inside parentheses, stop on currency boundaries ("(GBP)", "(in GBP)", "(in Sterling)",
           // "(local currency)") and on standalone parenthesised direction qualifiers ("(Code)",
           // "(Type)", "(Status)", "(Column)") while skipping benign multi-word or fee modifiers
-          // such as "(Card)", "(Card Type)", or "(including VAT)".
+          // such as "(Card)", "(Card Type)", "(Card (Visa) Type)", or "(including VAT)".
           if (item.depth > pairDepth) {
-            const isStandaloneParenToken =
-              trailingItems[k - 1]?.parenGroup !== item.parenGroup &&
-              trailingItems[k + 1]?.parenGroup !== item.parenGroup;
+            const isStandaloneParenToken = (parenGroupCounts.get(item.parenGroup) ?? 0) === 1;
             if (
               (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) ||
               afterTok === "currency" ||
