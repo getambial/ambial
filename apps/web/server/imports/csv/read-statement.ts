@@ -366,12 +366,23 @@ function stripHeaderCurrencySymbols(header: string): string {
   );
 }
 
-function tokenizeHeader(header: string): string[] {
-  return stripHeaderCurrencySymbols(header)
+function tokenizeHeaderWithSegments(header: string): Array<{ token: string; segment: number }> {
+  const normalized = stripHeaderCurrencySymbols(header)
     .replace(/([a-z\u00e0-\u00ff])([A-Z\u00c0-\u00de])/g, "$1 $2")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+    .toLowerCase();
+  const segments = normalized.split(/[()[\],:;|]|\s+[-–]\s+/);
+  const items: Array<{ token: string; segment: number }> = [];
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    const rawSegment = segments[segIdx] ?? "";
+    for (const token of rawSegment.split(/[^\p{L}\p{N}]+/u)) {
+      if (token) items.push({ token, segment: segIdx });
+    }
+  }
+  return items;
+}
+
+function tokenizeHeader(header: string): string[] {
+  return tokenizeHeaderWithSegments(header).map((item) => item.token);
 }
 
 function hasAdjacentTokenPair(tokens: readonly string[], first: string, second: string): boolean {
@@ -684,8 +695,6 @@ const CONVERSION_HEAD_NOUNS = new Set([
 const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
 
 const ADJUSTMENT_HEAD_NOUNS = new Set([
-  "card",
-  "cards",
   "fee",
   "fees",
   "charge",
@@ -744,6 +753,30 @@ const ADJUSTMENT_HEAD_NOUNS = new Set([
   "provisionen",
 ]);
 
+const DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS = new Set([
+  ...FEE_QUALIFIER_PREPOSITIONS,
+  ...DIRECTION_INDICATOR_STANDALONE_TOKENS,
+  ...DIRECTION_INDICATOR_NOUN_TOKENS,
+  "code",
+  "type",
+  "status",
+  "value",
+  "val",
+  "col",
+  "column",
+  "field",
+  "label",
+  "id",
+  "ref",
+  "of",
+  "net",
+  "gross",
+]);
+
+function isAdjustmentHeadToken(token: string): boolean {
+  return ADJUSTMENT_HEAD_NOUNS.has(token) || ANCILLARY_COMPOUND_PATTERN.test(token);
+}
+
 const TRAILING_DIRECTION_PAIR_KEYS = new Set([
   "d:c",
   "c:d",
@@ -770,15 +803,17 @@ const TRAILING_DIRECTION_PAIR_KEYS = new Set([
 /**
  * Strips trailing prepositional adjustment clauses on a primary transaction-amount header
  * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Debit/Credit Card Fees (GBP)",
- * "Net Amount After Cash-In/Out Fees (GBP)", "Net Amount After Discount (GBP)") so adjustment nouns
- * are not misread as standalone ancillary columns, direction phrases, or direction indicators,
- * while preserving pure FX-conversion headers ("Amount After FX Conversion to £",
- * "Amount After Currency Translation to £") and genuine direction-indicator suffixes
- * ("Amount After Fees Sign", "Amount After Fees Flag", "Amount After Fees DR/CR",
+ * "Net Amount After Cash-In/Out Fees (GBP)", "Net Amount After Debit/Credit In-Person Fees (GBP)",
+ * "Net Amount After Discount (GBP)") so adjustment nouns are not misread as standalone ancillary
+ * columns, direction phrases, or direction indicators, while preserving pure FX-conversion headers
+ * ("Amount After FX Conversion to £", "Amount After Currency Translation to £") and genuine
+ * direction-indicator suffixes ("Amount After Fees Sign", "Amount After Fees Flag",
+ * "Amount After Fees D/C (VAT inclusive)", "Amount After Fees D/C Code", "Amount After Fees DR/CR",
  * "Amount After Fees Debit/Credit", "Amount After Fees In/Out").
  */
 function effectiveAmountTokens(header: string): string[] {
-  const tokens = tokenizeHeader(header);
+  const tokenItems = tokenizeHeaderWithSegments(header);
+  const tokens = tokenItems.map((item) => item.token);
   const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
   if (amountNounIdx < 0) return tokens;
 
@@ -788,29 +823,48 @@ function effectiveAmountTokens(header: string): string[] {
     const startsQualifierClause =
       FEE_QUALIFIER_PREPOSITIONS.has(tok) || (tok === "of" && (prev === "net" || prev === "gross"));
     if (!startsQualifierClause) continue;
+    const trailingItems = tokenItems.slice(i + 1);
     const trailingTokens = tokens.slice(i + 1);
     // Preserve genuine direction-indicator suffixes anywhere in the trailing clause (e.g.
     // "Amount After Fees Sign", "Amount After Fees Flag", "Amount After Fees D/C (in GBP)",
-    // "Amount After Fees D/C Code", "Amount After Fees D/C Type", "Amount After Fees DR/CR",
-    // "Amount After Fees Debit/Credit", "Amount After Fees In/Out"), while allowing direction pairs
-    // that directly modify a following fee/adjustment noun phrase (e.g. "Debit/Credit Fees",
-    // "Debit/Credit Processing Fees", "Debit/Credit Card Fees", "Cash-In/Out Fees").
+    // "Amount After Fees D/C (VAT inclusive)", "Amount After Fees D/C Code (VAT excluded)",
+    // "Amount After Fees D/C (net of tax)", "Amount After Debit/Credit Fees D/C (VAT incl.)"),
+    // while allowing direction pairs that precede a fee/adjustment head noun within the same
+    // unparenthesised noun phrase (e.g. "Debit/Credit Fees", "Debit/Credit In-Person Processing
+    // Fees", "Debit/Credit In-Store Fees", "Debit/Credit Cash-In Fees", "Cash-In/Out Fees").
     let hasTrailingDirectionPair = false;
-    for (let j = 0; j + 1 < trailingTokens.length; j += 1) {
-      const pairKey = `${trailingTokens[j] ?? ""}:${trailingTokens[j + 1] ?? ""}`;
+    for (let j = 0; j + 1 < trailingItems.length; j += 1) {
+      const firstItem = trailingItems[j];
+      const secondItem = trailingItems[j + 1];
+      if (!firstItem || !secondItem) continue;
+      const pairKey = `${firstItem.token}:${secondItem.token}`;
       if (!TRAILING_DIRECTION_PAIR_KEYS.has(pairKey)) continue;
+      const sameSegment = firstItem.segment === secondItem.segment;
+      const hadAdjustmentBeforePair = trailingItems
+        .slice(0, j)
+        .some((item) => isAdjustmentHeadToken(item.token));
       let modifiesAdjustmentNoun = false;
-      for (let k = j + 2; k < trailingTokens.length; k += 1) {
-        const afterTok = trailingTokens[k] ?? "";
-        if (
-          FEE_QUALIFIER_PREPOSITIONS.has(afterTok) ||
-          CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok)
-        ) {
-          break;
-        }
-        if (ADJUSTMENT_HEAD_NOUNS.has(afterTok) || ANCILLARY_COMPOUND_PATTERN.test(afterTok)) {
-          modifiesAdjustmentNoun = true;
-          break;
+      if (sameSegment && !hadAdjustmentBeforePair) {
+        const pairSegment = firstItem.segment;
+        for (let k = j + 2; k < trailingItems.length; k += 1) {
+          const item = trailingItems[k];
+          if (!item || item.segment !== pairSegment) break;
+          const afterTok = item.token;
+          if (DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS.has(afterTok)) break;
+          // Stop on currency prepositions only when introducing an ISO currency code (e.g. "in GBP"),
+          // not inside compound fee modifiers like "In-Person", "In-Store", or "Cash-In".
+          const nextTok = trailingItems[k + 1]?.token;
+          if (
+            CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok) &&
+            nextTok?.length === 3 &&
+            isIsoCurrencyCode(nextTok.toUpperCase())
+          ) {
+            break;
+          }
+          if (isAdjustmentHeadToken(afterTok)) {
+            modifiesAdjustmentNoun = true;
+            break;
+          }
         }
       }
       if (modifiesAdjustmentNoun) continue;
