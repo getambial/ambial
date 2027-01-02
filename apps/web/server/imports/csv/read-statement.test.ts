@@ -2099,5 +2099,62 @@ describe("readGenericBankCsv", () => {
       });
       expect(rows[0]?.amount).toEqual({ currency: expectedCurrency, minorUnits: -1000n });
     }
+
+    // Unmatched Credit alongside unsigned Value (blank or zero credit rows, even with -0.00) must withhold selection
+    const unmatchedCreditBlank = [
+      "Date,Description,Credit,Value (GBP)",
+      "2026-03-01,Customer payment,100,100",
+      "2026-03-02,Supplier payment,,25",
+    ].join("\n");
+    expect(inspectBankCsv(unmatchedCreditBlank).suggested.amountColumn).toBeUndefined();
+
+    const unmatchedCreditZeroNegZero = [
+      "Date,Description,Credit,Value (GBP)",
+      "2026-03-01,Customer payment,100,100",
+      "2026-03-02,Supplier payment,0,25",
+      "2026-03-03,Zero,0,-0.00",
+    ].join("\n");
+    expect(inspectBankCsv(unmatchedCreditZeroNegZero).suggested.amountColumn).toBeUndefined();
+
+    // Conversion amounts ("Amount After FX Conversion (GBP)") remain excluded, and "Net Amt After Fees" competes with Gross
+    const fxConvertedCsv = [
+      "Date,Description,Original Amount (EUR),Amount After FX Conversion (GBP)",
+      "2026-03-01,Supplier,100,84",
+    ].join("\n");
+    expect(inspectBankCsv(fxConvertedCsv).suggested.amountColumn).toBeUndefined();
+
+    const netAmtAfterFeesCsv = [
+      "Date,Description,Amount (Gross),Net Amt After Fees",
+      "2026-03-01,Supplier,100,97",
+    ].join("\n");
+    expect(inspectBankCsv(netAmtAfterFeesCsv).suggested.amountColumn).toBeUndefined();
+
+    // Lowercase and mixed-case qualified unsupported currencies inside parens/brackets must still fail closed
+    for (const lowerUnsupported of [
+      "Amount (gbx net)",
+      "Amount (Gbx net)",
+      "Amount [net btc]",
+      "Amount (gross cnh)",
+      "Amount (sol net)",
+    ]) {
+      const lowerCsv = [`Date,Description,${lowerUnsupported}`, "2026-03-01,Supplier,100"].join(
+        "\n",
+      );
+      expect(inspectBankCsv(lowerCsv).suggested.currency).toBeUndefined();
+      expect(inspectBankCsv(lowerCsv).currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(lowerCsv, {
+          accountName: "Lower Unsupported",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: lowerUnsupported,
+        }),
+      ).toThrow(/supported currency/);
+    }
   });
 });

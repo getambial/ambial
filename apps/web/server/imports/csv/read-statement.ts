@@ -710,11 +710,50 @@ const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
   "montant",
 ]);
 
+const FEE_OR_TAX_TRAILING_MODIFIER_TOKENS = new Set([
+  "fee",
+  "fees",
+  "charge",
+  "charges",
+  "commission",
+  "commissions",
+  "tax",
+  "taxes",
+  "vat",
+  "gst",
+  "mwst",
+  "btw",
+  "tva",
+  "iva",
+  "frais",
+  "gebühr",
+  "gebühren",
+  "gebuehr",
+  "gebuehren",
+  "kosten",
+  "steuer",
+  "steuern",
+  "bank",
+  "card",
+  "and",
+  "or",
+  "all",
+  "the",
+  "any",
+  "other",
+  "related",
+  "applicable",
+  "net",
+  "gross",
+  "of",
+  ...FEE_QUALIFIER_PREPOSITIONS,
+]);
+
 function hasAncillaryNonAmountToken(header: string): boolean {
   // Normalise header tokens first so space, underscore, hyphen, and camelCase fee/tax-qualified
   // transaction amounts (e.g. "Net Amount After Fees and VAT", "Net Amount After Bank Fees",
-  // "NetAmountAfterFeesAndTax") truncate their trailing prepositional modifier clause instead of
-  // being discarded as standalone fee columns.
+  // "NetAmountAfterFeesAndTax", "Net Amt After Fees") ignore ONLY genuine trailing fee/tax
+  // modifier clauses, while preserving conversion/FX/original exclusions ("Amount After FX Conversion").
   const tokens = tokenizeHeader(header);
   const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
   let effectiveEnd = tokens.length;
@@ -722,10 +761,19 @@ function hasAncillaryNonAmountToken(header: string): boolean {
     for (let i = amountNounIdx + 1; i < tokens.length; i += 1) {
       const tok = tokens[i] ?? "";
       const prev = tokens[i - 1] ?? "";
-      if (
+      const startsQualifierClause =
         FEE_QUALIFIER_PREPOSITIONS.has(tok) ||
-        (tok === "of" && (prev === "net" || prev === "gross"))
-      ) {
+        (tok === "of" && (prev === "net" || prev === "gross"));
+      if (!startsQualifierClause) continue;
+      const trailingTokens = tokens.slice(i + 1);
+      const isPureFeeTaxClause =
+        trailingTokens.length > 0 &&
+        trailingTokens.every(
+          (t) =>
+            FEE_OR_TAX_TRAILING_MODIFIER_TOKENS.has(t) ||
+            (t.length === 3 && isIsoCurrencyCode(t.toUpperCase())),
+        );
+      if (isPureFeeTaxClause) {
         effectiveEnd = i;
         break;
       }
@@ -1007,18 +1055,15 @@ function headerCurrencyCodes(header: string): string[] {
   const normalized = stripHeaderCurrencySymbols(header);
   const found: string[] = [];
   // 1. Explicit 3-letter currency labels inside parenthesised or bracketed groups regardless of
-  //    qualifier ordering (e.g. "(SOL)", "(BTC)", "(GBX net)", "[net BTC]", "(gross CNH)",
-  //    "(in try)", "[try]"), while preserving lowercase English prose ("Balance (GBP end of day)")
-  //    and known tax/reporting qualifiers ("GST", "BTW", "TVA").
+  //    casing or qualifier ordering (e.g. "(SOL)", "(gbx net)", "[net btc]", "(gross cnh)",
+  //    "(in try)", "[try]"), excluding only known non-currency prose and tax/reporting qualifiers
+  //    ("end", "day", "GST", "BTW", "TVA", "Out", "Net").
   for (const group of normalized.matchAll(/\(([^)]+)\)|\[([^\]]+)\]/g)) {
     const inner = (group[1] ?? group[2] ?? "").trim();
-    const isSoleThreeLetter = /^[A-Za-z]{3}$/.test(inner);
     for (const match of inner.matchAll(/(?:^|[^A-Za-z0-9])([A-Za-z]{3})(?=$|[^A-Za-z0-9])/g)) {
-      const raw = match[1] ?? "";
-      const code = raw.toUpperCase();
-      if (!code || NON_CURRENCY_PARENTHESIZED.has(code)) continue;
-      if (isIsoCurrencyCode(code) || raw === code || isSoleThreeLetter) {
-        if (!found.includes(code)) found.push(code);
+      const code = (match[1] ?? "").toUpperCase();
+      if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
+        found.push(code);
       }
     }
   }
@@ -1592,7 +1637,7 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   const plausibleSignedAmountHeaders = signedCandidateHeaders.filter(
     (header) =>
       /amount|betrag|bedrag|montant/i.test(header.trim()) ||
-      tokenizeHeader(header).includes("value"),
+      tokenizeHeader(header).some((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok)),
   );
   const amountColumn =
     !hasAmbiguousSplitCandidates && plausibleSignedAmountHeaders.length === 1
@@ -1607,10 +1652,10 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     !useSplit && (debitSplitCandidates.length > 0 || creditSplitCandidates.length > 0);
   const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
   const rawAmountColIdx = !useSplit && amountColumn ? headers.indexOf(amountColumn) : -1;
-  // If an unmatched directional monetary column (e.g. "Debit" without "Credit") coexists with a
-  // candidate signed column (e.g. "Value (GBP)"), require row-level sign consistency across every
-  // non-zero directional cell (plus at least one strictly signed corroboration) so a single
-  // negative row or "-0.00" can never mask unsigned debits.
+  // If an unmatched directional monetary column (e.g. "Debit" without "Credit", or "Credit"
+  // without "Debit") coexists with a candidate signed column (e.g. "Value (GBP)"), require both
+  // row-level sign consistency across every row (including non-credited rows alongside Credit)
+  // AND genuine strictly negative signed evidence (never bypassed by "-0.00" or credit-only rows).
   const unmatchedDebitIndices = !useSplit
     ? debitSplitCandidates.map((name) => headers.indexOf(name)).filter((idx) => idx >= 0)
     : [];
@@ -1619,37 +1664,43 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     : [];
   let inconsistentWithUnmatchedDirection = false;
   if (hasUnmatchedDirectionalCandidate && rawAmountColIdx >= 0) {
-    let sawDirectionalEvidence = false;
+    let hasStrictlyNegative = false;
     for (const row of dataRows) {
       const amtRaw = row[rawAmountColIdx] ?? "";
       const amtStripped = stripMoneyDecorators(amtRaw);
       const amtNonZero = isNonZeroMonetaryCell(amtRaw);
-      for (const idx of unmatchedDebitIndices) {
-        if (!isNonZeroMonetaryCell(row[idx] ?? "")) continue;
-        sawDirectionalEvidence = true;
-        if (!amtStripped?.negative || !amtNonZero) {
+      if (amtStripped?.negative && amtNonZero) hasStrictlyNegative = true;
+
+      if (unmatchedDebitIndices.length > 0) {
+        const rowHasDebit = unmatchedDebitIndices.some((idx) =>
+          isNonZeroMonetaryCell(row[idx] ?? ""),
+        );
+        if (rowHasDebit) {
+          if (!amtStripped?.negative || !amtNonZero) {
+            inconsistentWithUnmatchedDirection = true;
+            break;
+          }
+        } else if (amtNonZero && (!amtStripped || amtStripped.negative)) {
           inconsistentWithUnmatchedDirection = true;
           break;
         }
       }
-      if (inconsistentWithUnmatchedDirection) break;
-      for (const idx of unmatchedCreditIndices) {
-        if (!isNonZeroMonetaryCell(row[idx] ?? "")) continue;
-        sawDirectionalEvidence = true;
-        if (!amtStripped || amtStripped.negative || !amtNonZero) {
+      if (unmatchedCreditIndices.length > 0) {
+        const rowHasCredit = unmatchedCreditIndices.some((idx) =>
+          isNonZeroMonetaryCell(row[idx] ?? ""),
+        );
+        if (rowHasCredit) {
+          if (!amtStripped || amtStripped.negative || !amtNonZero) {
+            inconsistentWithUnmatchedDirection = true;
+            break;
+          }
+        } else if (amtNonZero && !amtStripped?.negative) {
           inconsistentWithUnmatchedDirection = true;
           break;
         }
       }
-      if (inconsistentWithUnmatchedDirection) break;
     }
-    if (!sawDirectionalEvidence) {
-      const hasStrictlyNegative = dataRows.some((row) => {
-        const raw = row[rawAmountColIdx] ?? "";
-        return Boolean(stripMoneyDecorators(raw)?.negative) && isNonZeroMonetaryCell(raw);
-      });
-      if (!hasStrictlyNegative) inconsistentWithUnmatchedDirection = true;
-    }
+    if (!hasStrictlyNegative) inconsistentWithUnmatchedDirection = true;
   }
   const amountColIdx = inconsistentWithUnmatchedDirection ? -1 : rawAmountColIdx;
   const debitColIdx = useSplit && debitColumn ? headers.indexOf(debitColumn) : -1;
