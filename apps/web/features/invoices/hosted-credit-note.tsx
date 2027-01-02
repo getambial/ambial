@@ -5,7 +5,7 @@ import Image from "next/image";
 
 import { AmbialLogo } from "@/components/brand/ambial-logo";
 import { MoneyAmount } from "@/components/money/money-amount";
-import { buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button-variants";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import { type PublicCreditNote, publicCreditNotePdfPath } from "@/lib/invoices";
@@ -49,7 +49,7 @@ export function HostedCreditNote({
 
   return (
     <main className="min-h-dvh bg-shell px-4 py-6 sm:py-10 print:min-h-0 print:bg-white print:p-0">
-      <div className="mx-auto max-w-3xl">
+      <div className="mx-auto max-w-3xl print:max-w-none">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 print:hidden">
           <AmbialLogo width={100} />
           <div className="flex flex-wrap items-center gap-2">
@@ -67,12 +67,12 @@ export function HostedCreditNote({
           </div>
         </div>
         <article className="rounded-lg border border-border bg-card p-6 sm:p-10 print:rounded-none print:border-0 print:p-0">
-          <header className="pb-6">
-            <h1 className="text-display font-semibold tracking-[-0.03em] text-foreground">
+          <header className="pb-6 print:pb-4">
+            <h1 className="text-display font-semibold tracking-[-0.03em] text-foreground print:uppercase">
               {t("invoices.creditNote")}
             </h1>
             <p className="mt-1 text-body text-muted-foreground tabular-nums">{number}</p>
-            <div className="mt-5 flex flex-wrap items-start gap-4">
+            <div className="mt-5 flex flex-wrap items-start gap-4 print:mt-3 print:gap-3">
               {seller?.logoDataUrl ? (
                 <Image
                   width={160}
@@ -80,12 +80,12 @@ export function HostedCreditNote({
                   unoptimized
                   src={seller.logoDataUrl}
                   alt={t("invoices.sellerLogo", { name: sellerName })}
-                  className="max-h-11 max-w-40 object-contain object-left"
+                  className="max-h-11 max-w-40 object-contain object-left print:max-h-9 print:max-w-32"
                 />
               ) : null}
               <div className="min-w-0 flex-1">
                 <p className="text-section font-medium text-foreground">{sellerName}</p>
-                <div className="mt-1 flex flex-wrap gap-x-8 gap-y-1 text-caption text-muted-foreground">
+                <div className="mt-1 flex flex-wrap gap-x-8 gap-y-1 text-caption text-muted-foreground print:gap-x-6">
                   {sellerAddressLines.length > 0 ? (
                     <p className="whitespace-pre-line">{sellerAddressLines.join("\n")}</p>
                   ) : null}
@@ -109,8 +109,8 @@ export function HostedCreditNote({
             </div>
           </header>
 
-          <div className="grid gap-6 border-y border-border py-6 sm:grid-cols-2 print:grid-cols-2 print:break-inside-avoid">
-            <dl className="grid content-start gap-3 text-body">
+          <div className="grid gap-6 border-y border-border py-6 sm:grid-cols-2 print:grid-cols-2 print:break-inside-avoid print:gap-4 print:py-4">
+            <dl className="grid content-start gap-3 text-body print:gap-2">
               <div>
                 <dt className="text-caption font-medium uppercase tracking-wider text-faint">
                   {t("invoices.creditNoteDate")}
@@ -157,14 +157,14 @@ export function HostedCreditNote({
           </div>
 
           {reason ? (
-            <p className="mt-6 break-words text-body text-muted-foreground">{reason}</p>
+            <p className="mt-6 break-words text-body text-muted-foreground print:mt-4">{reason}</p>
           ) : null}
 
-          <div className="mt-5">
+          <div className="mt-5 print:mt-4">
             <InvoiceLinesSummary terms={invoice} />
           </div>
 
-          <div className="mt-6 flex justify-end border-t border-border pt-4 print:break-inside-avoid">
+          <div className="mt-6 flex justify-end border-t border-border pt-4 print:mt-4 print:break-inside-avoid print:border-0 print:pt-2">
             <dl className="m-0 grid min-w-[260px] gap-1.5 text-body tabular-nums">
               {taxSummary && netCredit && taxCredit ? (
                 <>
