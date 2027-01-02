@@ -1,7 +1,14 @@
 import type { BillingCustomer, InvoiceTerms } from "@ambial/core/invoices";
-import type { InvoiceRecord } from "@/lib/invoices";
+import type {
+  InvoiceEmailDeliveryRecord,
+  InvoiceEmailDocumentKind,
+  InvoiceRecord,
+} from "@/lib/invoices";
 
 export type InvoiceActionResult<T> = { data: T } | { error: string; conflict?: boolean };
+export type SendInvoiceEmailResult =
+  | { data: InvoiceEmailDeliveryRecord }
+  | { error: string; delivery?: InvoiceEmailDeliveryRecord };
 export type InvoiceActions = {
   saveDraft: (
     id: string | null,
@@ -24,4 +31,10 @@ export type InvoiceActions = {
     version: number,
     input: { issueDate: string; reason: string },
   ) => Promise<InvoiceActionResult<InvoiceRecord>>;
+  sendEmail?: (input: {
+    invoiceId: string;
+    documentKind: InvoiceEmailDocumentKind;
+    recipientEmail: string;
+    note?: string;
+  }) => Promise<SendInvoiceEmailResult>;
 };

@@ -27,13 +27,19 @@ import { useOptionalShell } from "@/features/shell/shell-context";
 import { t } from "@/i18n";
 import { hasCompanyPermission, isActionAllowed } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
-import type { InvoiceEditorDefaults, InvoiceRecord, InvoiceSummary } from "@/lib/invoices";
+import type {
+  InvoiceEditorDefaults,
+  InvoiceEmailDeliveryRecord,
+  InvoiceRecord,
+  InvoiceSummary,
+} from "@/lib/invoices";
 import { getCountryVatRates } from "@/lib/vat";
 import type { InvoiceActions } from "./invoice-actions";
 import { InvoiceDetail } from "./invoice-detail";
 import { InvoiceStatus } from "./invoice-status";
 
 type InvoiceFilterStatus = "" | "draft" | "issued" | "paid" | "credited" | "void";
+const EMPTY_DELIVERIES: InvoiceEmailDeliveryRecord[] = [];
 
 function statusOf(item: InvoiceSummary): Exclude<InvoiceFilterStatus, ""> {
   if (item.voided) return "void";
@@ -50,6 +56,8 @@ export function InvoicesScreen({
   defaults,
   selected,
   selectedInvoice,
+  emailConfigured = false,
+  emailDeliveries = EMPTY_DELIVERIES,
   actions,
 }: {
   companyId: string;
@@ -58,6 +66,8 @@ export function InvoicesScreen({
   defaults: InvoiceEditorDefaults | null;
   selected: string | undefined;
   selectedInvoice: InvoiceRecord | null;
+  emailConfigured?: boolean;
+  emailDeliveries?: InvoiceEmailDeliveryRecord[];
   actions: InvoiceActions;
 }) {
   const router = useRouter();
@@ -134,6 +144,8 @@ export function InvoicesScreen({
               customers={customers}
               seller={seller}
               vatRates={vatRates}
+              emailConfigured={emailConfigured}
+              emailDeliveries={emailDeliveries}
               actions={actions}
               onSaved={saved}
               onCustomerSaved={customerSaved}

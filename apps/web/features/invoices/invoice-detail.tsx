@@ -18,10 +18,11 @@ import {
 } from "@ambial/core/invoices";
 import { createMoney, type Currency, moneyDecimal, parseMoney } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
-import { Ban, Copy, Download, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
+import { Ban, Copy, Download, ExternalLink, FileMinus, Mail, Pencil, Send } from "lucide-react";
 import { type MouseEvent, useEffect, useId, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
+import { Badge } from "@/components/ui/badge";
 import { Button, ButtonLink, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
@@ -36,6 +37,8 @@ import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
 import {
+  type InvoiceEmailDeliveryRecord,
+  type InvoiceEmailDocumentKind,
   type InvoiceRecord,
   publicCreditNotePath,
   publicCreditNotePdfPath,
@@ -52,8 +55,10 @@ import { InvoiceConfirmation } from "./invoice-confirmation";
 import { InvoiceLinesEditor } from "./invoice-lines-editor";
 import { InvoiceLinesSummary, InvoiceTotalsBreakdown } from "./invoice-lines-summary";
 import { InvoiceStatus } from "./invoice-status";
+import { SendInvoiceEmailDialog } from "./send-invoice-email-dialog";
 
 const EDIT_FORM_ID = "invoice-edit-form";
+const EMPTY_DELIVERIES: InvoiceEmailDeliveryRecord[] = [];
 
 export function InvoiceDetail({
   record,
@@ -61,6 +66,8 @@ export function InvoiceDetail({
   customers,
   seller,
   vatRates = [],
+  emailConfigured = false,
+  emailDeliveries = EMPTY_DELIVERIES,
   actions,
   onSaved,
   onCustomerSaved,
@@ -71,6 +78,8 @@ export function InvoiceDetail({
   customers: BillingCustomer[];
   seller: BillingParty;
   vatRates?: readonly TaxRate[];
+  emailConfigured?: boolean;
+  emailDeliveries?: InvoiceEmailDeliveryRecord[];
   actions: InvoiceActions;
   onSaved: (record: InvoiceRecord) => void;
   onCustomerSaved: (customer: BillingCustomer) => void;
@@ -128,6 +137,28 @@ export function InvoiceDetail({
   const [voidTarget, setVoidTarget] = useState<{ id: string; version: number } | null>(null);
   const [voidReason, setVoidReason] = useState("");
   const [voidError, setVoidError] = useState("");
+  const [deliveries, setDeliveries] = useState<InvoiceEmailDeliveryRecord[]>(emailDeliveries);
+  const [emailTarget, setEmailTarget] = useState<{
+    documentKind: InvoiceEmailDocumentKind;
+    documentNumber: string;
+  } | null>(null);
+  const canSendEmailNow = Boolean(
+    canWriteInvoices &&
+      record &&
+      !voided &&
+      shareToken &&
+      actions.sendEmail &&
+      emailTarget &&
+      (emailTarget.documentKind === "credit_note" ? Boolean(creditNote) : Boolean(record.number)),
+  );
+
+  useEffect(() => {
+    setDeliveries(emailDeliveries);
+  }, [emailDeliveries]);
+
+  useEffect(() => {
+    if (emailTarget && !canSendEmailNow) setEmailTarget(null);
+  }, [emailTarget, canSendEmailNow]);
   const [voidPending, setVoidPending] = useState(false);
   const [creditTarget, setCreditTarget] = useState<{ id: string; version: number } | null>(null);
   const [creditDate, setCreditDate] = useState(defaultCreditDate);
@@ -378,6 +409,21 @@ export function InvoiceDetail({
             })}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
+            {canWriteInvoices && actions.sendEmail && record ? (
+              <Button
+                variant="primary"
+                size="sm"
+                leadingIcon={<Mail />}
+                onClick={() =>
+                  setEmailTarget({
+                    documentKind: "credit_note",
+                    documentNumber: creditNote.number,
+                  })
+                }
+              >
+                {t("invoices.sendCreditNoteByEmail")}
+              </Button>
+            ) : null}
             <ButtonLink
               href={publicCreditNotePath(creditNote.shareToken)}
               target="_blank"
@@ -552,7 +598,7 @@ export function InvoiceDetail({
         </form>
       ) : (
         <div
-          className={`grid min-w-0 items-start gap-6 ${shareToken ? "lg:grid-cols-[minmax(0,1fr)_320px]" : "max-w-4xl"}`}
+          className={`grid min-w-0 items-start gap-6 ${shareToken || deliveries.length > 0 ? "lg:grid-cols-[minmax(0,1fr)_320px]" : "max-w-4xl"}`}
         >
           <Card as="article">
             <div className="border-b border-border bg-subtle/60 px-6 py-5">
@@ -603,87 +649,154 @@ export function InvoiceDetail({
             </div>
           </Card>
 
-          {shareToken ? (
+          {shareToken || deliveries.length > 0 ? (
             <aside className="grid min-w-0 gap-4">
-              <Card>
-                <CardHeader>
-                  <CardTitle>{t("invoices.shareInvoice")}</CardTitle>
-                </CardHeader>
-                <CardBody className="grid gap-3">
-                  <ButtonLink
-                    href={publicInvoicePath(shareToken)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    leadingIcon={<ExternalLink />}
-                  >
-                    {t("invoices.openInvoice")}
-                  </ButtonLink>
-                  <a
-                    href={publicInvoicePdfPath(shareToken)}
-                    download
-                    className={cn(buttonVariants(), "no-underline")}
-                  >
-                    <Download aria-hidden="true" />
-                    <span>{t("invoices.downloadPdf")}</span>
-                  </a>
-                  <Button
-                    leadingIcon={<Copy />}
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(
-                          new URL(publicInvoicePath(shareToken), location.origin).href,
-                        );
-                        setMessage(t("invoices.invoiceLinkCopied"));
-                      } catch {
-                        setError(t("invoices.copyLinkFailed"));
-                      }
-                    }}
-                  >
-                    {t("invoices.copyLink")}
-                  </Button>
-                  <p className="text-caption text-muted-foreground">{t("invoices.sharingHelp")} </p>
-                  {canWriteInvoices &&
-                  !creditNote &&
-                  (status === "issued" || status === "paid") &&
-                  record &&
-                  (actions.issueCreditNote || (status === "issued" && actions.voidInvoice)) ? (
-                    <div className="grid gap-1 border-t border-border pt-3">
-                      {actions.issueCreditNote ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          leadingIcon={<FileMinus />}
-                          className="w-full justify-start"
-                          onClick={() => {
-                            setCreditDate(defaultCreditDate);
-                            setCreditReason("");
-                            setCreditConfirmed(false);
-                            setCreditError("");
-                            setCreditTarget({ id: record.id, version: record.version });
-                          }}
+              {shareToken ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{t("invoices.shareInvoice")}</CardTitle>
+                  </CardHeader>
+                  <CardBody className="grid gap-3">
+                    {canWriteInvoices && actions.sendEmail && record?.number ? (
+                      <Button
+                        variant="primary"
+                        leadingIcon={<Mail />}
+                        onClick={() =>
+                          setEmailTarget({
+                            documentKind: "invoice",
+                            documentNumber: record.number as string,
+                          })
+                        }
+                      >
+                        {t("invoices.sendByEmail")}
+                      </Button>
+                    ) : null}
+                    <ButtonLink
+                      href={publicInvoicePath(shareToken)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      leadingIcon={<ExternalLink />}
+                    >
+                      {t("invoices.openInvoice")}
+                    </ButtonLink>
+                    <a
+                      href={publicInvoicePdfPath(shareToken)}
+                      download
+                      className={cn(buttonVariants(), "no-underline")}
+                    >
+                      <Download aria-hidden="true" />
+                      <span>{t("invoices.downloadPdf")}</span>
+                    </a>
+                    <Button
+                      leadingIcon={<Copy />}
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(
+                            new URL(publicInvoicePath(shareToken), location.origin).href,
+                          );
+                          setMessage(t("invoices.invoiceLinkCopied"));
+                        } catch {
+                          setError(t("invoices.copyLinkFailed"));
+                        }
+                      }}
+                    >
+                      {t("invoices.copyLink")}
+                    </Button>
+                    <p className="text-caption text-muted-foreground">
+                      {t("invoices.sharingHelp")}{" "}
+                    </p>
+                    {canWriteInvoices &&
+                    !creditNote &&
+                    (status === "issued" || status === "paid") &&
+                    record &&
+                    (actions.issueCreditNote || (status === "issued" && actions.voidInvoice)) ? (
+                      <div className="grid gap-1 border-t border-border pt-3">
+                        {actions.issueCreditNote ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            leadingIcon={<FileMinus />}
+                            className="w-full justify-start"
+                            onClick={() => {
+                              setCreditDate(defaultCreditDate);
+                              setCreditReason("");
+                              setCreditConfirmed(false);
+                              setCreditError("");
+                              setCreditTarget({ id: record.id, version: record.version });
+                            }}
+                          >
+                            {t("invoices.issueCreditNote")}
+                          </Button>
+                        ) : null}
+                        {status === "issued" && actions.voidInvoice && !locked ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            leadingIcon={<Ban />}
+                            className="w-full justify-start text-destructive hover:text-destructive"
+                            onClick={() => {
+                              setVoidReason("");
+                              setVoidError("");
+                              setVoidTarget({ id: record.id, version: record.version });
+                            }}
+                          >
+                            {t("invoices.voidInvoice")}
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </CardBody>
+                </Card>
+              ) : null}
+              {deliveries.length > 0 ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{t("invoices.emailHistory")}</CardTitle>
+                  </CardHeader>
+                  <CardBody className="grid gap-3">
+                    <ul className="m-0 grid list-none gap-3 p-0">
+                      {deliveries.map((delivery) => (
+                        <li
+                          key={delivery.id}
+                          className="grid gap-1 border-b border-border/70 pb-3 last:border-b-0 last:pb-0"
                         >
-                          {t("invoices.issueCreditNote")}
-                        </Button>
-                      ) : null}
-                      {status === "issued" && actions.voidInvoice && !locked ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          leadingIcon={<Ban />}
-                          className="w-full justify-start text-destructive hover:text-destructive"
-                          onClick={() => {
-                            setVoidReason("");
-                            setVoidError("");
-                            setVoidTarget({ id: record.id, version: record.version });
-                          }}
-                        >
-                          {t("invoices.voidInvoice")}
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </CardBody>
-              </Card>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="min-w-0 truncate text-caption font-medium text-foreground">
+                              {delivery.documentNumber}
+                            </span>
+                            <Badge tone={delivery.status === "sent" ? "success" : "danger"}>
+                              {delivery.status === "sent"
+                                ? t("invoices.emailStatusSent")
+                                : t("invoices.emailStatusFailed")}
+                            </Badge>
+                          </div>
+                          <p className="m-0 break-all text-caption text-foreground">
+                            {delivery.recipientEmail}
+                          </p>
+                          <p className="m-0 text-caption text-muted-foreground">
+                            {delivery.sentByName
+                              ? t("invoices.emailSentMeta", {
+                                  date: formatDate(delivery.sentAt.slice(0, 10)),
+                                  name: delivery.sentByName,
+                                })
+                              : formatDate(delivery.sentAt.slice(0, 10))}
+                          </p>
+                          {delivery.messageNote ? (
+                            <p className="m-0 line-clamp-2 whitespace-pre-line break-words text-caption text-muted-foreground">
+                              {delivery.messageNote}
+                            </p>
+                          ) : null}
+                          {delivery.errorMessage ? (
+                            <p className="m-0 break-words text-caption text-destructive">
+                              {delivery.errorMessage}
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </CardBody>
+                </Card>
+              ) : null}
             </aside>
           ) : null}
         </div>
@@ -832,6 +945,33 @@ export function InvoiceDetail({
             </div>
           </div>
         </Dialog>
+      ) : null}
+      {canSendEmailNow && emailTarget && record && actions.sendEmail ? (
+        <SendInvoiceEmailDialog
+          key={`${emailTarget.documentKind}-${emailTarget.documentNumber}`}
+          companyName={companyName}
+          invoiceId={record.id}
+          documentKind={emailTarget.documentKind}
+          documentNumber={emailTarget.documentNumber}
+          defaultRecipient={invoice.buyer?.email ?? ""}
+          emailConfigured={emailConfigured}
+          onSend={actions.sendEmail}
+          onDelivered={(delivery, succeeded) => {
+            setDeliveries((current) => [
+              delivery,
+              ...current.filter((item) => item.id !== delivery.id),
+            ]);
+            if (succeeded) {
+              setError("");
+              setMessage(
+                delivery.documentKind === "credit_note"
+                  ? t("invoices.creditNoteEmailSent", { email: delivery.recipientEmail })
+                  : t("invoices.invoiceEmailSent", { email: delivery.recipientEmail }),
+              );
+            }
+          }}
+          onClose={() => setEmailTarget(null)}
+        />
       ) : null}
       {canVoidNow && record && actions.voidInvoice ? (
         <Dialog

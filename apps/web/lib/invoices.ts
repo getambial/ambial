@@ -16,6 +16,24 @@ export type InvoiceCreditNoteInfo = {
   issuedByName: string;
 };
 
+export type InvoiceEmailDocumentKind = "invoice" | "credit_note";
+
+export type InvoiceEmailDeliveryRecord = {
+  id: string;
+  invoiceId: string;
+  creditNoteId: string | null;
+  documentKind: InvoiceEmailDocumentKind;
+  documentNumber: string;
+  recipientEmail: string;
+  subject: string;
+  messageNote: string | null;
+  status: "sent" | "failed";
+  provider: "smtp" | "resend";
+  errorMessage: string | null;
+  sentByName: string;
+  sentAt: string;
+};
+
 export type InvoiceRecord = {
   id: string;
   companyId: string;
