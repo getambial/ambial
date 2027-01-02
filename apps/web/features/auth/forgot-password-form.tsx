@@ -8,7 +8,7 @@ import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
-import { authClient } from "@/lib/auth-client";
+import { authClient, isRateLimitedError } from "@/lib/auth-client";
 
 export function ForgotPasswordForm({ emailConfigured }: { emailConfigured: boolean }) {
   const [pending, setPending] = useState(false);
@@ -49,7 +49,7 @@ export function ForgotPasswordForm({ emailConfigured }: { emailConfigured: boole
         redirectTo: "/app/reset-password",
       });
       if (result.error) {
-        if (result.error.code === "TOO_MANY_REQUESTS") {
+        if (isRateLimitedError(result.error)) {
           setError(t("auth.tooManyRequests"));
         } else if (result.error.code === "INVALID_EMAIL") {
           setError(t("auth.invalidEmail"));

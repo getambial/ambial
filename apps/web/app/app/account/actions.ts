@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 
 import { getAuth } from "@/server/auth";
-import { getCurrentSession } from "@/server/session";
+import { findUserSessionTokenById, getCurrentSession } from "@/server/session";
 
 export type SessionActionResult = { ok: true } | { ok: false; error: string };
 
@@ -19,17 +19,16 @@ export async function revokeSessionAction(sessionId: string): Promise<SessionAct
 
   const requestHeaders = await headers();
   try {
-    const sessions = await getAuth().api.listSessions({ headers: requestHeaders });
-    const target = sessions.find((item) => item.id === sessionId);
-    if (!target) {
+    const targetToken = await findUserSessionTokenById(current.user.id, sessionId);
+    if (!targetToken) {
       return { ok: false, error: "Session not found." };
     }
-    if (target.token === current.sessionToken) {
+    if (targetToken === current.sessionToken) {
       return { ok: false, error: "Use Sign out to end your current session." };
     }
     await getAuth().api.revokeSession({
       headers: requestHeaders,
-      body: { token: target.token },
+      body: { token: targetToken },
     });
     revalidatePath("/app/account");
     return { ok: true };

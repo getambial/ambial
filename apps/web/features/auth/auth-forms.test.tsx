@@ -16,6 +16,8 @@ const requestPasswordResetMock = vi.fn();
 const resetPasswordMock = vi.fn();
 
 vi.mock("@/lib/auth-client", () => ({
+  isRateLimitedError: (err?: { status?: number; code?: string | null } | null) =>
+    err?.status === 429 || err?.code === "TOO_MANY_REQUESTS",
   authClient: {
     signIn: { email: (...args: unknown[]) => signInEmailMock(...args) },
     signUp: { email: (...args: unknown[]) => signUpEmailMock(...args) },
@@ -28,6 +30,7 @@ vi.mock("@/lib/auth-client", () => ({
 import { AuthForm } from "./auth-form";
 import { ForgotPasswordForm } from "./forgot-password-form";
 import { ResetPasswordForm } from "./reset-password-form";
+import { VerifyEmailCard } from "./verify-email-card";
 
 function submitButtonForm(name: string) {
   const form = screen.getByRole("button", { name }).closest("form");
@@ -133,5 +136,59 @@ describe("Auth form invariants", () => {
 
     expect(await screen.findByText("Check your inbox")).toBeTruthy();
     expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it("recognises Better Auth HTTP 429 rate-limit responses without an error code and strips reset token from URL", async () => {
+    window.history.replaceState(null, "", "/app/reset-password?token=secret-tok-123");
+    resetPasswordMock.mockResolvedValueOnce({
+      data: null,
+      error: { status: 429, statusText: "Too Many Requests", message: "Too many requests." },
+    });
+
+    render(<ResetPasswordForm token="secret-tok-123" linkError={null} />);
+    await waitFor(() => expect(window.location.search).toBe(""));
+
+    fireEvent.change(screen.getByLabelText("New password"), {
+      target: { value: "brand-new-password-1234" },
+    });
+    fireEvent.change(screen.getByLabelText("Confirm new password"), {
+      target: { value: "brand-new-password-1234" },
+    });
+    submitButtonForm("Set new password");
+
+    expect(
+      await screen.findByText("Too many attempts. Please wait a few minutes and try again."),
+    ).toBeTruthy();
+    expect(resetPasswordMock).toHaveBeenCalledWith({
+      newPassword: "brand-new-password-1234",
+      token: "secret-tok-123",
+    });
+
+    requestPasswordResetMock.mockResolvedValueOnce({
+      data: null,
+      error: { status: 429, statusText: "Too Many Requests", message: "Too many requests." },
+    });
+    cleanup();
+    render(<ForgotPasswordForm emailConfigured={true} />);
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "a@example.test" } });
+    submitButtonForm("Send reset link");
+    expect(
+      await screen.findByText("Too many attempts. Please wait a few minutes and try again."),
+    ).toBeTruthy();
+  });
+
+  it("shows an unconfigured-email warning on direct /app/verify-email visits when email is disabled", () => {
+    render(
+      <VerifyEmailCard
+        kind={null}
+        linkError={null}
+        signedIn={false}
+        userEmail={null}
+        emailVerified={false}
+        emailConfigured={false}
+      />,
+    );
+    expect(screen.getByText("Email verification is not configured")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resend verification email" })).toBeNull();
   });
 });

@@ -1,12 +1,11 @@
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 
 import { type AccountSessionItem, AccountScreen } from "@/features/account/account-screen";
 import { summarizeUserAgent } from "@/lib/session-device";
-import { getAuth, getAuthEmailCapabilities } from "@/server/auth";
+import { getAuthEmailCapabilities } from "@/server/auth";
 import { listCompanies } from "@/server/companies";
-import { getCurrentSession } from "@/server/session";
+import { getCurrentSession, listActiveUserSessions } from "@/server/session";
 import { revokeOtherSessionsAction, revokeSessionAction } from "./actions";
 
 export default async function AccountPage() {
@@ -14,20 +13,19 @@ export default async function AccountPage() {
   const active = await getCurrentSession();
   if (!active) redirect("/app/login");
 
-  const requestHeaders = await headers();
   const [companies, rawSessions] = await Promise.all([
     listCompanies(active.user.id),
-    getAuth().api.listSessions({ headers: requestHeaders }),
+    listActiveUserSessions(active.user.id, active.sessionToken),
   ]);
 
   const sessions: AccountSessionItem[] = rawSessions
     .map((item) => ({
       id: item.id,
-      isCurrent: item.token === active.sessionToken,
+      isCurrent: item.isCurrent,
       deviceLabel: summarizeUserAgent(item.userAgent),
       ipAddress: item.ipAddress?.trim() || null,
-      createdAtIso: new Date(item.createdAt).toISOString(),
-      expiresAtIso: new Date(item.expiresAt).toISOString(),
+      createdAtIso: item.createdAt.toISOString(),
+      expiresAtIso: item.expiresAt.toISOString(),
     }))
     .sort((a, b) => {
       if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;

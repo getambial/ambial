@@ -3,24 +3,35 @@
 import { t } from "@/i18n";
 
 import Link from "next/link";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
-import { authClient } from "@/lib/auth-client";
+import { authClient, isRateLimitedError } from "@/lib/auth-client";
 
 export function ResetPasswordForm({
-  token,
+  token: initialToken,
   linkError,
 }: {
   token: string | null;
   linkError: string | null;
 }) {
+  const [token] = useState(initialToken);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [completed, setCompleted] = useState(false);
+
+  // Strip the single-use reset token from the address bar once captured in memory.
+  useEffect(() => {
+    if (!initialToken || typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("token")) {
+      url.searchParams.delete("token");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+  }, [initialToken]);
 
   if (linkError || !token) {
     return (
@@ -90,9 +101,9 @@ export function ResetPasswordForm({
       });
       if (result.error) {
         const code = result.error.code ?? "";
-        if (code === "PASSWORD_TOO_SHORT") setError(t("auth.passwordTooShort"));
+        if (isRateLimitedError(result.error)) setError(t("auth.tooManyRequests"));
+        else if (code === "PASSWORD_TOO_SHORT") setError(t("auth.passwordTooShort"));
         else if (code === "PASSWORD_TOO_LONG") setError(t("auth.passwordTooLong"));
-        else if (code === "TOO_MANY_REQUESTS") setError(t("auth.tooManyRequests"));
         else if (code === "INVALID_TOKEN" || code === "TOKEN_EXPIRED") {
           setError(t("auth.invalidToken"));
         } else setError(t("auth.passwordResetFailed"));

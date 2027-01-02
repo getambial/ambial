@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { buttonVariants } from "@/components/ui/button-variants";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
-import { authClient } from "@/lib/auth-client";
+import { authClient, isRateLimitedError } from "@/lib/auth-client";
 
 export function VerifyEmailCard({
   kind,
@@ -44,7 +44,7 @@ export function VerifyEmailCard({
         callbackURL: "/app/verify-email?kind=verification",
       });
       if (result.error) {
-        if (result.error.code === "TOO_MANY_REQUESTS") setError(t("auth.tooManyRequests"));
+        if (isRateLimitedError(result.error)) setError(t("auth.tooManyRequests"));
         else if (result.error.code === "EMAIL_DELIVERY_FAILED") {
           setError(t("auth.emailDeliveryFailed"));
         } else setError(t("auth.verificationResendFailed"));
@@ -138,32 +138,51 @@ export function VerifyEmailCard({
     );
   }
 
+  if (!emailConfigured) {
+    return (
+      <div className="grid gap-6">
+        <div>
+          <h1>{t("auth.verifyEmailTitle")}</h1>
+        </div>
+        <Feedback tone="warning" title={t("auth.verifyUnavailableTitle")}>
+          {t("auth.verifyUnavailableBody")}
+        </Feedback>
+        <p className="text-center text-muted-foreground">
+          <Link
+            className="font-medium text-foreground underline underline-offset-4"
+            href={signedIn ? "/app" : "/app/login"}
+          >
+            {signedIn ? t("auth.continueToAmbial") : t("auth.backToSignIn")}
+          </Link>
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="grid gap-6">
       <div>
         <h1>{t("auth.verifyEmailTitle")}</h1>
         <p className="mt-2 text-muted-foreground">{t("auth.verifyEmailPromptBody")}</p>
       </div>
-      {emailConfigured ? (
-        <form onSubmit={resend} className="grid gap-4">
-          <TextField
-            id="email"
-            name="email"
-            label={t("auth.email")}
-            type="email"
-            autoComplete="email"
-            defaultValue={userEmail ?? ""}
-            required
-            maxLength={254}
-            disabled={pending}
-          />
-          {notice ? <Feedback tone="success" title={notice} /> : null}
-          {error ? <Feedback tone="danger" title={error} /> : null}
-          <Button type="submit" variant="primary" loading={pending} className="w-full">
-            {t("auth.resendVerification")}
-          </Button>
-        </form>
-      ) : null}
+      <form onSubmit={resend} className="grid gap-4">
+        <TextField
+          id="email"
+          name="email"
+          label={t("auth.email")}
+          type="email"
+          autoComplete="email"
+          defaultValue={userEmail ?? ""}
+          required
+          maxLength={254}
+          disabled={pending}
+        />
+        {notice ? <Feedback tone="success" title={notice} /> : null}
+        {error ? <Feedback tone="danger" title={error} /> : null}
+        <Button type="submit" variant="primary" loading={pending} className="w-full">
+          {t("auth.resendVerification")}
+        </Button>
+      </form>
       <p className="text-center text-muted-foreground">
         <Link
           className="font-medium text-foreground underline underline-offset-4"

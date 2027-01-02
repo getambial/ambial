@@ -135,7 +135,9 @@ export function createAuth(database: Pool = getDatabase(), options?: CreateAuthO
     );
   }
 
-  return betterAuth({
+  // Declared ahead of callbacks so sendVerificationEmail can check whether a failing
+  // /send-verification-email request belongs to an authenticated user (zero enumeration oracle).
+  const authInstance = betterAuth({
     appName: "Ambial",
     basePath: "/app/api/auth",
     baseURL,
@@ -201,22 +203,26 @@ export function createAuth(database: Pool = getDatabase(), options?: CreateAuthO
                   text: rendered.text,
                 });
               } catch (error) {
-                const detail = sanitizeProviderError(error);
+                console.error(
+                  "[ambial/auth] Verification email delivery failed:",
+                  sanitizeProviderError(error),
+                );
+                // Only surface delivery errors to a verified authenticated caller on
+                // /send-verification-email (for example from /app/account). Unauthenticated
+                // callers always receive the standard non-enumerating 200 response.
                 const pathname = request ? new URL(request.url).pathname : "";
-                if (!requireEmailVerification && pathname.includes("/sign-up")) {
-                  // Optional verification on self-hosted installs should not block account creation.
-                  console.error(
-                    "[ambial/auth] Sign-up verification email delivery failed:",
-                    detail,
-                  );
-                  return;
+                if (request && pathname.endsWith("/send-verification-email")) {
+                  const session = await authInstance.api
+                    .getSession({ headers: request.headers })
+                    .catch(() => null);
+                  if (session) {
+                    throw new APIError("SERVICE_UNAVAILABLE", {
+                      code: "EMAIL_DELIVERY_FAILED",
+                      message:
+                        "Could not send verification email. Check the server email configuration.",
+                    });
+                  }
                 }
-                console.error("[ambial/auth] Verification email delivery failed:", detail);
-                throw new APIError("SERVICE_UNAVAILABLE", {
-                  code: "EMAIL_DELIVERY_FAILED",
-                  message:
-                    "Could not send verification email. Check the server email configuration.",
-                });
               }
             },
           },
@@ -248,15 +254,12 @@ export function createAuth(database: Pool = getDatabase(), options?: CreateAuthO
                     text: rendered.text,
                   });
                 } catch (error) {
+                  // Better Auth executes change-email confirmation via runInBackgroundOrAwait
+                  // so logging a sanitised server error avoids uncaught background rejections.
                   console.error(
                     "[ambial/auth] Change-email confirmation delivery failed:",
                     sanitizeProviderError(error),
                   );
-                  throw new APIError("SERVICE_UNAVAILABLE", {
-                    code: "EMAIL_DELIVERY_FAILED",
-                    message:
-                      "Could not send confirmation email. Check the server email configuration.",
-                  });
                 }
               },
             }
@@ -289,6 +292,8 @@ export function createAuth(database: Pool = getDatabase(), options?: CreateAuthO
       },
     },
   });
+
+  return authInstance;
 }
 
 export function getAuth() {

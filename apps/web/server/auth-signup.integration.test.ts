@@ -4,8 +4,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { migrate } from "../scripts/migrate.mjs";
 import { createAuth, isEmailVerificationRequired, isSignUpOpen, withSignUpGate } from "./auth";
 import type { EmailMessage, EmailTransport } from "./email";
+import { findUserSessionTokenById, listActiveUserSessions } from "./session";
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 const databaseUrl = process.env.AMBIAL_TEST_DATABASE_URL;
 const VALID_SECRET = "b".repeat(32);
@@ -441,5 +443,142 @@ describe.skipIf(!databaseUrl)("Auth env vars, signup gate, and transactional ema
     });
     expect(created.user.email).toBe("selfhost@example.test");
     errorSpy.mockRestore();
+  });
+
+  it("lists and revokes sessions even when the current session is older than 24 hours", async () => {
+    const auth = createAuth(database, { emailTransport: null });
+    const firstSignUp = await auth.api.signUpEmail({
+      body: {
+        email: "aged-session@example.test",
+        password: "correct-horse-battery-staple",
+        name: "Aged Session User",
+      },
+      asResponse: true,
+    });
+    const firstCookie = firstSignUp.headers.get("set-cookie") ?? "";
+
+    await auth.api.signInEmail({
+      body: {
+        email: "aged-session@example.test",
+        password: "correct-horse-battery-staple",
+      },
+    });
+
+    const currentSession = await auth.api.getSession({
+      headers: new Headers({ cookie: firstCookie }),
+    });
+    expect(currentSession).not.toBeNull();
+    if (!currentSession) throw new Error("Expected active session");
+
+    // Backdate createdAt by 2 days (> Better Auth's 24h freshAge).
+    await database.query(
+      `UPDATE "session" SET "createdAt" = NOW() - INTERVAL '2 days' WHERE "token" = $1`,
+      [currentSession.session.token],
+    );
+
+    const listed = await listActiveUserSessions(
+      currentSession.user.id,
+      currentSession.session.token,
+      database,
+    );
+    expect(listed).toHaveLength(2);
+    const other = listed.find((s) => !s.isCurrent);
+    expect(other).toBeDefined();
+    if (!other) throw new Error("Expected second session");
+
+    const otherToken = await findUserSessionTokenById(currentSession.user.id, other.id, database);
+    expect(otherToken).toBeTruthy();
+    if (!otherToken) throw new Error("Expected other session token");
+
+    await auth.api.revokeSession({
+      headers: new Headers({ cookie: firstCookie }),
+      body: { token: otherToken },
+    });
+
+    const remaining = await listActiveUserSessions(
+      currentSession.user.id,
+      currentSession.session.token,
+      database,
+    );
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.isCurrent).toBe(true);
+  });
+
+  it("keeps unauthenticated /send-verification-email non-enumerating on delivery failure while surfacing errors to authenticated sessions", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const auth = createAuth(database, {
+      emailTransport: {
+        provider: "smtp",
+        async send() {
+          throw new Error("SMTP down");
+        },
+      },
+    });
+
+    const signUpRes = await auth.api.signUpEmail({
+      body: {
+        email: "unverified-probe@example.test",
+        password: "correct-horse-battery-staple",
+        name: "Probe User",
+      },
+      asResponse: true,
+    });
+    const cookie = signUpRes.headers.get("set-cookie") ?? "";
+
+    const unknownReq = new Request(`${VALID_URL}/app/api/auth/send-verification-email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.10" },
+      body: JSON.stringify({ email: "nonexistent@example.test" }),
+    });
+    const existingReq = new Request(`${VALID_URL}/app/api/auth/send-verification-email`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.11" },
+      body: JSON.stringify({ email: "unverified-probe@example.test" }),
+    });
+    const unknownRes = await auth.handler(unknownReq);
+    const existingRes = await auth.handler(existingReq);
+    expect(unknownRes.status).toBe(200);
+    expect(existingRes.status).toBe(200);
+
+    const authedReq = new Request(`${VALID_URL}/app/api/auth/send-verification-email`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        cookie,
+        "x-forwarded-for": "198.51.100.12",
+      },
+      body: JSON.stringify({ email: "unverified-probe@example.test" }),
+    });
+    const authedRes = await auth.handler(authedReq);
+    expect(authedRes.status).toBe(503);
+    const authedBody = (await authedRes.json()) as { code?: string };
+    expect(authedBody.code).toBe("EMAIL_DELIVERY_FAILED");
+
+    errorSpy.mockRestore();
+  });
+
+  it("enforces PostgreSQL-backed rate limiting on /request-password-reset", async () => {
+    const { transport } = createRecordingTransport();
+    const auth = createAuth(database, { emailTransport: transport });
+
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const req = new Request(`${VALID_URL}/app/api/auth/request-password-reset`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "203.0.113.42",
+        },
+        body: JSON.stringify({
+          email: "nobody@example.test",
+          redirectTo: "/app/reset-password",
+        }),
+      });
+      const res = await auth.handler(req);
+      statuses.push(res.status);
+    }
+
+    expect(statuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
+    expect(statuses[5]).toBe(429);
   });
 });

@@ -47,7 +47,7 @@ export default {
   passwordResetFailed: "Your password could not be reset. Please request a new link.",
   passwordResetSuccessTitle: "Password updated",
   passwordResetSuccessBody:
-    "Your password has been updated and any other active sessions have been signed out.",
+    "Your password has been updated and all active sessions have been signed out.",
   invalidResetLinkTitle: "Reset link expired or invalid",
   invalidResetLinkBody: "This password reset link is no longer valid. Request a new one below.",
   requestNewResetLink: "Request a new reset link",
@@ -66,6 +66,9 @@ export default {
   verifyEmailErrorTitle: "Verification link expired or invalid",
   verifyEmailErrorBody: "This verification link is no longer valid.",
   verifyEmailPromptBody: "Enter your email address to receive a new verification link.",
+  verifyUnavailableTitle: "Email verification is not configured",
+  verifyUnavailableBody:
+    "Outbound email is not configured on this server, so verification links cannot be sent.",
   continueToAmbial: "Continue to Ambial",
   goToAccountSettings: "Go to account settings",
 } as const;

@@ -30,6 +30,8 @@ export default {
   changeEmailConfirmationSent:
     "Confirmation email sent. Follow the link in your inbox to finish updating your email.",
   changeEmailUpdated: "Email address updated.",
+  changeEmailUnavailableNoMail:
+    "If that email address is available, your email address has been updated.",
   changeEmailFailed: "Could not update your email address. Please try again.",
   passwordSectionTitle: "Password",
   currentPassword: "Current password",

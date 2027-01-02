@@ -38,7 +38,7 @@ export function renderPasswordResetEmail({
       {
         type: "paragraph",
         muted: true,
-        text: `This link expires in ${expiry} and can only be used once. Setting a new password signs out any other active sessions.`,
+        text: `This link expires in ${expiry} and can only be used once. Setting a new password signs out all active sessions.`,
       },
     ],
     footer: "Sent by Ambial",

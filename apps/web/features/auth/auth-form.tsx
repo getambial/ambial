@@ -9,7 +9,7 @@ import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
-import { authClient } from "@/lib/auth-client";
+import { authClient, isRateLimitedError } from "@/lib/auth-client";
 
 const authErrors = new Map<string, MessageKey>([
   ["INVALID_EMAIL", "auth.invalidEmail"],
@@ -55,8 +55,12 @@ export function AuthForm({
         callbackURL: "/app/verify-email?kind=verification",
       });
       if (result.error) {
-        const key = authErrors.get(result.error.code ?? "") ?? "auth.verificationResendFailed";
-        setResendError(t(key));
+        if (isRateLimitedError(result.error)) {
+          setResendError(t("auth.tooManyRequests"));
+        } else {
+          const key = authErrors.get(result.error.code ?? "") ?? "auth.verificationResendFailed";
+          setResendError(t(key));
+        }
       } else {
         setResendNotice(t("auth.verificationResent"));
       }
@@ -87,6 +91,11 @@ export function AuthForm({
           })
         : await authClient.signIn.email({ email, password });
       if (result.error) {
+        if (isRateLimitedError(result.error)) {
+          setError(t("auth.tooManyRequests"));
+          setPending(false);
+          return;
+        }
         if (!signup && result.error.code === "EMAIL_NOT_VERIFIED") {
           setUnverifiedEmail(email);
         }

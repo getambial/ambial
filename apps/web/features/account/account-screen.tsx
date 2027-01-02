@@ -14,7 +14,7 @@ import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { Feedback } from "@/components/ui/feedback";
 import { TextField } from "@/components/ui/text-field";
 import { SignOutButton } from "@/features/shell/sign-out-button";
-import { authClient } from "@/lib/auth-client";
+import { authClient, isRateLimitedError } from "@/lib/auth-client";
 import { formatDate } from "@/lib/format";
 
 export type AccountSessionItem = {
@@ -95,14 +95,14 @@ export function AccountScreen({
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setProfileNotice("");
+    setProfileError("");
     const trimmed = name.trim();
     if (!trimmed) {
       setProfileError(t("account.nameRequired"));
       return;
     }
     setProfilePending(true);
-    setProfileNotice("");
-    setProfileError("");
     try {
       const result = await authClient.updateUser({ name: trimmed });
       if (result.error) {
@@ -129,8 +129,7 @@ export function AccountScreen({
         callbackURL: "/app/verify-email?kind=verification",
       });
       if (result.error) {
-        const code = result.error.code ?? "";
-        if (code === "TOO_MANY_REQUESTS") setVerifyError(t("auth.tooManyRequests"));
+        if (isRateLimitedError(result.error)) setVerifyError(t("auth.tooManyRequests"));
         else setVerifyError(t("account.verificationSendFailed"));
       } else {
         setVerifyNotice(t("account.verificationSent"));
@@ -144,6 +143,8 @@ export function AccountScreen({
 
   async function submitEmailChange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setEmailNotice("");
+    setEmailError("");
     const trimmed = newEmail.trim().toLowerCase();
     if (!trimmed) return;
     if (trimmed === user.email.toLowerCase()) {
@@ -151,8 +152,6 @@ export function AccountScreen({
       return;
     }
     setEmailPending(true);
-    setEmailNotice("");
-    setEmailError("");
     try {
       const result = await authClient.changeEmail({
         newEmail: trimmed,
@@ -160,21 +159,24 @@ export function AccountScreen({
       });
       if (result.error) {
         const code = result.error.code ?? "";
-        if (code === "TOO_MANY_REQUESTS") setEmailError(t("auth.tooManyRequests"));
-        else if (code === "EMAIL_DELIVERY_FAILED") setEmailError(t("auth.emailDeliveryFailed"));
+        if (isRateLimitedError(result.error)) setEmailError(t("auth.tooManyRequests"));
         else if (code === "INVALID_EMAIL") setEmailError(t("auth.invalidEmail"));
         else setEmailError(t("account.changeEmailFailed"));
         setEmailPending(false);
         return;
       }
       setNewEmail("");
-      const payload = result.data as { message?: string | null } | null | undefined;
-      const updatedImmediately = payload?.message === "Email updated";
-      setEmailNotice(
-        updatedImmediately
-          ? t("account.changeEmailUpdated")
-          : t("account.changeEmailConfirmationSent"),
-      );
+      if (!emailConfigured && !user.emailVerified) {
+        const fresh = await authClient.getSession().catch(() => null);
+        const updatedEmail = fresh?.data?.user?.email?.toLowerCase();
+        setEmailNotice(
+          updatedEmail === trimmed
+            ? t("account.changeEmailUpdated")
+            : t("account.changeEmailUnavailableNoMail"),
+        );
+      } else {
+        setEmailNotice(t("account.changeEmailConfirmationSent"));
+      }
       setEmailPending(false);
       router.refresh();
     } catch {
@@ -208,10 +210,10 @@ export function AccountScreen({
       });
       if (result.error) {
         const code = result.error.code ?? "";
-        if (code === "INVALID_PASSWORD") setPasswordError(t("account.passwordInvalidCurrent"));
+        if (isRateLimitedError(result.error)) setPasswordError(t("auth.tooManyRequests"));
+        else if (code === "INVALID_PASSWORD") setPasswordError(t("account.passwordInvalidCurrent"));
         else if (code === "PASSWORD_TOO_SHORT") setPasswordError(t("auth.passwordTooShort"));
         else if (code === "PASSWORD_TOO_LONG") setPasswordError(t("auth.passwordTooLong"));
-        else if (code === "TOO_MANY_REQUESTS") setPasswordError(t("auth.tooManyRequests"));
         else setPasswordError(t("account.passwordChangeFailed"));
         setPasswordPending(false);
         return;
@@ -274,7 +276,7 @@ export function AccountScreen({
   return (
     <div className="min-h-dvh bg-shell">
       <header className="border-b border-border bg-card">
-        <div className="mx-auto flex max-w-3xl items-center justify-between gap-4 px-5 py-4 sm:px-8">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-8">
           <div className="flex items-center gap-4">
             <Link href={backHref} aria-label={t("auth.ambialHome")}>
               <AmbialLogo width={96} />
@@ -529,7 +531,7 @@ export function AccountScreen({
                         variant="ghost"
                         size="sm"
                         loading={revokingId === item.id}
-                        disabled={revokingOthers}
+                        disabled={revokingOthers || (revokingId !== null && revokingId !== item.id)}
                         onClick={() => handleRevokeSession(item.id)}
                       >
                         {t("account.revokeSession")}
