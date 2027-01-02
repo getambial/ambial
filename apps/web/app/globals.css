@@ -166,8 +166,8 @@
     --ctx-leading-display: 21pt;
   }
   body {
-    background: #ffffff;
-    color: #172128;
+    background: var(--ctx-color-surface);
+    color: var(--ctx-color-text);
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
@@ -190,7 +190,7 @@
 }
 @media (pointer: coarse) {
   :is(button, input, select) {
-    min-height: 44px;
+    min-height: 2.75rem;
   }
 }
 

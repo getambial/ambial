@@ -35,7 +35,7 @@ export function Menu({
           <MenuPrimitive.Popup
             data-slot="menu"
             className={cn(
-              "grid max-h-[var(--available-height)] min-w-[200px] overflow-y-auto rounded-lg border border-border bg-card p-1 text-body text-foreground shadow-overlay outline-none transition-[opacity,transform] duration-150 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 motion-reduce:transition-none",
+              "grid max-h-[var(--available-height)] min-w-50 overflow-y-auto rounded-lg border border-border bg-card p-1 text-body text-foreground shadow-overlay outline-none transition-[opacity,transform] duration-150 data-[ending-style]:scale-95 data-[ending-style]:opacity-0 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 motion-reduce:transition-none",
               matchTriggerWidth && "w-[var(--anchor-width)]",
             )}
           >
