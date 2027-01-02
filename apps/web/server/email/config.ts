@@ -39,11 +39,20 @@ export type ResolvedEmailConfig = ResendEmailConfig | SmtpEmailConfig | Unconfig
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@<>",;\\]+@[^\s@<>",;\\]+\.[^\s@<>",;\\]{2,}$/;
 
-// Rejects CR, LF, NUL and other ASCII control characters to prevent SMTP/MIME header injection.
+// Rejects C0/DEL/C1 controls and Unicode line/paragraph separators to prevent header injection.
+function isControlCharCode(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    code === 0x7f ||
+    (code >= 0x80 && code <= 0x9f) ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
 export function hasHeaderControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (isControlCharCode(value.charCodeAt(i))) return true;
   }
   return false;
 }
@@ -51,8 +60,7 @@ export function hasHeaderControlChars(value: string): boolean {
 export function stripControlChars(value: string): string {
   let out = "";
   for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    out += code <= 0x1f || code === 0x7f ? " " : value[i];
+    out += isControlCharCode(value.charCodeAt(i)) ? " " : value[i];
   }
   return out;
 }
@@ -79,7 +87,7 @@ export function parseFromHeader(raw: string): string | null {
   const address = normalizeEmailAddress(angleMatch[2]);
   if (!displayName || !address || displayName.length > 120) return null;
   if (/["\\]/.test(displayName)) return null;
-  const safeName = /[,;:]/.test(displayName) ? `"${displayName}"` : displayName;
+  const safeName = /[()<>@,;:.[\]]/.test(displayName) ? `"${displayName}"` : displayName;
   return `${safeName} <${address}>`;
 }
 

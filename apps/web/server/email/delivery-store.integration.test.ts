@@ -294,7 +294,7 @@ describe.skipIf(!databaseUrl)("invoice email delivery store (PostgreSQL)", () =>
     const otherHistory = await deliveries.listForInvoice(outsider, otherCompanyId, issued.id);
     expect(otherHistory).toEqual([]);
 
-    // 9. Voided invoices cannot be emailed.
+    // 9. Emailing an invoice before voiding preserves historical delivery after void while blocking new sends.
     const voidDraft = await invoices.createDraft(owner, companyId, draftTerms("Mistake invoice"));
     const voidIssued = await invoices.issue(
       owner,
@@ -303,12 +303,79 @@ describe.skipIf(!databaseUrl)("invoice email delivery store (PostgreSQL)", () =>
       voidDraft.version,
       voidDraft.invoice,
     );
+    const preVoidSend = await deliveries.sendInvoiceDocument(
+      owner,
+      companyId,
+      { invoiceId: voidIssued.id, documentKind: "invoice", recipientEmail: "ap@harbour.test" },
+      { transport: okTransport, baseUrl: "https://books.example.test" },
+    );
+    expect(preVoidSend.delivery.status).toBe("sent");
+
     await invoices.voidInvoice(owner, companyId, voidIssued.id, voidIssued.version, "Duplicate");
     await expect(
       deliveries.sendInvoiceDocument(
         owner,
         companyId,
         { invoiceId: voidIssued.id, documentKind: "invoice", recipientEmail: "ap@harbour.test" },
+        { transport: okTransport, baseUrl: "https://books.example.test" },
+      ),
+    ).rejects.toMatchObject({ code: "validation" });
+    const voidHistory = await deliveries.listForInvoice(owner, companyId, voidIssued.id);
+    expect(voidHistory).toHaveLength(1);
+    expect(voidHistory[0]?.id).toBe(preVoidSend.delivery.id);
+
+    // 10. Concurrent sends cannot bypass the 24-hour rate limit (atomic invoice FOR UPDATE + slot reservation).
+    const raceDraft = await invoices.createDraft(owner, companyId, draftTerms("Concurrency test"));
+    const raceIssued = await invoices.issue(
+      owner,
+      companyId,
+      raceDraft.id,
+      raceDraft.version,
+      raceDraft.invoice,
+    );
+    let raceSentCount = 0;
+    const slowTransport: EmailTransport = {
+      provider: "resend",
+      async send() {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        raceSentCount += 1;
+        return { provider: "resend", messageId: `race_${raceSentCount}` };
+      },
+    };
+    const raceResults = await Promise.allSettled(
+      Array.from({ length: 5 }, () =>
+        deliveries.sendInvoiceDocument(
+          owner,
+          companyId,
+          { invoiceId: raceIssued.id, documentKind: "invoice", recipientEmail: "ap@harbour.test" },
+          { transport: slowTransport, baseUrl: "https://books.example.test", maxPerDay: 2 },
+        ),
+      ),
+    );
+    const fulfilled = raceResults.filter((r) => r.status === "fulfilled");
+    const rejected = raceResults.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(2);
+    expect(rejected).toHaveLength(3);
+    expect(raceSentCount).toBe(2);
+
+    // 11. Untyped/malformed server-action inputs are rejected cleanly.
+    await expect(
+      deliveries.sendInvoiceDocument(
+        owner,
+        companyId,
+        null as unknown as Parameters<typeof deliveries.sendInvoiceDocument>[2],
+        { transport: okTransport },
+      ),
+    ).rejects.toMatchObject({ code: "validation" });
+    await expect(
+      deliveries.sendInvoiceDocument(
+        owner,
+        companyId,
+        {
+          invoiceId: 123 as unknown as string,
+          documentKind: "invoice",
+          recipientEmail: "ap@harbour.test",
+        },
         { transport: okTransport },
       ),
     ).rejects.toMatchObject({ code: "validation" });

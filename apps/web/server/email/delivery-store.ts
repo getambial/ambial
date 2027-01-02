@@ -15,7 +15,12 @@ import { companyReadOnly, companyWrite } from "@/server/company-transaction";
 import { renderCreditNotePdf, renderInvoicePdf } from "@/server/pdf/render";
 import { StoreError } from "@/server/store-error";
 import { type EmailProviderKind, normalizeEmailAddress } from "./config";
-import { normalizeEmailNote, renderCreditNoteEmail, renderInvoiceEmail } from "./invoice-templates";
+import {
+  normalizeEmailNote,
+  renderCreditNoteEmail,
+  renderInvoiceEmail,
+  resolvePublicBaseUrl,
+} from "./invoice-templates";
 import {
   createEmailTransportFromEnv,
   type EmailTransport,
@@ -99,6 +104,7 @@ export function invoiceEmailDeliveryStore(database: Pool) {
            FROM invoice_email_delivery d
            LEFT JOIN "user" u ON u.id = d.sent_by
            WHERE d.company_id = $1 AND d.invoice_id = $2
+             AND d.status IN ('sent', 'failed')
            ORDER BY d.sent_at DESC, d.id DESC
            LIMIT 50`,
           [companyId, invoiceId],
@@ -113,6 +119,12 @@ export function invoiceEmailDeliveryStore(database: Pool) {
       input: SendInvoiceDocumentInput,
       options?: SendInvoiceDocumentOptions,
     ): Promise<SendInvoiceDocumentOutcome> {
+      if (!input || typeof input !== "object") {
+        throw new InvoiceEmailError("validation", "Enter valid email details.");
+      }
+      if (typeof input.invoiceId !== "string" || !input.invoiceId.trim()) {
+        throw new InvoiceEmailError("validation", t("server.invoiceUnavailable"));
+      }
       if (input.documentKind !== "invoice" && input.documentKind !== "credit_note") {
         throw new InvoiceEmailError("validation", "Choose an invoice or credit note to send.");
       }
@@ -138,26 +150,63 @@ export function invoiceEmailDeliveryStore(database: Pool) {
         );
       }
 
-      let transport: EmailTransport;
-      try {
-        transport = options?.transport ?? createEmailTransportFromEnv();
-      } catch (error) {
-        if (error instanceof EmailTransportError) {
-          throw new InvoiceEmailError("validation", error.message);
-        }
-        throw error;
-      }
-
       const maxPerDay = options?.maxPerDay ?? DEFAULT_MAX_EMAILS_PER_INVOICE_PER_DAY;
+      const invoiceId = input.invoiceId.trim();
 
-      // Phase 1: Verify membership, role permission, document state, and rate limit inside a short transaction.
+      // Phase 1: Inside a short transaction following the established lock hierarchy
+      // (company_member FOR SHARE -> company FOR SHARE -> invoice FOR UPDATE), verify
+      // membership/permission, validate email configuration and base URL, check document state
+      // and 24h rate limit, and reserve a 'pending' delivery slot so concurrent sends cannot
+      // bypass the rate limit.
       const prepared = await write(userId, companyId, "invoices.write", async (client) => {
+        let transport: EmailTransport;
+        try {
+          transport = options?.transport ?? createEmailTransportFromEnv();
+        } catch (error) {
+          if (error instanceof EmailTransportError) {
+            throw new InvoiceEmailError("validation", error.message);
+          }
+          throw error;
+        }
+
+        let publicBaseUrl: string;
+        try {
+          publicBaseUrl = resolvePublicBaseUrl(options?.baseUrl);
+        } catch (error) {
+          throw new InvoiceEmailError(
+            "validation",
+            error instanceof Error ? error.message : "AMBIAL_URL is invalid.",
+          );
+        }
+
+        // Lock invoice row first (consistent with invoice-store.ts lock ordering) so parallel
+        // send attempts serialise on the rate-limit count and slot reservation.
         const invResult = await client.query<{
           id: string;
           number: string | null;
           share_token: string | null;
           currency: Currency;
           terms: Invoice;
+        }>(
+          `SELECT id, number, share_token, currency, terms
+           FROM invoice
+           WHERE company_id = $1 AND id = $2
+           FOR UPDATE`,
+          [companyId, invoiceId],
+        );
+
+        const inv = invResult.rows[0];
+        if (!inv) {
+          throw new InvoiceEmailError("not-found", t("server.invoiceUnavailable"));
+        }
+        if (!inv.number || !inv.share_token) {
+          throw new InvoiceEmailError(
+            "validation",
+            "Issue the invoice before sending it by email.",
+          );
+        }
+
+        const metaResult = await client.query<{
           company_name: string;
           is_voided: boolean;
           cn_id: string | null;
@@ -168,33 +217,26 @@ export function invoiceEmailDeliveryStore(database: Pool) {
           cn_currency: Currency | null;
           cn_terms: Invoice | null;
         }>(
-          `SELECT i.id, i.number, i.share_token, i.currency, i.terms, c.name AS company_name,
+          `SELECT c.name AS company_name,
                   EXISTS (
                     SELECT 1 FROM invoice_void v
-                    WHERE v.company_id = i.company_id AND v.invoice_id = i.id
+                    WHERE v.company_id = $1 AND v.invoice_id = $2
                   ) AS is_voided,
                   cn.id AS cn_id, cn.number AS cn_number, cn.share_token AS cn_share_token,
                   cn.issue_date::text AS cn_issue_date, cn.reason AS cn_reason,
                   cn.currency AS cn_currency, cn.terms AS cn_terms
-           FROM invoice i
-           JOIN company c ON c.id = i.company_id
+           FROM company c
            LEFT JOIN invoice_credit_note cn
-             ON cn.company_id = i.company_id AND cn.invoice_id = i.id
-           WHERE i.company_id = $1 AND i.id = $2`,
-          [companyId, input.invoiceId],
+             ON cn.company_id = c.id AND cn.invoice_id = $2
+           WHERE c.id = $1`,
+          [companyId, inv.id],
         );
 
-        const row = invResult.rows[0];
-        if (!row) {
-          throw new InvoiceEmailError("not-found", t("server.invoiceUnavailable"));
+        const meta = metaResult.rows[0];
+        if (!meta) {
+          throw new InvoiceEmailError("not-found", t("server.companyUnavailable"));
         }
-        if (!row.number || !row.share_token) {
-          throw new InvoiceEmailError(
-            "validation",
-            "Issue the invoice before sending it by email.",
-          );
-        }
-        if (row.is_voided) {
+        if (meta.is_voided) {
           throw new InvoiceEmailError("validation", "Voided invoices cannot be sent by email.");
         }
 
@@ -203,7 +245,7 @@ export function invoiceEmailDeliveryStore(database: Pool) {
            FROM invoice_email_delivery
            WHERE company_id = $1 AND invoice_id = $2
              AND sent_at >= CURRENT_TIMESTAMP - interval '24 hours'`,
-          [companyId, row.id],
+          [companyId, inv.id],
         );
         if (Number(recentResult.rows[0]?.count ?? "0") >= maxPerDay) {
           throw new InvoiceEmailError(
@@ -212,85 +254,120 @@ export function invoiceEmailDeliveryStore(database: Pool) {
           );
         }
 
+        const deliveryId = randomUUID();
+
         if (input.documentKind === "credit_note") {
-          if (!row.cn_id || !row.cn_number || !row.cn_share_token || !row.cn_terms) {
+          if (!meta.cn_id || !meta.cn_number || !meta.cn_share_token || !meta.cn_terms) {
             throw new InvoiceEmailError(
               "validation",
               "Issue a credit note before sending it by email.",
             );
           }
-          const hydratedCnTerms: Invoice = row.cn_terms.currency
-            ? row.cn_terms
-            : { ...row.cn_terms, currency: row.cn_currency ?? row.currency };
+          const hydratedCnTerms: Invoice = meta.cn_terms.currency
+            ? meta.cn_terms
+            : { ...meta.cn_terms, currency: meta.cn_currency ?? inv.currency };
           const creditNote: PublicCreditNote = {
-            number: row.cn_number,
-            originalInvoiceNumber: row.number,
+            number: meta.cn_number,
+            originalInvoiceNumber: inv.number,
             originalIssueDate: hydratedCnTerms.issueDate,
-            issueDate: row.cn_issue_date ?? hydratedCnTerms.issueDate,
-            reason: row.cn_reason ?? "",
+            issueDate: meta.cn_issue_date ?? hydratedCnTerms.issueDate,
+            reason: meta.cn_reason ?? "",
             invoice: hydratedCnTerms,
-            companyName: row.company_name,
+            companyName: meta.company_name,
           };
+          const rendered = renderCreditNoteEmail({
+            creditNote,
+            shareToken: meta.cn_share_token,
+            note,
+            baseUrl: publicBaseUrl,
+          });
+          await client.query(
+            `INSERT INTO invoice_email_delivery (
+               id, company_id, invoice_id, credit_note_id, document_kind, document_number,
+               recipient_email, subject, message_note, status, provider, sent_by
+             )
+             VALUES ($1, $2, $3, $4, 'credit_note', $5, $6, $7, $8, 'pending', $9, $10)`,
+            [
+              deliveryId,
+              companyId,
+              inv.id,
+              meta.cn_id,
+              meta.cn_number,
+              recipientEmail,
+              rendered.subject,
+              note,
+              transport.provider,
+              userId,
+            ],
+          );
           return {
             kind: "credit_note" as const,
-            invoiceId: row.id,
-            creditNoteId: row.cn_id,
-            documentNumber: row.cn_number,
-            shareToken: row.cn_share_token,
+            deliveryId,
+            transport,
+            rendered,
             creditNote,
           };
         }
 
-        const hydratedTerms: Invoice = row.terms.currency
-          ? row.terms
-          : { ...row.terms, currency: row.currency };
+        const hydratedTerms: Invoice = inv.terms.currency
+          ? inv.terms
+          : { ...inv.terms, currency: inv.currency };
         const issuedInvoice: IssuedInvoice = {
-          number: row.number,
+          number: inv.number,
           invoice: hydratedTerms,
-          companyName: row.company_name,
+          companyName: meta.company_name,
         };
+        const rendered = renderInvoiceEmail({
+          document: issuedInvoice,
+          shareToken: inv.share_token,
+          note,
+          baseUrl: publicBaseUrl,
+        });
+        await client.query(
+          `INSERT INTO invoice_email_delivery (
+             id, company_id, invoice_id, credit_note_id, document_kind, document_number,
+             recipient_email, subject, message_note, status, provider, sent_by
+           )
+           VALUES ($1, $2, $3, NULL, 'invoice', $4, $5, $6, $7, 'pending', $8, $9)`,
+          [
+            deliveryId,
+            companyId,
+            inv.id,
+            inv.number,
+            recipientEmail,
+            rendered.subject,
+            note,
+            transport.provider,
+            userId,
+          ],
+        );
         return {
           kind: "invoice" as const,
-          invoiceId: row.id,
-          creditNoteId: null,
-          documentNumber: row.number,
-          shareToken: row.share_token,
+          deliveryId,
+          transport,
+          rendered,
           issuedInvoice,
         };
       });
 
-      // Phase 2: Render PDF + email and transmit outside the DB transaction so no DB connection/locks are held during network I/O.
-      const pdf =
-        prepared.kind === "credit_note"
-          ? await renderCreditNotePdf(prepared.creditNote)
-          : await renderInvoicePdf(prepared.issuedInvoice);
-
-      const rendered =
-        prepared.kind === "credit_note"
-          ? renderCreditNoteEmail({
-              creditNote: prepared.creditNote,
-              shareToken: prepared.shareToken,
-              note,
-              baseUrl: options?.baseUrl,
-            })
-          : renderInvoiceEmail({
-              document: prepared.issuedInvoice,
-              shareToken: prepared.shareToken,
-              note,
-              baseUrl: options?.baseUrl,
-            });
-
+      // Phase 2: Render PDF and transmit outside the DB transaction so no DB connection or lock is
+      // held during PDF rendering or network I/O. Any error finalises the reserved row as 'failed'.
       let status: "sent" | "failed" = "sent";
       let providerMessageId: string | null = null;
       let errorMessage: string | null = null;
 
       try {
-        const result = await transport.send({
+        const pdf =
+          prepared.kind === "credit_note"
+            ? await renderCreditNotePdf(prepared.creditNote)
+            : await renderInvoicePdf(prepared.issuedInvoice);
+
+        const result = await prepared.transport.send({
           to: recipientEmail,
-          replyTo: rendered.replyTo,
-          subject: rendered.subject,
-          html: rendered.html,
-          text: rendered.text,
+          replyTo: prepared.rendered.replyTo,
+          subject: prepared.rendered.subject,
+          html: prepared.rendered.html,
+          text: prepared.rendered.text,
           attachments: [
             {
               filename: pdf.filename,
@@ -305,46 +382,30 @@ export function invoiceEmailDeliveryStore(database: Pool) {
         errorMessage = sanitizeProviderError(error);
       }
 
-      // Phase 3: Always record the delivery audit trail once Phase 1 authorised the send and Phase 2 attempted transmission.
-      const deliveryId = randomUUID();
-      const inserted = await database.query<DeliveryRow>(
-        `WITH inserted AS (
-           INSERT INTO invoice_email_delivery (
-             id, company_id, invoice_id, credit_note_id, document_kind, document_number,
-             recipient_email, subject, message_note, status, provider, provider_message_id,
-             error_message, sent_by
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+      // Phase 3: Finalise the reserved audit row with the actual delivery outcome.
+      const updated = await database.query<DeliveryRow>(
+        `WITH finalised AS (
+           UPDATE invoice_email_delivery
+           SET status = $2,
+               provider_message_id = $3,
+               error_message = $4,
+               sent_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND company_id = $5
            RETURNING *
          )
          SELECT d.id, d.invoice_id, d.credit_note_id, d.document_kind, d.document_number,
                 d.recipient_email, d.subject, d.message_note, d.status, d.provider,
                 d.error_message, coalesce(u.name, '') AS sent_by_name, d.sent_at
-         FROM inserted d
+         FROM finalised d
          LEFT JOIN "user" u ON u.id = d.sent_by`,
-        [
-          deliveryId,
-          companyId,
-          prepared.invoiceId,
-          prepared.creditNoteId,
-          prepared.kind,
-          prepared.documentNumber,
-          recipientEmail,
-          rendered.subject,
-          note,
-          status,
-          transport.provider,
-          providerMessageId,
-          errorMessage,
-          userId,
-        ],
+        [prepared.deliveryId, status, providerMessageId, errorMessage, companyId],
       );
 
-      const insertedRow = inserted.rows[0];
-      if (!insertedRow) {
+      const updatedRow = updated.rows[0];
+      if (!updatedRow) {
         throw new InvoiceEmailError("not-found", "Could not record email delivery.");
       }
-      const delivery = toDeliveryRecord(insertedRow);
+      const delivery = toDeliveryRecord(updatedRow);
       return errorMessage ? { delivery, error: errorMessage } : { delivery };
     },
   };

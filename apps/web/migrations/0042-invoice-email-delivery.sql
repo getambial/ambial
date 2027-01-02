@@ -13,7 +13,7 @@ CREATE TABLE invoice_email_delivery (
   recipient_email text NOT NULL CHECK (btrim(recipient_email) <> '' AND length(recipient_email) <= 320),
   subject text NOT NULL CHECK (btrim(subject) <> '' AND length(subject) <= 300),
   message_note text CHECK (message_note IS NULL OR length(message_note) <= 2000),
-  status text NOT NULL CHECK (status IN ('sent', 'failed')),
+  status text NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
   provider text NOT NULL CHECK (provider IN ('smtp', 'resend')),
   provider_message_id text,
   error_message text CHECK (error_message IS NULL OR length(error_message) <= 1000),
@@ -30,4 +30,4 @@ CREATE TABLE invoice_email_delivery (
 );
 
 CREATE INDEX invoice_email_delivery_invoice_idx
-  ON invoice_email_delivery (company_id, invoice_id, sent_at DESC, id);
+  ON invoice_email_delivery (company_id, invoice_id, sent_at DESC, id DESC);

@@ -243,6 +243,7 @@ export default {
   sendingEmail: "Sending email…",
   invoiceEmailSent: "Invoice sent to {email}.",
   creditNoteEmailSent: "Credit note sent to {email}.",
+  emailCouldNotBeSent: "Email could not be sent",
   emailSendFailed: "The email could not be sent. Please try again.",
   emailRecipientInvalid: "Enter a valid recipient email address.",
   emailNoteTooLong: "Personal note must be 2,000 characters or fewer.",

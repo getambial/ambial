@@ -44,17 +44,39 @@ export function normalizeEmailNote(raw?: string | null): string | null {
   return normalized;
 }
 
-export function buildPublicDocumentUrl(
-  pathname: string,
+export function resolvePublicBaseUrl(
   baseUrl: string | undefined = process.env.AMBIAL_URL,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
 ): string {
-  const fallback = "http://localhost:3000";
-  const candidate = baseUrl?.trim() || fallback;
-  const parsed = new URL(candidate);
+  const trimmed = baseUrl?.trim();
+  if (!trimmed) {
+    if (nodeEnv === "production") {
+      throw new Error("AMBIAL_URL must be configured before sending document emails.");
+    }
+    return "http://localhost:3000";
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("AMBIAL_URL must be a valid http or https URL.");
+  }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("AMBIAL_URL must use http or https.");
   }
-  return new URL(pathname, parsed).href;
+  if (parsed.username || parsed.password) {
+    throw new Error("AMBIAL_URL must not contain credentials.");
+  }
+  return parsed.origin;
+}
+
+export function buildPublicDocumentUrl(
+  pathname: string,
+  baseUrl: string | undefined = process.env.AMBIAL_URL,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): string {
+  const origin = resolvePublicBaseUrl(baseUrl, nodeEnv);
+  return new URL(pathname, origin).href;
 }
 
 function emailLayout(content: string, sellerName: string): string {
@@ -196,6 +218,7 @@ export function renderCreditNoteEmail({
   const formattedIssueDate = formatDate(issueDate);
   const publicUrl = buildPublicDocumentUrl(publicCreditNotePath(shareToken), baseUrl);
   const cleanNote = normalizeEmailNote(note);
+  const cleanReason = reason ? singleLine(reason) : "";
   const replyTo = invoice.seller?.email
     ? (normalizeEmailAddress(invoice.seller.email) ?? undefined)
     : undefined;
@@ -211,7 +234,7 @@ export function renderCreditNoteEmail({
       <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin:22px 0 0;border-top:1px solid #e3e8eb;border-bottom:1px solid #e3e8eb;padding:12px 0;">
         ${detailRow("Credit note date", formattedIssueDate)}
         ${detailRow("Original invoice", originalInvoiceNumber)}
-        ${reason ? detailRow("Reason", singleLine(reason)) : ""}
+        ${cleanReason ? detailRow("Reason", cleanReason) : ""}
         ${detailRow("Total credit", formattedTotal, true)}
       </table>
       ${ctaButton("View credit note", publicUrl)}
@@ -231,7 +254,7 @@ export function renderCreditNoteEmail({
     "",
     `Credit note date: ${formattedIssueDate}`,
     `Original invoice: ${originalInvoiceNumber}`,
-    ...(reason ? [`Reason: ${singleLine(reason)}`] : []),
+    ...(cleanReason ? [`Reason: ${cleanReason}`] : []),
     `Total credit: ${formattedTotal}`,
     "",
     `View credit note: ${publicUrl}`,

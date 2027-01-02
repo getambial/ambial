@@ -142,10 +142,23 @@ export function InvoiceDetail({
     documentKind: InvoiceEmailDocumentKind;
     documentNumber: string;
   } | null>(null);
+  const canSendEmailNow = Boolean(
+    canWriteInvoices &&
+      record &&
+      !voided &&
+      shareToken &&
+      actions.sendEmail &&
+      emailTarget &&
+      (emailTarget.documentKind === "credit_note" ? Boolean(creditNote) : Boolean(record.number)),
+  );
 
   useEffect(() => {
     setDeliveries(emailDeliveries);
   }, [emailDeliveries]);
+
+  useEffect(() => {
+    if (emailTarget && !canSendEmailNow) setEmailTarget(null);
+  }, [emailTarget, canSendEmailNow]);
   const [voidPending, setVoidPending] = useState(false);
   const [creditTarget, setCreditTarget] = useState<{ id: string; version: number } | null>(null);
   const [creditDate, setCreditDate] = useState(defaultCreditDate);
@@ -933,7 +946,7 @@ export function InvoiceDetail({
           </div>
         </Dialog>
       ) : null}
-      {emailTarget && record && actions.sendEmail ? (
+      {canSendEmailNow && emailTarget && record && actions.sendEmail ? (
         <SendInvoiceEmailDialog
           key={`${emailTarget.documentKind}-${emailTarget.documentNumber}`}
           companyName={companyName}

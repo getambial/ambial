@@ -113,7 +113,7 @@ export function SendInvoiceEmailDialog({
           </Feedback>
         ) : null}
         {error ? (
-          <Feedback tone="danger" title={t("invoices.checkTheInvoice")}>
+          <Feedback tone="danger" title={t("invoices.emailCouldNotBeSent")}>
             <p>{error}</p>
           </Feedback>
         ) : null}
