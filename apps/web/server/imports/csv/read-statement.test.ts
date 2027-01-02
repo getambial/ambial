@@ -2214,8 +2214,18 @@ describe("readGenericBankCsv", () => {
       expect(inspectBankCsv(fxToGbpCsv).suggested.amountColumn).toBeUndefined();
     }
 
-    // Genuine direction-indicator suffixes must block both split and signed contradictions
-    for (const suffix of ["Sign", "D/C", "Flag", "DR/CR", "Debit/Credit", "In/Out"]) {
+    // Genuine direction-indicator suffixes (bare or qualified) must block both split and signed contradictions
+    for (const suffix of [
+      "Sign",
+      "D/C",
+      "D/C (in GBP)",
+      "D/C Code",
+      "D/C Type",
+      "Flag",
+      "DR/CR",
+      "Debit/Credit",
+      "In/Out",
+    ]) {
       const dirHdr = `Amount After Fees ${suffix}`;
       const splitAfterFeesDir = [
         `Date,Description,Debit (GBP),Credit (GBP),${dirHdr}`,

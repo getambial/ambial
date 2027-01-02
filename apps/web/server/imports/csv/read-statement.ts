@@ -728,21 +728,25 @@ function effectiveAmountTokens(header: string): string[] {
       FEE_QUALIFIER_PREPOSITIONS.has(tok) || (tok === "of" && (prev === "net" || prev === "gross"));
     if (!startsQualifierClause) continue;
     const trailingTokens = tokens.slice(i + 1);
-    const trailingContent = trailingTokens.filter(
-      (t) => !(t.length === 3 && isIsoCurrencyCode(t.toUpperCase())),
-    );
-    const lastTwoKey =
-      trailingContent.length >= 2
-        ? `${trailingContent.at(-2) ?? ""}:${trailingContent.at(-1) ?? ""}`
-        : "";
-    // Preserve genuine direction-indicator suffixes (e.g. "Amount After Fees Sign",
-    // "Amount After Fees Flag", "Amount After Fees D/C", "Amount After Fees DR/CR",
-    // "Amount After Fees Debit/Credit", "Amount After Fees In/Out").
+    // Preserve genuine direction-indicator suffixes anywhere in the trailing clause (e.g.
+    // "Amount After Fees Sign", "Amount After Fees Flag", "Amount After Fees D/C (in GBP)",
+    // "Amount After Fees D/C Code", "Amount After Fees D/C Type", "Amount After Fees DR/CR",
+    // "Amount After Fees Debit/Credit", "Amount After Fees In/Out"), while allowing payment
+    // instrument modifiers like "Debit/Credit Card Fees".
+    let hasTrailingDirectionPair = false;
+    for (let j = 0; j + 1 < trailingTokens.length; j += 1) {
+      const pairKey = `${trailingTokens[j] ?? ""}:${trailingTokens[j + 1] ?? ""}`;
+      if (!TRAILING_DIRECTION_PAIR_KEYS.has(pairKey)) continue;
+      const afterPair = trailingTokens[j + 2] ?? "";
+      if (afterPair === "card" || afterPair === "cards") continue;
+      hasTrailingDirectionPair = true;
+      break;
+    }
     const hasTrailingDirectionIndicator =
-      trailingContent.some(
+      trailingTokens.some(
         (t) =>
           DIRECTION_INDICATOR_STANDALONE_TOKENS.has(t) || DIRECTION_INDICATOR_NOUN_TOKENS.has(t),
-      ) || TRAILING_DIRECTION_PAIR_KEYS.has(lastTwoKey);
+      ) || hasTrailingDirectionPair;
     if (hasTrailingDirectionIndicator) continue;
     // Find the last semantic head token in the trailing clause (ignoring trailing currency codes
     // and currency prepositions like "in GBP", "to GBP", "to £", "into EUR").
