@@ -660,18 +660,6 @@ function isPrepositionalCurrencyIn(
   return false;
 }
 
-function hasStandaloneLetterQualifier(header: string, letter: "d" | "c"): boolean {
-  // Strip currency symbols (e.g. "C$", "US$") and French/elided contractions ("Date d'opération")
-  // before checking standalone D/C tokens.
-  const cleaned = stripHeaderCurrencySymbols(header).replace(/\b[dc]['’]/gi, " ");
-  return tokenizeHeader(cleaned).includes(letter);
-}
-
-function hasOutDirectionPhrase(header: string): boolean {
-  const tokens = tokenizeHeader(header);
-  return tokens[0] === "out" || DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b));
-}
-
 const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
   "amount",
   "amt",
@@ -690,13 +678,14 @@ const CONVERSION_HEAD_NOUNS = new Set([
   "revaluation",
 ]);
 
+const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
+
 /**
  * Strips trailing prepositional adjustment clauses on a primary transaction-amount header
- * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Discount (GBP)",
- * "Net Amount After Interest (GBP)", "Net Amount After Currency Conversion Fees (GBP)") so
- * adjustment nouns ("fees", "discount", "interest", "credit card", "debit card") are not
- * misread as standalone ancillary columns or transaction direction, while preserving pure
- * FX-conversion headers ("Amount After FX Conversion (GBP)").
+ * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Debit/Credit Card Fees (GBP)",
+ * "Net Amount After Cash-Out Fees (GBP)", "Net Amount After Discount (GBP)") so adjustment nouns
+ * are not misread as standalone ancillary columns, direction phrases, or direction indicators,
+ * while preserving pure FX-conversion headers ("Amount After FX Conversion to GBP").
  */
 function effectiveAmountTokens(header: string): string[] {
   const tokens = tokenizeHeader(header);
@@ -711,12 +700,12 @@ function effectiveAmountTokens(header: string): string[] {
     if (!startsQualifierClause) continue;
     const trailingTokens = tokens.slice(i + 1);
     // Find the last semantic head token in the trailing clause (ignoring trailing currency codes
-    // and prepositional currency markers like "in GBP").
+    // and currency prepositions like "in GBP", "to GBP", "into EUR").
     let headTok = "";
     for (let j = trailingTokens.length - 1; j >= 0; j -= 1) {
       const candidate = trailingTokens[j] ?? "";
       if (candidate.length === 3 && isIsoCurrencyCode(candidate.toUpperCase())) continue;
-      if (candidate === "in" && j + 1 < trailingTokens.length) continue;
+      if (CURRENCY_CLAUSE_PREPOSITIONS.has(candidate) && j + 1 < trailingTokens.length) continue;
       headTok = candidate;
       break;
     }
@@ -725,6 +714,18 @@ function effectiveAmountTokens(header: string): string[] {
     }
   }
   return tokens;
+}
+
+function hasStandaloneLetterQualifier(header: string, letter: "d" | "c"): boolean {
+  // Strip currency symbols (e.g. "C$", "US$"), French/elided contractions ("Date d'opération"),
+  // and trailing adjustment clauses before checking standalone D/C tokens.
+  const cleaned = stripHeaderCurrencySymbols(header).replace(/\b[dc]['’]/gi, " ");
+  return effectiveAmountTokens(cleaned).includes(letter);
+}
+
+function hasOutDirectionPhrase(header: string): boolean {
+  const tokens = effectiveAmountTokens(header);
+  return tokens[0] === "out" || DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b));
 }
 
 function hasDebitQualifier(header: string): boolean {
@@ -764,7 +765,7 @@ function hasAncillaryNonAmountToken(header: string): boolean {
 
 function isDirectionIndicatorHeader(header: string): boolean {
   if (/^[+-]\s*\/\s*[+-]$/.test(header.trim())) return true;
-  const tokens = tokenizeHeader(header);
+  const tokens = effectiveAmountTokens(header);
   if (tokens.length === 0) return false;
   const compact = tokens.join("");
   if (COMPACT_DIRECTION_INDICATOR_PATTERN.test(compact)) return true;

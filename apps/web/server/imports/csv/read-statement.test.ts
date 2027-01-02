@@ -2172,6 +2172,9 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Account Maintenance Fees",
       "Net Amount After Credit Card Fees (GBP)",
       "Net Amount After Debit Card Fees (GBP)",
+      "Net Amount After Debit/Credit Card Fees (GBP)",
+      "Net Amount After Cash-Out Fees (GBP)",
+      "Net Amount After Fees Paid Out (GBP)",
       "Net Amount After Discount (GBP)",
       "Net Amount After Interest (GBP)",
       "Net Amount After Rebates (GBP)",
@@ -2181,7 +2184,28 @@ describe("readGenericBankCsv", () => {
         "2026-03-01,Customer payment,100,97",
       ].join("\n");
       expect(inspectBankCsv(descFeeCsv).suggested.amountColumn).toBeUndefined();
+      // Manual selection of the net column must also succeed authoritatively
+      expect(
+        readGenericBankCsv(descFeeCsv, {
+          accountName: "Manual Net",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: netHdr,
+        })[0]?.amount,
+      ).toEqual({ currency: "GBP", minorUnits: 9700n });
     }
+
+    // Pure FX conversion headers with destination currency prepositions ("to GBP") remain excluded
+    const fxToGbpCsv = [
+      "Date,Description,Original Amount (EUR),Amount After FX Conversion to GBP",
+      "2026-03-01,Purchase,100,84",
+    ].join("\n");
+    expect(inspectBankCsv(fxToGbpCsv).suggested.amountColumn).toBeUndefined();
 
     // Negative zero (-0.00) must NOT satisfy negative-sign evidence alongside a blank D/C column
     const negZeroDirCsv = [
