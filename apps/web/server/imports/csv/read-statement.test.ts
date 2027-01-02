@@ -2436,7 +2436,7 @@ describe("readGenericBankCsv", () => {
       ).toThrow();
     }
 
-    for (const moneyCell of ["£1", "£1.00", "£0", "£0.00", "97"]) {
+    for (const moneyCell of ["£1", "£1.00", "£0", "£0.00", "97", "0.00", "(97.00)", "-1"]) {
       const placeholderMoneyCsv = [
         "Date,Description,Amount (GBP),Net Amount After Debit/Credit Fees (GBP)",
         "2026-03-01,Purchase,12,-",
@@ -2456,6 +2456,33 @@ describe("readGenericBankCsv", () => {
         }).map((row) => row.amount.minorUnits),
       ).toEqual([1300n, 1200n]);
     }
+
+    // Split "Amount Out (in GBP)" / "Amount In (in GBP)" must not mistake prepositional "in GBP"
+    // for an In/Out direction indicator
+    const outInCurrencySplitCsv = [
+      "Date,Description,Amount Out (in GBP),Amount In (in GBP)",
+      "2026-03-01,Supplier,12.50,0",
+    ].join("\n");
+    expect(inspectBankCsv(outInCurrencySplitCsv).suggested).toMatchObject({
+      amountMode: "split",
+      debitColumn: "Amount Out (in GBP)",
+      creditColumn: "Amount In (in GBP)",
+      currency: "GBP",
+    });
+    expect(
+      readGenericBankCsv(outInCurrencySplitCsv, {
+        accountName: "Out In Currency Split",
+        currency: "GBP",
+        delimiter: ",",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Amount Out (in GBP)",
+        creditColumn: "Amount In (in GBP)",
+      })[0]?.amount,
+    ).toEqual({ currency: "GBP", minorUnits: -1250n });
 
     // Negative zero (-0.00) must NOT satisfy negative-sign evidence alongside a blank D/C column
     const negZeroDirCsv = [
