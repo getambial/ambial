@@ -349,141 +349,29 @@ const UNAMBIGUOUS_SYMBOL_CURRENCY: Readonly<Record<string, Currency>> = {
   "₫": "VND",
 };
 
-function stripHeaderCurrencySymbols(header: string, replacement = " "): string {
+function stripHeaderCurrencySymbols(header: string): string {
   const normalized = header.normalize("NFKC");
   return normalized.replace(
     /([\p{L}\p{M}]+)?(\p{Sc})/gu,
     (_match, rawPrefix: string | undefined) => {
-      if (!rawPrefix) return replacement;
+      if (!rawPrefix) return " ";
       if (KNOWN_SYMBOL_ADJACENT_HEADER_WORDS.has(rawPrefix.toLowerCase())) {
         // Preserve header words adjacent to a symbol (e.g. "Amount€" -> "Amount").
-        return `${rawPrefix}${replacement}`;
+        return `${rawPrefix} `;
       }
       // Strip compound currency prefixes (e.g. "C$", "US$", "S$", "E£") so they never leak as
       // standalone direction tokens like "c" or "s" during header tokenisation.
-      return replacement;
+      return " ";
     },
   );
 }
 
-interface StructuredHeaderToken {
-  token: string;
-  segment: number;
-  depth: number;
-  parenGroup: number;
-  hyphenated: boolean;
-  afterCoordinator: boolean;
-}
-
-const WORD_CHAR_PATTERN = /[\p{L}\p{N}]/u;
-
-const CURRENCY_BOUNDARY_SENTINEL = "\u001f";
-
-function tokenizeHeaderWithStructure(header: string): StructuredHeaderToken[] {
-  // Replace currency symbols with a sentinel so currency boundaries ("in £", "in €", "in US$")
-  // always split phrase segments even after compound currency prefixes are stripped.
-  const prepared = stripHeaderCurrencySymbols(header, ` ${CURRENCY_BOUNDARY_SENTINEL} `)
-    .replace(/([a-z\u00e0-\u00ff])([A-Z\u00c0-\u00de])/g, "$1 $2")
-    .toLowerCase();
-  const items: StructuredHeaderToken[] = [];
-  let segment = 0;
-  let depth = 0;
-  let nextParenGroup = 0;
-  const parenGroupStack: number[] = [0];
-  let pendingCoordinator = false;
-  let pos = 0;
-
-  while (pos < prepared.length) {
-    const ch = prepared[pos] ?? "";
-    if (WORD_CHAR_PATTERN.test(ch)) {
-      const start = pos;
-      while (pos < prepared.length && WORD_CHAR_PATTERN.test(prepared[pos] ?? "")) {
-        pos += 1;
-      }
-      const end = pos;
-      const token = prepared.slice(start, end);
-      const prevChar = start > 0 ? (prepared[start - 1] ?? "") : "";
-      const prevPrevChar = start > 1 ? (prepared[start - 2] ?? "") : "";
-      const nextChar = end < prepared.length ? (prepared[end] ?? "") : "";
-      const nextNextChar = end + 1 < prepared.length ? (prepared[end + 1] ?? "") : "";
-      const hyphenated =
-        (prevChar === "-" && WORD_CHAR_PATTERN.test(prevPrevChar)) ||
-        (nextChar === "-" && WORD_CHAR_PATTERN.test(nextNextChar));
-      items.push({
-        token,
-        segment,
-        depth,
-        parenGroup: parenGroupStack[parenGroupStack.length - 1] ?? 0,
-        hyphenated,
-        afterCoordinator: pendingCoordinator,
-      });
-      pendingCoordinator = false;
-      continue;
-    }
-
-    if (ch === CURRENCY_BOUNDARY_SENTINEL) {
-      segment += 1;
-      pendingCoordinator = false;
-      pos += 1;
-      continue;
-    }
-    if (ch === "(" || ch === "[") {
-      depth += 1;
-      nextParenGroup += 1;
-      parenGroupStack.push(nextParenGroup);
-      pos += 1;
-      continue;
-    }
-    if (ch === ")" || ch === "]") {
-      depth = Math.max(0, depth - 1);
-      if (parenGroupStack.length > 1) parenGroupStack.pop();
-      pos += 1;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      pos += 1;
-      continue;
-    }
-    if (ch === "&") {
-      pendingCoordinator = true;
-      pos += 1;
-      continue;
-    }
-    const prevChar = pos > 0 ? (prepared[pos - 1] ?? "") : "";
-    const nextChar = pos + 1 < prepared.length ? (prepared[pos + 1] ?? "") : "";
-    let isIntraWordJoiner =
-      ch === "_" ||
-      ((ch === "-" || ch === "/" || ch === "'" || ch === "’") &&
-        WORD_CHAR_PATTERN.test(prevChar) &&
-        WORD_CHAR_PATTERN.test(nextChar));
-    // Keep spaced direction pairs such as "Debit / Credit" or "D / C" in the same phrase segment
-    // while still splitting clause separators such as "D/C / VAT inclusive".
-    if (!isIntraWordJoiner && ch === "/") {
-      const prevTok = items[items.length - 1]?.token ?? "";
-      let nextPos = pos + 1;
-      while (nextPos < prepared.length && /\s/.test(prepared[nextPos] ?? "")) {
-        nextPos += 1;
-      }
-      const nextWordStart = nextPos;
-      while (nextPos < prepared.length && WORD_CHAR_PATTERN.test(prepared[nextPos] ?? "")) {
-        nextPos += 1;
-      }
-      const nextWord = prepared.slice(nextWordStart, nextPos);
-      if (prevTok && nextWord && TRAILING_DIRECTION_PAIR_KEYS.has(`${prevTok}:${nextWord}`)) {
-        isIntraWordJoiner = true;
-      }
-    }
-    if (!isIntraWordJoiner && depth === 0) {
-      segment += 1;
-      pendingCoordinator = false;
-    }
-    pos += 1;
-  }
-  return items;
-}
-
 function tokenizeHeader(header: string): string[] {
-  return tokenizeHeaderWithStructure(header).map((item) => item.token);
+  return stripHeaderCurrencySymbols(header)
+    .replace(/([a-z\u00e0-\u00ff])([A-Z\u00c0-\u00de])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
 }
 
 function hasAdjacentTokenPair(tokens: readonly string[], first: string, second: string): boolean {
@@ -763,15 +651,24 @@ function isPrepositionalCurrencyIn(
   tokens: readonly string[],
   inIdx: number,
 ): boolean {
-  const nextTok = tokens[inIdx + 1];
-  if (nextTok?.length !== 3 || !isIsoCurrencyCode(nextTok.toUpperCase())) {
-    return false;
+  if (tokens[inIdx] !== "in") return false;
+  let occurrence = 0;
+  for (let i = 0; i < inIdx; i += 1) {
+    if (tokens[i] === "in") occurrence += 1;
   }
-  const normalized = stripHeaderCurrencySymbols(header);
-  for (const match of normalized.matchAll(/(?:^|[\s(])in\s+([A-Za-z]{3})(?=$|[^A-Za-z0-9])/gi)) {
-    if ((match[1] ?? "").toLowerCase() === nextTok) return true;
-  }
-  return false;
+  const normalized = header
+    .normalize("NFKC")
+    .replace(/([a-z\u00e0-\u00ff])([A-Z\u00c0-\u00de])/g, "$1 $2");
+  const matches = [...normalized.matchAll(/(?<![\p{L}\p{N}])in(?![\p{L}\p{N}])/giu)];
+  const match = matches[occurrence];
+  if (!match || match.index === undefined) return false;
+  const before = normalized.slice(0, match.index);
+  // Never treat slash direction pairs like "Out / In GBP" or "Out/In £" as currency prepositions.
+  if (/\bout\s*\/\s*$/i.test(before)) return false;
+  const after = normalized.slice(match.index + match[0].length);
+  const isoMatch = /^[\s_]+([A-Za-z]{3})(?=$|[^A-Za-z0-9])/.exec(after);
+  if (isoMatch?.[1] && isIsoCurrencyCode(isoMatch[1].toUpperCase())) return true;
+  return /^\s+(?:[\p{L}\p{M}]+)?\p{Sc}/u.test(after);
 }
 
 const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
@@ -795,206 +692,33 @@ const CONVERSION_HEAD_NOUNS = new Set([
 
 const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
 
-const ADJUSTMENT_HEAD_NOUNS = new Set([
-  "fee",
-  "fees",
-  "charge",
-  "charges",
-  "surcharge",
-  "surcharges",
-  "commission",
-  "commissions",
-  "cost",
-  "costs",
-  "deduction",
-  "deductions",
-  "adjustment",
-  "adjustments",
-  "withholding",
-  "interchange",
-  "spread",
-  "markup",
-  "tax",
-  "taxes",
-  "vat",
-  "gst",
-  "mwst",
-  "btw",
-  "tva",
-  "iva",
-  "steuer",
-  "steuern",
-  "impôt",
-  "impot",
-  "impôts",
-  "impots",
-  "belasting",
-  "interest",
-  "zins",
-  "zinsen",
-  "rente",
-  "intérêt",
-  "interet",
-  "intérêts",
-  "interets",
-  "discount",
-  "discounts",
-  "rebate",
-  "rebates",
-  "frais",
-  "gebühr",
-  "gebühren",
-  "gebuehr",
-  "gebuehren",
-  "kosten",
-  "spesen",
-  "entgelt",
-  "entgelte",
-  "provision",
-  "provisionen",
-]);
+const UNCONDITIONAL_DIRECTION_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["db", "cr"],
+  ["dr", "cr"],
+  ["af", "bij"],
+  ["soll", "haben"],
+  ["dbit", "crdt"],
+  ["dbt", "cdt"],
+];
 
-const DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS = new Set([
-  ...FEE_QUALIFIER_PREPOSITIONS,
-  ...DIRECTION_INDICATOR_STANDALONE_TOKENS,
-  ...DIRECTION_INDICATOR_NOUN_TOKENS,
-  "code",
-  "type",
-  "status",
-  "value",
-  "val",
-  "col",
-  "column",
-  "field",
-  "label",
-  "id",
-  "ref",
-  "of",
-  "net",
-  "gross",
-  "currency",
-  "curr",
-  "ccy",
-]);
-
-const TAX_QUALIFIER_NOUNS = new Set(["tax", "taxes", "vat", "gst", "mwst", "btw", "tva", "iva"]);
-
-const TAX_TREATMENT_QUALIFIERS = new Set([
-  "inclusive",
-  "exclusive",
-  "incl",
-  "inc",
-  "excl",
-  "exc",
-  "ex",
-  "included",
-  "excluded",
-  "exempt",
-  "free",
-  "paid",
-]);
-
-const STANDALONE_PAREN_DIRECTION_QUALIFIERS = new Set([
-  ...DIRECTION_INDICATOR_STANDALONE_TOKENS,
-  ...DIRECTION_INDICATOR_NOUN_TOKENS,
-  "code",
-  "type",
-  "status",
-  "value",
-  "val",
-  "col",
-  "column",
-  "field",
-  "label",
-  "id",
-  "ref",
-]);
-
-// Only natural-language payment/flow pairs can legitimately modify a following fee/adjustment noun
-// (e.g. "Debit/Credit Card Fees", "Cash-In/Out Fees"). Abbreviated accounting direction codes
-// ("D/C", "DR/CR", "S/H", "Af/Bij", "Soll/Haben", "DBIT/CRDT") are unconditionally direction markers.
-const FEE_MODIFIER_CAPABLE_DIRECTION_PAIRS = new Set([
+const TRAILING_NATURAL_DIRECTION_PAIRS = new Set([
   "debit:credit",
   "credit:debit",
   "débit:crédit",
   "crédit:débit",
   "in:out",
   "out:in",
-]);
-
-function isAdjustmentHeadToken(token: string): boolean {
-  return ADJUSTMENT_HEAD_NOUNS.has(token) || ANCILLARY_COMPOUND_PATTERN.test(token);
-}
-
-const FEE_MODIFIER_IN_NEXT_TOKENS = new Set(["person", "store", "app", "branch", "network"]);
-const FEE_MODIFIER_IN_PREV_TOKENS = new Set(["cash", "pay", "paid", "money"]);
-
-function isFeeModifierIn(
-  items: readonly StructuredHeaderToken[],
-  idx: number,
-  pairSegment: number,
-): boolean {
-  const item = items[idx];
-  if (item?.token !== "in") return false;
-  if (item.hyphenated) return true;
-  const prevItem = idx > 0 ? items[idx - 1] : undefined;
-  const nextItem = items[idx + 1];
-  if (
-    prevItem &&
-    prevItem.segment === pairSegment &&
-    prevItem.depth === item.depth &&
-    FEE_MODIFIER_IN_PREV_TOKENS.has(prevItem.token)
-  ) {
-    return true;
-  }
-  if (
-    nextItem &&
-    nextItem.segment === pairSegment &&
-    nextItem.depth === item.depth &&
-    FEE_MODIFIER_IN_NEXT_TOKENS.has(nextItem.token)
-  ) {
-    return true;
-  }
-  return false;
-}
-
-const TRAILING_DIRECTION_PAIR_KEYS = new Set([
-  "d:c",
-  "c:d",
-  "dr:cr",
-  "cr:dr",
-  "s:h",
-  "h:s",
-  "in:out",
-  "out:in",
-  "af:bij",
-  "bij:af",
-  "soll:haben",
-  "haben:soll",
-  "debit:credit",
-  "credit:debit",
-  "débit:crédit",
-  "crédit:débit",
-  "dbit:crdt",
-  "crdt:dbit",
-  "dbt:cdt",
-  "cdt:dbt",
 ]);
 
 /**
  * Strips trailing prepositional adjustment clauses on a primary transaction-amount header
- * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Debit/Credit Card Fees (GBP)",
- * "Net Amount After Cash-In/Out Fees (GBP)", "Net Amount After Debit/Credit In-Person Fees (GBP)",
- * "Net Amount After Discount (GBP)") so adjustment nouns are not misread as standalone ancillary
- * columns, direction phrases, or direction indicators, while preserving pure FX-conversion headers
- * ("Amount After FX Conversion to £", "Amount After Currency Translation to £") and genuine
- * direction-indicator suffixes ("Amount After Fees Sign", "Amount After Fees Flag",
- * "Amount After Fees D/C (VAT inclusive)", "Amount After Fees D/C Code", "Amount After Fees DR/CR",
- * "Amount After Fees Debit/Credit", "Amount After Fees In/Out").
+ * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Discount (GBP)") so
+ * adjustment terms are not misread as standalone ancillary columns or split debit/credit
+ * qualifiers, while keeping FX conversion/translation/revaluation headers intact
+ * (e.g. "Amount After FX Conversion to £").
  */
-function effectiveAmountTokens(header: string): string[] {
-  const tokenItems = tokenizeHeaderWithStructure(header);
-  const tokens = tokenItems.map((item) => item.token);
+function stripAdjustmentClauseTokens(header: string): string[] {
+  const tokens = tokenizeHeader(header);
   const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
   if (amountNounIdx < 0) return tokens;
 
@@ -1004,104 +728,7 @@ function effectiveAmountTokens(header: string): string[] {
     const startsQualifierClause =
       FEE_QUALIFIER_PREPOSITIONS.has(tok) || (tok === "of" && (prev === "net" || prev === "gross"));
     if (!startsQualifierClause) continue;
-    const trailingItems = tokenItems.slice(i + 1);
     const trailingTokens = tokens.slice(i + 1);
-    // Preserve genuine direction-indicator suffixes anywhere in the trailing clause (e.g.
-    // "Amount After Fees Sign", "Amount After Fees Flag", "Amount After Fees D/C (in GBP)",
-    // "Amount After Fees D/C (VAT inclusive)", "Amount After Settlement D/C in £ VAT inclusive",
-    // "Amount After Settlement D/C / VAT inclusive", "Amount After Debit/Credit Fees D/C"),
-    // while allowing direction pairs that modify a following fee/adjustment head noun within the
-    // same clause segment and parenthesis depth (e.g. "Debit/Credit (Card) Fees", "Service Charges
-    // and Debit/Credit Card Fees", "Tax and Cash-In/Out Fees", "Debit/Credit In-Person Fees").
-    let hasTrailingDirectionPair = false;
-    for (let j = 0; j + 1 < trailingItems.length; j += 1) {
-      const firstItem = trailingItems[j];
-      const secondItem = trailingItems[j + 1];
-      if (!firstItem || !secondItem) continue;
-      const pairKey = `${firstItem.token}:${secondItem.token}`;
-      if (!TRAILING_DIRECTION_PAIR_KEYS.has(pairKey)) continue;
-      const sameContext =
-        firstItem.segment === secondItem.segment && firstItem.depth === secondItem.depth;
-      const canModifyFeeNoun = FEE_MODIFIER_CAPABLE_DIRECTION_PAIRS.has(pairKey);
-      let hadAdjustmentInCurrentClause = false;
-      if (canModifyFeeNoun && sameContext && !firstItem.afterCoordinator) {
-        for (let b = j - 1; b >= 0; b -= 1) {
-          const prevItem = trailingItems[b];
-          if (!prevItem) break;
-          if (prevItem.segment !== firstItem.segment || prevItem.depth < firstItem.depth) break;
-          if (prevItem.depth > firstItem.depth) continue;
-          if (prevItem.token === "and") break;
-          if (isAdjustmentHeadToken(prevItem.token)) {
-            hadAdjustmentInCurrentClause = true;
-            break;
-          }
-          if (prevItem.afterCoordinator) break;
-        }
-      }
-      let modifiesAdjustmentNoun = false;
-      if (canModifyFeeNoun && sameContext && !hadAdjustmentInCurrentClause) {
-        const pairSegment = firstItem.segment;
-        const pairDepth = firstItem.depth;
-        const parenGroupCounts = new Map<number, number>();
-        for (const item of trailingItems) {
-          if (item.parenGroup > 0) {
-            parenGroupCounts.set(item.parenGroup, (parenGroupCounts.get(item.parenGroup) ?? 0) + 1);
-          }
-        }
-        for (let k = j + 2; k < trailingItems.length; k += 1) {
-          const item = trailingItems[k];
-          if (!item || item.segment !== pairSegment || item.depth < pairDepth) break;
-          const afterTok = item.token;
-          // Inside parentheses, stop on currency boundaries ("(GBP)", "(in GBP)", "(in Sterling)",
-          // "(local currency)") and on standalone parenthesised direction qualifiers ("(Code)",
-          // "(Type)", "(Status)", "(Column)") while skipping benign multi-word or fee modifiers
-          // such as "(Card)", "(Card Type)", "(Card (Visa) Type)", or "(including VAT)".
-          if (item.depth > pairDepth) {
-            const isStandaloneParenToken = (parenGroupCounts.get(item.parenGroup) ?? 0) === 1;
-            if (
-              (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) ||
-              afterTok === "currency" ||
-              afterTok === "curr" ||
-              afterTok === "ccy" ||
-              (afterTok === "in" && !isFeeModifierIn(trailingItems, k, pairSegment)) ||
-              (isStandaloneParenToken && STANDALONE_PAREN_DIRECTION_QUALIFIERS.has(afterTok))
-            ) {
-              break;
-            }
-            continue;
-          }
-          if (DIRECTION_PAIR_LOOKAHEAD_STOP_TOKENS.has(afterTok)) break;
-          if (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) break;
-          // Stop on currency prepositions ("in Sterling", "in GBP", "in local currency", "to EUR")
-          // while explicitly permitting recognised fee modifiers ("In Person", "In Store", "Cash In").
-          if (CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok) && !item.hyphenated) {
-            if (afterTok !== "in" || !isFeeModifierIn(trailingItems, k, pairSegment)) break;
-          }
-          if (isAdjustmentHeadToken(afterTok)) {
-            const nextTok = trailingItems[k + 1]?.token ?? "";
-            if (
-              TAX_QUALIFIER_NOUNS.has(afterTok) &&
-              (TAX_TREATMENT_QUALIFIERS.has(nextTok) || /^\d+$/.test(nextTok))
-            ) {
-              break;
-            }
-            modifiesAdjustmentNoun = true;
-            break;
-          }
-        }
-      }
-      if (modifiesAdjustmentNoun) continue;
-      hasTrailingDirectionPair = true;
-      break;
-    }
-    const hasTrailingDirectionIndicator =
-      trailingTokens.some(
-        (t) =>
-          DIRECTION_INDICATOR_STANDALONE_TOKENS.has(t) || DIRECTION_INDICATOR_NOUN_TOKENS.has(t),
-      ) || hasTrailingDirectionPair;
-    if (hasTrailingDirectionIndicator) continue;
-    // Find the last semantic head token in the trailing clause (ignoring trailing currency codes
-    // and currency prepositions like "in GBP", "to GBP", "to £", "into EUR").
     let headTok = "";
     for (let j = trailingTokens.length - 1; j >= 0; j -= 1) {
       const candidate = trailingTokens[j] ?? "";
@@ -1117,20 +744,24 @@ function effectiveAmountTokens(header: string): string[] {
   return tokens;
 }
 
-function hasStandaloneLetterQualifier(header: string, letter: "d" | "c"): boolean {
-  // Strip currency symbols (e.g. "C$", "US$"), French/elided contractions ("Date d'opération"),
-  // and trailing adjustment clauses before checking standalone D/C tokens.
+function hasRawStandaloneLetter(header: string, letter: "d" | "c"): boolean {
+  // Strip currency symbols (e.g. "C$", "US$") and French/elided contractions ("Date d'opération").
   const cleaned = stripHeaderCurrencySymbols(header).replace(/\b[dc]['’]/gi, " ");
-  return effectiveAmountTokens(cleaned).includes(letter);
+  return tokenizeHeader(cleaned).includes(letter);
+}
+
+function hasStandaloneLetterQualifier(header: string, letter: "d" | "c"): boolean {
+  const cleaned = stripHeaderCurrencySymbols(header).replace(/\b[dc]['’]/gi, " ");
+  return stripAdjustmentClauseTokens(cleaned).includes(letter);
 }
 
 function hasOutDirectionPhrase(header: string): boolean {
-  const tokens = effectiveAmountTokens(header);
+  const tokens = stripAdjustmentClauseTokens(header);
   return tokens[0] === "out" || DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b));
 }
 
 function hasDebitQualifier(header: string): boolean {
-  const tokens = effectiveAmountTokens(header);
+  const tokens = stripAdjustmentClauseTokens(header);
   return (
     hasOutDirectionPhrase(header) ||
     tokens.some((tok) => DEBIT_QUALIFIER_TOKENS.has(tok)) ||
@@ -1142,7 +773,7 @@ function hasCreditQualifier(
   header: string,
   options: { hasPairedOutColumn?: boolean } = {},
 ): boolean {
-  const tokens = effectiveAmountTokens(header);
+  const tokens = stripAdjustmentClauseTokens(header);
   if (tokens[0] === "in") return true;
   if (tokens.some((tok) => CREDIT_QUALIFIER_TOKENS.has(tok))) return true;
   if (CREDIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b))) return true;
@@ -1159,33 +790,107 @@ function hasCreditQualifier(
 }
 
 function hasAncillaryNonAmountToken(header: string): boolean {
-  return effectiveAmountTokens(header).some(
+  return stripAdjustmentClauseTokens(header).some(
     (tok) => ANCILLARY_NON_AMOUNT_TOKENS.has(tok) || ANCILLARY_COMPOUND_PATTERN.test(tok),
   );
 }
 
-function isDirectionIndicatorHeader(header: string): boolean {
+function endsWithNaturalDirectionPair(header: string, tokens: readonly string[]): boolean {
+  let end = tokens.length - 1;
+  while (end >= 0) {
+    const tok = tokens[end] ?? "";
+    if (tok.length === 3 && isIsoCurrencyCode(tok.toUpperCase())) {
+      end -= 1;
+      continue;
+    }
+    if (
+      CURRENCY_CLAUSE_PREPOSITIONS.has(tok) &&
+      (tok !== "in" || isPrepositionalCurrencyIn(header, tokens, end))
+    ) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  if (end < 1) return false;
+  return TRAILING_NATURAL_DIRECTION_PAIRS.has(`${tokens[end - 1] ?? ""}:${tokens[end] ?? ""}`);
+}
+
+/**
+ * Classifies whether a CSV column is a debit/credit direction indicator rather than a monetary
+ * amount column.
+ *
+ * Unambiguous direction markers (standalone keywords, abbreviated pairs like "D/C" / "DR/CR" /
+ * "S/H" / "Af/Bij" / "Soll/Haben", direction nouns like "Flag" / "Indicator" / "Sign", or a
+ * trailing "Debit/Credit" / "In/Out" pair) are always treated as direction indicators.
+ *
+ * When a primary amount header contains natural-language "Debit/Credit" or "In/Out" inside a
+ * prepositional adjustment clause (e.g. "Net Amount After Debit/Credit Card Fees (GBP)"), the
+ * column's actual cell values resolve the ambiguity: real non-binary monetary amounts with no
+ * alphabetic direction markers are monetary, while direction tokens, binary flags, or blank cells
+ * fail closed as direction indicators.
+ */
+function isDirectionIndicatorColumn(header: string, rows: string[][], colIdx: number): boolean {
   if (/^[+-]\s*\/\s*[+-]$/.test(header.trim())) return true;
-  const tokens = effectiveAmountTokens(header);
-  if (tokens.length === 0) return false;
-  const compact = tokens.join("");
-  if (COMPACT_DIRECTION_INDICATOR_PATTERN.test(compact)) return true;
-  const tokenSet = new Set(tokens);
-  if (tokens.some((tok) => DIRECTION_INDICATOR_STANDALONE_TOKENS.has(tok))) return true;
-  const hasDAndC =
-    hasStandaloneLetterQualifier(header, "d") && hasStandaloneLetterQualifier(header, "c");
-  const hasSAndH = tokenSet.has("s") && tokenSet.has("h");
-  const hasInAndOut = tokenSet.has("in") && tokenSet.has("out");
-  const hasDebit = hasDebitQualifier(header);
-  const hasCredit = hasCreditQualifier(header);
-  if (hasDAndC || hasSAndH || hasInAndOut || (hasDebit && hasCredit)) return true;
+  const rawTokens = tokenizeHeader(header);
+  if (rawTokens.length === 0) return false;
+  const rawSet = new Set(rawTokens);
+
   if (
-    (hasDebit || hasCredit || tokens.some((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok))) &&
-    tokens.some((tok) => DIRECTION_INDICATOR_NOUN_TOKENS.has(tok))
+    rawTokens.some(
+      (tok) =>
+        DIRECTION_INDICATOR_STANDALONE_TOKENS.has(tok) ||
+        COMPACT_DIRECTION_INDICATOR_PATTERN.test(tok),
+    )
   ) {
     return true;
   }
-  return false;
+  const hasDAndC = hasRawStandaloneLetter(header, "d") && hasRawStandaloneLetter(header, "c");
+  const hasSAndH = rawSet.has("s") && rawSet.has("h");
+  const hasAbbrevPair = UNCONDITIONAL_DIRECTION_PAIRS.some(
+    ([a, b]) => rawSet.has(a) && rawSet.has(b),
+  );
+  if (hasDAndC || hasSAndH || hasAbbrevPair || endsWithNaturalDirectionPair(header, rawTokens)) {
+    return true;
+  }
+  const rawHasDebit =
+    rawTokens.some((tok) => DEBIT_QUALIFIER_TOKENS.has(tok)) ||
+    hasRawStandaloneLetter(header, "d") ||
+    rawTokens[0] === "out" ||
+    DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(rawTokens, a, b));
+  const rawHasCredit =
+    rawTokens.some((tok) => CREDIT_QUALIFIER_TOKENS.has(tok)) ||
+    hasRawStandaloneLetter(header, "c") ||
+    rawTokens[0] === "in" ||
+    CREDIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(rawTokens, a, b));
+  if (
+    (rawHasDebit || rawHasCredit || rawTokens.some((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok))) &&
+    rawTokens.some((tok) => DIRECTION_INDICATOR_NOUN_TOKENS.has(tok))
+  ) {
+    return true;
+  }
+
+  const hasNonCurrencyIn = rawTokens.some(
+    (tok, idx) => tok === "in" && !isPrepositionalCurrencyIn(header, rawTokens, idx),
+  );
+  const hasNaturalDualDirection =
+    (rawHasDebit && rawHasCredit) || (hasNonCurrencyIn && rawSet.has("out"));
+  if (!hasNaturalDualDirection) return false;
+
+  const hasAdjustmentClause = stripAdjustmentClauseTokens(header).length < rawTokens.length;
+  if (!hasAdjustmentClause) return true;
+
+  let sawValidMoneyCell = false;
+  for (const row of rows) {
+    const rawCell = (row[colIdx] ?? "").trim();
+    if (!rawCell) continue;
+    if (isExplicitAlphabeticDirectionCell(rawCell)) return true;
+    const cell = classifyMoneyLikeCell(rawCell);
+    if (cell.isNumeric && !cell.isUnadornedBinaryFlag) {
+      sawValidMoneyCell = true;
+    }
+  }
+  return !sawValidMoneyCell;
 }
 
 /**
@@ -1197,7 +902,6 @@ function isTransactionSplitCandidate(
   side: "debit" | "credit",
   options: { hasPairedOutColumn?: boolean } = {},
 ): boolean {
-  if (isDirectionIndicatorHeader(header)) return false;
   const hasDebit = hasDebitQualifier(header);
   const hasCredit = hasCreditQualifier(header, options);
   if (side === "debit" ? !hasDebit || hasCredit : !hasCredit || hasDebit) return false;
@@ -1285,18 +989,6 @@ function isExplicitAlphabeticDirectionCell(raw: string): boolean {
   return classifyDirectionToken(trimmed) !== null || /^(?:dbit|crdt|dbt|cdt)$/i.test(trimmed);
 }
 
-function rawHeaderHasDirectionEvidence(header: string): boolean {
-  if (/^[+-]\s*\/\s*[+-]$/.test(header.trim())) return true;
-  const tokens = tokenizeHeader(header);
-  if (tokens.length === 0) return false;
-  if (COMPACT_DIRECTION_INDICATOR_PATTERN.test(tokens.join(""))) return true;
-  if (tokens.some((tok) => DIRECTION_INDICATOR_STANDALONE_TOKENS.has(tok))) return true;
-  for (let i = 0; i + 1 < tokens.length; i += 1) {
-    if (TRAILING_DIRECTION_PAIR_KEYS.has(`${tokens[i] ?? ""}:${tokens[i + 1] ?? ""}`)) return true;
-  }
-  return false;
-}
-
 /**
  * Shared direction-column validator used by BOTH inspection and authoritative parsing in both
  * signed and split amount modes.
@@ -1321,25 +1013,7 @@ function findConflictingDirectionColumn(
     if (mode.kind === "signed" && i === mode.amountColIdx) continue;
     if (mode.kind === "split" && (i === mode.debitIdx || i === mode.creditIdx)) continue;
     const header = (headers[i] ?? "").trim();
-    const isDirectionByHeader = isDirectionIndicatorHeader(header);
-    // Safety net: if a column's raw header contains direction-indicator tokens/pairs and either
-    // contains explicit alphabetic direction markers ("D", "C", "DBIT", "CRDT", etc.) or contains
-    // non-monetary cells with no valid non-binary monetary cells, validate it as a direction column.
-    const isDirectionByCells =
-      !isDirectionByHeader &&
-      rawHeaderHasDirectionEvidence(header) &&
-      (rows.some((row) => isExplicitAlphabeticDirectionCell(row[i] ?? "")) ||
-        (rows.some((row) => {
-          const rawCell = (row[i] ?? "").trim();
-          return rawCell.length > 0 && !classifyMoneyLikeCell(rawCell).isNumeric;
-        }) &&
-          !rows.some((row) => {
-            const rawCell = (row[i] ?? "").trim();
-            if (!rawCell) return false;
-            const cell = classifyMoneyLikeCell(rawCell);
-            return cell.isNumeric && !cell.isUnadornedBinaryFlag;
-          })));
-    if (!isDirectionByHeader && !isDirectionByCells) continue;
+    if (!isDirectionIndicatorColumn(header, rows, i)) continue;
 
     if (mode.kind === "signed") {
       let sawAnyAmount = false;
@@ -2011,12 +1685,15 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
     /^r[eé]f[eé]rence$/i,
     /ref/i,
   ]);
+  const dataRows = rows.slice(1);
   // Exclude direction-indicator columns (e.g. "Debit flag", "Transaction Debit Indicator", "Af Bij",
   // "D/C", "In/Out", "S/H") from all monetary column candidates, and require positive
   // transaction-amount evidence for split debit/credit candidates. Resolve paired out/in columns
   // together so "Amount out EUR" + "Amount in EUR" maps as split while standalone "AMOUNT IN EUR"
   // remains a signed amount.
-  const monetaryCandidateHeaders = headers.filter((header) => !isDirectionIndicatorHeader(header));
+  const monetaryCandidateHeaders = headers.filter(
+    (header, idx) => !isDirectionIndicatorColumn(header, dataRows, idx),
+  );
   const hasPairedOutColumn = monetaryCandidateHeaders.some(
     (header) => !hasAncillaryNonAmountToken(header) && hasOutDirectionPhrase(header),
   );
@@ -2084,7 +1761,6 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
       ? plausibleSignedAmountHeaders[0]
       : undefined;
 
-  const dataRows = rows.slice(1);
   // Give a recognised split debit/credit pair precedence over competing weak or unsigned amount
   // columns (such as "Converted amount (CAD)" or an unsigned magnitude column).
   const useSplit = Boolean(debitColumn && creditColumn);
@@ -2374,7 +2050,10 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   let debitIdx = -1;
   let creditIdx = -1;
   const excludedForDirection = new Set([dateIdx, mappedCurrencyIdx].filter((idx) => idx >= 0));
-  if (balanceIdx >= 0 && isDirectionIndicatorHeader(mapping.balanceColumn ?? "")) {
+  if (
+    balanceIdx >= 0 &&
+    isDirectionIndicatorColumn(mapping.balanceColumn ?? "", dataRows, balanceIdx)
+  ) {
     throw new Error(
       t("server.genericCsvDirectionColumnUnsupported", {
         column: mapping.balanceColumn ?? "Balance",
@@ -2383,7 +2062,7 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
   }
   if (mapping.amountMode === "signed") {
     amountIdx = colIndex(mapping.amountColumn);
-    if (isDirectionIndicatorHeader(mapping.amountColumn ?? "")) {
+    if (isDirectionIndicatorColumn(mapping.amountColumn ?? "", dataRows, amountIdx)) {
       throw new Error(
         t("server.genericCsvDirectionColumnUnsupported", {
           column: mapping.amountColumn ?? "Amount",
@@ -2411,13 +2090,20 @@ export function readGenericBankCsv(input: string, mapping: CsvColumnMapping): St
     creditIdx = colIndex(mapping.creditColumn);
     // Reject mapping a direction-indicator flag column as a monetary debit/credit column, and
     // verify any independent direction-indicator column agrees with the resolved split direction.
-    if (
-      isDirectionIndicatorHeader(mapping.debitColumn ?? "") ||
-      isDirectionIndicatorHeader(mapping.creditColumn ?? "")
-    ) {
+    const debitIsDirection = isDirectionIndicatorColumn(
+      mapping.debitColumn ?? "",
+      dataRows,
+      debitIdx,
+    );
+    const creditIsDirection = isDirectionIndicatorColumn(
+      mapping.creditColumn ?? "",
+      dataRows,
+      creditIdx,
+    );
+    if (debitIsDirection || creditIsDirection) {
       throw new Error(
         t("server.genericCsvDirectionColumnUnsupported", {
-          column: isDirectionIndicatorHeader(mapping.debitColumn ?? "")
+          column: debitIsDirection
             ? (mapping.debitColumn ?? "Debit")
             : (mapping.creditColumn ?? "Credit"),
         }),
