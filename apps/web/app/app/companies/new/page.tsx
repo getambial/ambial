@@ -31,9 +31,12 @@ export default async function NewCompanyPage() {
           </Link>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-            <span className="min-w-0 break-all text-caption text-muted-foreground">
+            <Link
+              href="/app/account"
+              className="min-w-0 break-all text-caption text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            >
               {user.email}
-            </span>
+            </Link>
             <SignOutButton />
           </div>
         )}

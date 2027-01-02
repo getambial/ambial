@@ -10,29 +10,18 @@ import {
   publicInvoicePath,
 } from "@/lib/invoices";
 import { formatPdfMoney } from "@/server/pdf/invoice-document";
-import { normalizeEmailAddress, stripControlChars } from "./config";
+import {
+  type EmailBlock,
+  type EmailDetailRow,
+  type RenderedEmailContent,
+  renderEmail,
+  singleLine,
+} from "./base-template";
+import { normalizeEmailAddress } from "./config";
 
 export const MAX_EMAIL_NOTE_LENGTH = 2000;
 
-export type RenderedEmailContent = {
-  subject: string;
-  html: string;
-  text: string;
-  replyTo?: string;
-};
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function singleLine(value: string): string {
-  return stripControlChars(value).replace(/\s+/g, " ").trim();
-}
+export type { RenderedEmailContent };
 
 export function normalizeEmailNote(raw?: string | null): string | null {
   if (!raw) return null;
@@ -79,58 +68,6 @@ export function buildPublicDocumentUrl(
   return new URL(pathname, origin).href;
 }
 
-function emailLayout(content: string, sellerName: string): string {
-  const safeSeller = escapeHtml(sellerName);
-  return `<!DOCTYPE html>
-<html lang="en-GB">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>${safeSeller}</title>
-</head>
-<body style="margin:0;padding:0;background:#f4f7f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#172128;">
-<table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background:#f4f7f9;padding:32px 16px;">
-  <tr><td align="center">
-    <table width="600" cellpadding="0" cellspacing="0" role="presentation" style="max-width:600px;width:100%;">
-      <tr><td style="background:#ffffff;border-radius:12px;border:1px solid #e3e8eb;padding:32px;">
-        ${content}
-      </td></tr>
-      <tr><td style="padding:20px 0 0;text-align:center;">
-        <p style="margin:0;font-size:12px;color:#6b7780;">Sent by ${safeSeller}</p>
-      </td></tr>
-    </table>
-  </td></tr>
-</table>
-</body>
-</html>`;
-}
-
-function detailRow(label: string, value: string, emphasize = false): string {
-  const valueStyle = emphasize
-    ? "font-size:20px;font-weight:700;color:#172128;font-variant-numeric:tabular-nums;"
-    : "font-size:14px;font-weight:500;color:#172128;font-variant-numeric:tabular-nums;";
-  return `<tr>
-    <td style="padding:6px 0;font-size:13px;color:#5b6770;">${escapeHtml(label)}</td>
-    <td align="right" style="padding:6px 0;${valueStyle}">${escapeHtml(value)}</td>
-  </tr>`;
-}
-
-function ctaButton(label: string, href: string): string {
-  return `<p style="margin:24px 0 0;">
-    <a href="${escapeHtml(href)}" style="display:inline-block;background:#172128;color:#ffffff;font-size:14px;font-weight:600;padding:12px 24px;border-radius:999px;text-decoration:none;">${escapeHtml(label)}</a>
-  </p>`;
-}
-
-function noteSection(note: string | null): string {
-  if (!note) return "";
-  return `<div style="margin:20px 0 0;padding:14px 16px;background:#f4f7f9;border-radius:8px;font-size:14px;line-height:1.55;color:#172128;white-space:pre-wrap;">${escapeHtml(note)}</div>`;
-}
-
-function replyNotice(replyTo?: string): string {
-  if (!replyTo) return "";
-  return `<p style="margin:20px 0 0;font-size:13px;color:#6b7780;">Questions? Reply directly to this email.</p>`;
-}
-
 export function renderInvoiceEmail({
   document,
   shareToken,
@@ -155,48 +92,42 @@ export function renderInvoiceEmail({
     ? (normalizeEmailAddress(invoice.seller.email) ?? undefined)
     : undefined;
 
-  const subject = singleLine(`Invoice ${number} from ${sellerName}`).slice(0, 300);
-
-  const html = emailLayout(
-    `
-      <p style="margin:0 0 4px;font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#6b7780;">${escapeHtml(number)}</p>
-      <h1 style="margin:0 0 8px;font-size:22px;font-weight:600;letter-spacing:-0.02em;color:#172128;">Invoice from ${escapeHtml(sellerName)}</h1>
-      <p style="margin:0;font-size:14px;line-height:1.5;color:#5b6770;">Hello ${escapeHtml(buyerName)}, please find your invoice attached as a PDF.</p>
-      ${noteSection(cleanNote)}
-      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin:22px 0 0;border-top:1px solid #e3e8eb;border-bottom:1px solid #e3e8eb;padding:12px 0;">
-        ${detailRow("Invoice date", issueDate)}
-        ${detailRow("Payment due", dueDate)}
-        ${detailRow("Amount due", formattedTotal, true)}
-      </table>
-      ${ctaButton("View invoice", publicUrl)}
-      <p style="margin:16px 0 0;font-size:13px;color:#5b6770;">A PDF copy is attached to this email, or you can view and download it using the link above.</p>
-      ${replyNotice(replyTo)}
-    `,
-    sellerName,
-  );
-
-  const textLines = [
-    `Invoice ${number} from ${sellerName}`,
-    "",
-    `Hello ${buyerName},`,
-    "",
-    "Please find your invoice attached as a PDF.",
-    ...(cleanNote ? ["", cleanNote] : []),
-    "",
-    `Invoice date: ${issueDate}`,
-    `Payment due: ${dueDate}`,
-    `Amount due: ${formattedTotal}`,
-    "",
-    `View invoice: ${publicUrl}`,
-    ...(replyTo ? ["", "Questions? Reply directly to this email."] : []),
+  const blocks: EmailBlock[] = [
+    ...(cleanNote ? [{ type: "callout" as const, text: cleanNote }] : []),
+    {
+      type: "details",
+      rows: [
+        { label: "Invoice date", value: issueDate },
+        { label: "Payment due", value: dueDate },
+        { label: "Amount due", value: formattedTotal, emphasize: true },
+      ],
+    },
+    { type: "button", label: "View invoice", href: publicUrl },
+    {
+      type: "paragraph",
+      text: "A PDF copy is attached to this email, or you can view and download it using the link above.",
+    },
+    ...(replyTo
+      ? [
+          {
+            type: "paragraph" as const,
+            muted: true,
+            text: "Questions? Reply directly to this email.",
+          },
+        ]
+      : []),
   ];
 
-  return {
-    subject,
-    html,
-    text: textLines.join("\n"),
-    ...(replyTo ? { replyTo } : {}),
-  };
+  return renderEmail({
+    subject: `Invoice ${number} from ${sellerName}`,
+    preheader: `Invoice ${number} for ${formattedTotal}, due ${dueDate}.`,
+    eyebrow: number,
+    heading: `Invoice from ${sellerName}`,
+    intro: `Hello ${buyerName}, please find your invoice attached as a PDF.`,
+    blocks,
+    footer: `Sent by ${sellerName}`,
+    replyTo,
+  });
 }
 
 export function renderCreditNoteEmail({
@@ -223,48 +154,40 @@ export function renderCreditNoteEmail({
     ? (normalizeEmailAddress(invoice.seller.email) ?? undefined)
     : undefined;
 
-  const subject = singleLine(`Credit note ${number} from ${sellerName}`).slice(0, 300);
-
-  const html = emailLayout(
-    `
-      <p style="margin:0 0 4px;font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#6b7780;">${escapeHtml(number)}</p>
-      <h1 style="margin:0 0 8px;font-size:22px;font-weight:600;letter-spacing:-0.02em;color:#172128;">Credit note from ${escapeHtml(sellerName)}</h1>
-      <p style="margin:0;font-size:14px;line-height:1.5;color:#5b6770;">Hello ${escapeHtml(buyerName)}, please find your credit note attached as a PDF.</p>
-      ${noteSection(cleanNote)}
-      <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin:22px 0 0;border-top:1px solid #e3e8eb;border-bottom:1px solid #e3e8eb;padding:12px 0;">
-        ${detailRow("Credit note date", formattedIssueDate)}
-        ${detailRow("Original invoice", originalInvoiceNumber)}
-        ${cleanReason ? detailRow("Reason", cleanReason) : ""}
-        ${detailRow("Total credit", formattedTotal, true)}
-      </table>
-      ${ctaButton("View credit note", publicUrl)}
-      <p style="margin:16px 0 0;font-size:13px;color:#5b6770;">A PDF copy is attached to this email, or you can view and download it using the link above.</p>
-      ${replyNotice(replyTo)}
-    `,
-    sellerName,
-  );
-
-  const textLines = [
-    `Credit note ${number} from ${sellerName}`,
-    "",
-    `Hello ${buyerName},`,
-    "",
-    "Please find your credit note attached as a PDF.",
-    ...(cleanNote ? ["", cleanNote] : []),
-    "",
-    `Credit note date: ${formattedIssueDate}`,
-    `Original invoice: ${originalInvoiceNumber}`,
-    ...(cleanReason ? [`Reason: ${cleanReason}`] : []),
-    `Total credit: ${formattedTotal}`,
-    "",
-    `View credit note: ${publicUrl}`,
-    ...(replyTo ? ["", "Questions? Reply directly to this email."] : []),
+  const rows: EmailDetailRow[] = [
+    { label: "Credit note date", value: formattedIssueDate },
+    { label: "Original invoice", value: originalInvoiceNumber },
+    ...(cleanReason ? [{ label: "Reason", value: cleanReason }] : []),
+    { label: "Total credit", value: formattedTotal, emphasize: true },
   ];
 
-  return {
-    subject,
-    html,
-    text: textLines.join("\n"),
-    ...(replyTo ? { replyTo } : {}),
-  };
+  const blocks: EmailBlock[] = [
+    ...(cleanNote ? [{ type: "callout" as const, text: cleanNote }] : []),
+    { type: "details", rows },
+    { type: "button", label: "View credit note", href: publicUrl },
+    {
+      type: "paragraph",
+      text: "A PDF copy is attached to this email, or you can view and download it using the link above.",
+    },
+    ...(replyTo
+      ? [
+          {
+            type: "paragraph" as const,
+            muted: true,
+            text: "Questions? Reply directly to this email.",
+          },
+        ]
+      : []),
+  ];
+
+  return renderEmail({
+    subject: `Credit note ${number} from ${sellerName}`,
+    preheader: `Credit note ${number} for ${formattedTotal} against ${originalInvoiceNumber}.`,
+    eyebrow: number,
+    heading: `Credit note from ${sellerName}`,
+    intro: `Hello ${buyerName}, please find your credit note attached as a PDF.`,
+    blocks,
+    footer: `Sent by ${sellerName}`,
+    replyTo,
+  });
 }
