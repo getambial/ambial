@@ -1,3 +1,4 @@
+import account from "./account";
 import app from "./app";
 import auth from "./auth";
 import banking from "./banking";
@@ -13,6 +14,7 @@ import reports from "./reports";
 import transactions from "./transactions";
 
 export const english = {
+  account,
   app,
   auth,
   banking,

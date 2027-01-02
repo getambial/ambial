@@ -22,10 +22,15 @@ export function Sidebar() {
       <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
         <CompanyNavigation />
       </div>
-      <div className="mt-3 flex items-center gap-1 border-t border-border pt-3 pl-3">
-        <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground" title={email}>
+      <div className="mt-3 flex items-center gap-1 border-t border-border pt-3 pl-1">
+        <Link
+          href="/app/account"
+          aria-label={t("account.accountSettingsLabel", { email })}
+          title={email}
+          className="min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-caption text-muted-foreground transition-colors hover:bg-selection/70 hover:text-foreground"
+        >
           {email}
-        </span>
+        </Link>
         <SignOutButton iconOnly />
       </div>
     </div>

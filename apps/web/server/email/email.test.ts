@@ -4,6 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import {
+  renderChangeEmailConfirmationEmail,
+  renderEmailVerificationEmail,
+  renderPasswordResetEmail,
+} from "./auth-templates";
+import { assertSafeEmailUrl, renderEmail } from "./base-template";
+import {
   getEmailAvailability,
   normalizeEmailAddress,
   parseFromHeader,
@@ -449,5 +455,86 @@ describe("public base URL validation and invoice/credit-note email templates", (
     expect(() => normalizeEmailNote("x".repeat(MAX_EMAIL_NOTE_LENGTH + 1))).toThrow(
       `${MAX_EMAIL_NOTE_LENGTH}`,
     );
+  });
+});
+
+describe("shared base email template and auth email templates", () => {
+  it("validates URLs, escapes dynamic fields, and produces matching HTML and plain text", () => {
+    expect(() => assertSafeEmailUrl("javascript:alert(1)")).toThrow("http or https");
+    expect(() => assertSafeEmailUrl("https://user:pass@example.com/reset")).toThrow("credentials");
+    expect(() =>
+      renderEmail({
+        subject: "   \r\n  ",
+        heading: "Hello",
+        footer: "Sent by Ambial",
+      }),
+    ).toThrow("subject");
+
+    const rendered = renderEmail({
+      subject: "Notice\r\nfor <Admin>",
+      preheader: "Preview <text>",
+      brandName: "Ambial",
+      eyebrow: "Security",
+      heading: "Action required",
+      intro: "Review <details> below.",
+      blocks: [
+        { type: "callout", text: "Note <script>x</script>" },
+        { type: "details", rows: [{ label: "Account", value: "a&b@example.com" }] },
+        {
+          type: "button",
+          label: "Continue",
+          href: "https://books.example.com/app/verify-email?token=abc&kind=verification",
+          showFallbackUrl: true,
+        },
+        { type: "divider" },
+        { type: "paragraph", text: "Extra info", muted: true },
+      ],
+      footer: "Sent by Ambial",
+      footerNote: "Ignore if unexpected.",
+    });
+
+    expect(rendered.subject).toBe("Notice for <Admin>");
+    expect(rendered.html).toContain("&lt;script&gt;x&lt;/script&gt;");
+    expect(rendered.html).not.toContain("<script>");
+    expect(rendered.html).toContain("Preview &lt;text&gt;");
+    expect(rendered.html).toContain("Or copy and paste this link into your browser:");
+    expect(rendered.html).toContain("token=abc&amp;kind=verification");
+    expect(rendered.text).toContain("Account: a&b@example.com");
+    expect(rendered.text).toContain(
+      "Continue: https://books.example.com/app/verify-email?token=abc&kind=verification",
+    );
+    expect(rendered.text).toContain("Ignore if unexpected.");
+  });
+
+  it("renders password reset, verification, and email change templates with escaping and fallback URLs", () => {
+    const reset = renderPasswordResetEmail({
+      name: "Sam <Founder>",
+      url: "https://books.example.com/app/api/auth/reset-password/tok123?callbackURL=%2Fapp%2Freset-password",
+    });
+    expect(reset.subject).toBe("Reset your Ambial password");
+    expect(reset.html).toContain("Hello Sam &lt;Founder&gt;,");
+    expect(reset.html).toContain("Reset password");
+    expect(reset.html).toContain("tok123");
+    expect(reset.text).toContain("expires in 1 hour");
+
+    const verify = renderEmailVerificationEmail({
+      name: "",
+      url: "https://books.example.com/app/api/auth/verify-email?token=ver123",
+    });
+    expect(verify.subject).toBe("Verify your Ambial email address");
+    expect(verify.html).toContain("Hello, please confirm");
+    expect(verify.text).toContain("ver123");
+
+    const change = renderChangeEmailConfirmationEmail({
+      name: "Alex",
+      currentEmail: "old@example.com",
+      newEmail: "new@example.com",
+      url: "https://books.example.com/app/api/auth/verify-email?token=chg123",
+    });
+    expect(change.subject).toBe("Confirm your Ambial email change");
+    expect(change.html).toContain("old@example.com");
+    expect(change.html).toContain("new@example.com");
+    expect(change.text).toContain("Current email: old@example.com");
+    expect(change.text).toContain("New email: new@example.com");
   });
 });
