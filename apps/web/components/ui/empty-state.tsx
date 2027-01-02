@@ -1,5 +1,3 @@
-"use client";
-
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
@@ -25,7 +23,7 @@ export function EmptyState({
       className={cn("grid justify-items-center gap-3 px-6 py-10 text-center", className)}
     >
       {icon ? (
-        <div className="text-muted-foreground [&_svg]:size-[18px]" aria-hidden="true">
+        <div className="text-muted-foreground [&_svg]:size-4.5" aria-hidden="true">
           {icon}
         </div>
       ) : null}

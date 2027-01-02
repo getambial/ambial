@@ -1,5 +1,3 @@
-"use client";
-
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
