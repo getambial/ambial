@@ -2173,6 +2173,9 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Credit Card Fees (GBP)",
       "Net Amount After Debit Card Fees (GBP)",
       "Net Amount After Debit/Credit Card Fees (GBP)",
+      "Net Amount After Debit/Credit Fees (GBP)",
+      "Net Amount After Debit/Credit Processing Fees (GBP)",
+      "Net Amount After Cash-In/Out Fees (GBP)",
       "Net Amount After Cash-Out Fees (GBP)",
       "Net Amount After Fees Paid Out (GBP)",
       "Net Amount After Discount (GBP)",
@@ -2184,7 +2187,7 @@ describe("readGenericBankCsv", () => {
         "2026-03-01,Customer payment,100,97",
       ].join("\n");
       expect(inspectBankCsv(descFeeCsv).suggested.amountColumn).toBeUndefined();
-      // Manual selection of the net column must also succeed authoritatively
+      // Manual selection of either the net or gross column must succeed authoritatively
       expect(
         readGenericBankCsv(descFeeCsv, {
           accountName: "Manual Net",
@@ -2198,6 +2201,29 @@ describe("readGenericBankCsv", () => {
           amountColumn: netHdr,
         })[0]?.amount,
       ).toEqual({ currency: "GBP", minorUnits: 9700n });
+      expect(
+        readGenericBankCsv(descFeeCsv, {
+          accountName: "Manual Gross",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: "Amount (Gross) (GBP)",
+        })[0]?.amount,
+      ).toEqual({ currency: "GBP", minorUnits: 10000n });
+
+      // Standalone file with only this fee-qualified net column must auto-detect and parse cleanly
+      const standaloneNetCsv = [
+        `Date,Description,${netHdr}`,
+        "2026-03-01,Customer payment,97",
+      ].join("\n");
+      expect(inspectBankCsv(standaloneNetCsv).suggested).toMatchObject({
+        amountMode: "signed",
+        amountColumn: netHdr,
+      });
     }
 
     // Pure FX conversion/translation/revaluation headers with destination currency prepositions remain excluded
@@ -2214,19 +2240,22 @@ describe("readGenericBankCsv", () => {
       expect(inspectBankCsv(fxToGbpCsv).suggested.amountColumn).toBeUndefined();
     }
 
-    // Genuine direction-indicator suffixes (bare or qualified) must block both split and signed contradictions
-    for (const suffix of [
-      "Sign",
-      "D/C",
-      "D/C (in GBP)",
-      "D/C Code",
-      "D/C Type",
-      "Flag",
-      "DR/CR",
-      "Debit/Credit",
-      "In/Out",
+    // Genuine direction-indicator suffixes (bare, qualified, or following fee-modifier pairs) must block both split and signed contradictions
+    for (const dirHdr of [
+      "Amount After Fees Sign",
+      "Amount After Fees D/C",
+      "Amount After Fees D/C (in GBP)",
+      "Amount After Fees D/C (ex VAT)",
+      "Amount After Fees D/C Code",
+      "Amount After Fees D/C Type",
+      "Amount After Fees Flag",
+      "Amount After Fees DR/CR",
+      "Amount After Fees Debit/Credit",
+      "Amount After Fees In/Out",
+      "Amount After Debit/Credit Fees D/C",
+      "Amount After Debit/Credit Fees D/C (in GBP)",
+      "Amount After Debit/Credit Fees Sign",
     ]) {
-      const dirHdr = `Amount After Fees ${suffix}`;
       const splitAfterFeesDir = [
         `Date,Description,Debit (GBP),Credit (GBP),${dirHdr}`,
         "2026-03-01,Purchase,0,12,D",

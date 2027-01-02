@@ -683,6 +683,67 @@ const CONVERSION_HEAD_NOUNS = new Set([
 
 const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
 
+const ADJUSTMENT_HEAD_NOUNS = new Set([
+  "card",
+  "cards",
+  "fee",
+  "fees",
+  "charge",
+  "charges",
+  "surcharge",
+  "surcharges",
+  "commission",
+  "commissions",
+  "cost",
+  "costs",
+  "deduction",
+  "deductions",
+  "adjustment",
+  "adjustments",
+  "withholding",
+  "interchange",
+  "spread",
+  "markup",
+  "tax",
+  "taxes",
+  "vat",
+  "gst",
+  "mwst",
+  "btw",
+  "tva",
+  "iva",
+  "steuer",
+  "steuern",
+  "impôt",
+  "impot",
+  "impôts",
+  "impots",
+  "belasting",
+  "interest",
+  "zins",
+  "zinsen",
+  "rente",
+  "intérêt",
+  "interet",
+  "intérêts",
+  "interets",
+  "discount",
+  "discounts",
+  "rebate",
+  "rebates",
+  "frais",
+  "gebühr",
+  "gebühren",
+  "gebuehr",
+  "gebuehren",
+  "kosten",
+  "spesen",
+  "entgelt",
+  "entgelte",
+  "provision",
+  "provisionen",
+]);
+
 const TRAILING_DIRECTION_PAIR_KEYS = new Set([
   "d:c",
   "c:d",
@@ -709,7 +770,7 @@ const TRAILING_DIRECTION_PAIR_KEYS = new Set([
 /**
  * Strips trailing prepositional adjustment clauses on a primary transaction-amount header
  * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Debit/Credit Card Fees (GBP)",
- * "Net Amount After Cash-Out Fees (GBP)", "Net Amount After Discount (GBP)") so adjustment nouns
+ * "Net Amount After Cash-In/Out Fees (GBP)", "Net Amount After Discount (GBP)") so adjustment nouns
  * are not misread as standalone ancillary columns, direction phrases, or direction indicators,
  * while preserving pure FX-conversion headers ("Amount After FX Conversion to £",
  * "Amount After Currency Translation to £") and genuine direction-indicator suffixes
@@ -731,14 +792,28 @@ function effectiveAmountTokens(header: string): string[] {
     // Preserve genuine direction-indicator suffixes anywhere in the trailing clause (e.g.
     // "Amount After Fees Sign", "Amount After Fees Flag", "Amount After Fees D/C (in GBP)",
     // "Amount After Fees D/C Code", "Amount After Fees D/C Type", "Amount After Fees DR/CR",
-    // "Amount After Fees Debit/Credit", "Amount After Fees In/Out"), while allowing payment
-    // instrument modifiers like "Debit/Credit Card Fees".
+    // "Amount After Fees Debit/Credit", "Amount After Fees In/Out"), while allowing direction pairs
+    // that directly modify a following fee/adjustment noun phrase (e.g. "Debit/Credit Fees",
+    // "Debit/Credit Processing Fees", "Debit/Credit Card Fees", "Cash-In/Out Fees").
     let hasTrailingDirectionPair = false;
     for (let j = 0; j + 1 < trailingTokens.length; j += 1) {
       const pairKey = `${trailingTokens[j] ?? ""}:${trailingTokens[j + 1] ?? ""}`;
       if (!TRAILING_DIRECTION_PAIR_KEYS.has(pairKey)) continue;
-      const afterPair = trailingTokens[j + 2] ?? "";
-      if (afterPair === "card" || afterPair === "cards") continue;
+      let modifiesAdjustmentNoun = false;
+      for (let k = j + 2; k < trailingTokens.length; k += 1) {
+        const afterTok = trailingTokens[k] ?? "";
+        if (
+          FEE_QUALIFIER_PREPOSITIONS.has(afterTok) ||
+          CURRENCY_CLAUSE_PREPOSITIONS.has(afterTok)
+        ) {
+          break;
+        }
+        if (ADJUSTMENT_HEAD_NOUNS.has(afterTok) || ANCILLARY_COMPOUND_PATTERN.test(afterTok)) {
+          modifiesAdjustmentNoun = true;
+          break;
+        }
+      }
+      if (modifiesAdjustmentNoun) continue;
       hasTrailingDirectionPair = true;
       break;
     }
