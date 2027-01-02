@@ -190,7 +190,7 @@ export function RecurringInvoicesTab({
       }
       onSchedulesChange(result.data.schedules);
       setFeedback({
-        tone: result.data.failed > 0 ? "warning" : "success",
+        tone: result.data.failed > 0 || result.data.emailFailed > 0 ? "warning" : "success",
         text: t("invoices.runDueSummary", {
           processed: result.data.processed,
           drafts: result.data.createdDrafts,

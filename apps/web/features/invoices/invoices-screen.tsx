@@ -4,7 +4,7 @@ import { type BillingCustomer, type BillingParty, invoiceCurrency } from "@ambia
 import { parseMoney } from "@ambial/core/money";
 import { ArrowLeft, Plus, ReceiptText } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
 import {
@@ -44,6 +44,7 @@ import { RecurringInvoicesTab } from "./recurring-invoices-tab";
 type InvoiceFilterStatus = "" | "draft" | "issued" | "paid" | "credited" | "void";
 const EMPTY_DELIVERIES: InvoiceEmailDeliveryRecord[] = [];
 const EMPTY_SCHEDULES: RecurringInvoiceSchedule[] = [];
+const EMPTY_CUSTOMERS: BillingCustomer[] = [];
 
 function statusOf(item: InvoiceSummary): Exclude<InvoiceFilterStatus, ""> {
   if (item.voided) return "void";
@@ -89,7 +90,16 @@ export function InvoicesScreen({
   const [savedInvoice, setSavedInvoice] = useState<InvoiceRecord | null>(null);
   const [schedules, setSchedules] = useState<RecurringInvoiceSchedule[]>(recurringSchedules);
   const [createRecurringOpen, setCreateRecurringOpen] = useState(false);
-  const [customers, setCustomers] = useState(defaults?.customers ?? []);
+  const serverCustomers = defaults?.customers ?? EMPTY_CUSTOMERS;
+  const [customers, setCustomers] = useState(serverCustomers);
+
+  useEffect(() => {
+    setSchedules(recurringSchedules);
+  }, [recurringSchedules]);
+
+  useEffect(() => {
+    setCustomers(serverCustomers);
+  }, [serverCustomers]);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<InvoiceFilterStatus>("");
   const seller: BillingParty = defaults?.seller ?? {

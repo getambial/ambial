@@ -104,7 +104,9 @@ export function RecurringScheduleDialog({
   const today = new Date().toISOString().slice(0, 10);
   const defaultCurrency = shell?.company.reportingCurrency ?? "GBP";
   const defaultTermsDays = seller.paymentTermsDays ?? 30;
-  const initialAnchor = existing?.anchorDate ?? today;
+  const hasPriorRuns = Boolean(existing && existing.nextOccurrenceIndex > 0);
+  const initialAnchor =
+    hasPriorRuns && existing?.nextRunDate ? existing.nextRunDate : (existing?.anchorDate ?? today);
   const initialVatEligible = shell
     ? canRecordVatOn(shell.company, initialAnchor, shell.capabilities.role)
     : vatRates.length > 0;
@@ -144,6 +146,18 @@ export function RecurringScheduleDialog({
   const vatEligible = shell
     ? canRecordVatOn(shell.company, effectiveVatDate, shell.capabilities.role)
     : vatRates.length > 0;
+  const hasTaxLines = invoiceSections(terms).some((section) =>
+    section.lines.some((line) => line.tax !== undefined),
+  );
+
+  function removeVatFromAllLines() {
+    updateTerms({
+      sections: invoiceSections(terms).map((section) => ({
+        ...section,
+        lines: section.lines.map(({ tax: _tax, ...line }) => line),
+      })),
+    });
+  }
 
   function updateTerms(patch: Partial<InvoiceTerms>) {
     setTerms((current) => ({ ...current, ...patch }));
@@ -161,15 +175,15 @@ export function RecurringScheduleDialog({
     if (pending) return;
     const trimmedName = name.trim();
     if (!trimmedName || trimmedName.length > MAX_RECURRING_NAME_LENGTH) {
-      setError(t("invoices.scheduleNamePlaceholder"));
+      setError(t("invoices.validationScheduleNameRequired"));
       return;
     }
     if (!isValidIsoDate(anchorDate)) {
-      setError(t("invoices.validationIssueDateInvalid"));
+      setError(t("invoices.validationStartDateInvalid"));
       return;
     }
     if (endDate && (!isValidIsoDate(endDate) || endDate < anchorDate)) {
-      setError(t("invoices.validationDueDateBeforeIssue"));
+      setError(t("invoices.validationEndDateBeforeStart"));
       return;
     }
     const parsedDays = Number(paymentTermsDays);
@@ -206,8 +220,8 @@ export function RecurringScheduleDialog({
         anchorDate,
         endDate: endDate || null,
         paymentTermsDays: parsedDays,
-        recipientEmail: recipientEmail.trim() || null,
-        emailNote: emailNote.trim() || null,
+        recipientEmail: actionMode === "issue_and_email" ? recipientEmail.trim() || null : null,
+        emailNote: actionMode === "issue_and_email" ? emailNote.trim() || null : null,
         templateTerms: validatedTemplate,
       });
       if ("error" in result) {
@@ -295,7 +309,7 @@ export function RecurringScheduleDialog({
           <TextField
             id={`${formId}-start`}
             type="date"
-            label={t("invoices.startDate")}
+            label={hasPriorRuns ? t("invoices.nextInvoiceDate") : t("invoices.startDate")}
             required
             disabled={pending}
             value={anchorDate}
@@ -426,6 +440,15 @@ export function RecurringScheduleDialog({
             </NativeSelect>
           </div>
         </div>
+
+        {!vatEligible && hasTaxLines ? (
+          <Feedback tone="warning" title={t("invoices.vatIneligibleDraftTitle")}>
+            <p className="mb-2">{t("invoices.vatIneligibleDraftBody")}</p>
+            <Button type="button" size="sm" variant="secondary" onClick={removeVatFromAllLines}>
+              {t("invoices.removeVatFromAllLines")}
+            </Button>
+          </Feedback>
+        ) : null}
 
         <InvoiceLinesEditor
           currency={currency}

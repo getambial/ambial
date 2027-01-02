@@ -27,7 +27,7 @@ export async function POST(request: Request) {
   const provided = match?.[1];
   if (!provided || !secretsMatch(provided, secret)) {
     return NextResponse.json(
-      { error: "Unauthorized." },
+      { error: "Unauthorised." },
       { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }

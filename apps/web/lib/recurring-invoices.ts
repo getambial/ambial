@@ -77,7 +77,7 @@ export function isValidIsoDate(value: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (month < 1 || month > 12 || day < 1) return false;
+  if (year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1) return false;
   return day <= daysInMonth(year, month);
 }
 
@@ -104,6 +104,9 @@ export function computeOccurrenceDate(
   const monthsPerStep = cadence === "monthly" ? 1 : cadence === "quarterly" ? 3 : 12;
   const totalMonths = anchorYear * 12 + (anchorMonth - 1) + occurrenceIndex * monthsPerStep;
   const targetYear = Math.floor(totalMonths / 12);
+  if (targetYear < 1900 || targetYear > 9999) {
+    throw new Error(`Computed date year out of range: ${targetYear}`);
+  }
   const targetMonth = (totalMonths % 12) + 1;
   const targetDay = Math.min(anchorDay, daysInMonth(targetYear, targetMonth));
   return formatIsoDate(targetYear, targetMonth, targetDay);
@@ -118,7 +121,11 @@ export function addCalendarDays(isoDate: string, days: number): string {
   }
   const [yearStr, monthStr, dayStr] = isoDate.split("-");
   const utc = new Date(Date.UTC(Number(yearStr), Number(monthStr) - 1, Number(dayStr) + days));
-  return formatIsoDate(utc.getUTCFullYear(), utc.getUTCMonth() + 1, utc.getUTCDate());
+  const resultYear = utc.getUTCFullYear();
+  if (resultYear < 1900 || resultYear > 9999) {
+    throw new Error(`Computed date year out of range: ${resultYear}`);
+  }
+  return formatIsoDate(resultYear, utc.getUTCMonth() + 1, utc.getUTCDate());
 }
 
 export function computeNextRun(

@@ -269,6 +269,7 @@ export default {
   cadenceQuarterly: "Quarterly",
   cadenceYearly: "Yearly",
   startDate: "Start date",
+  nextInvoiceDate: "Next invoice date",
   endDateOptional: "End date (optional)",
   paymentTermsDays: "Payment terms (days)",
   whenDue: "When due",
@@ -307,7 +308,10 @@ export default {
   runDueNow: "Run due now",
   runningDue: "Running due…",
   runDueSummary:
-    "Processed {processed} schedules ({drafts} drafts, {issued} issued, {emailed} emailed, {failed} failed).",
+    "Processed {processed, plural, one {# schedule} other {# schedules}} ({drafts, plural, one {# draft} other {# drafts}}, {issued} issued, {emailed} emailed, {failed} failed).",
+  validationScheduleNameRequired: "Enter a schedule name.",
+  validationStartDateInvalid: "Enter a valid start date.",
+  validationEndDateBeforeStart: "End date must be on or after the start date.",
   recurringEmailNotConfiguredHelp:
     "Outbound email is not configured on this server yet. Invoices will still be issued, and you can email them once AMBIAL_EMAIL_FROM and a provider are set.",
   viewGeneratedInvoice: "Open invoice",

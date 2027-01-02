@@ -158,6 +158,9 @@ function revalidateInvoiceViews(companyId: string) {
   revalidatePath(`/app/companies/${companyId}/invoices`);
   revalidatePath(`/app/companies/${companyId}`);
   revalidatePath(`/app/companies/${companyId}/reports`);
+  revalidatePath(`/app/companies/${companyId}/reports/profit-and-loss`);
+  revalidatePath(`/app/companies/${companyId}/reports/balance-sheet`);
+  revalidatePath(`/app/companies/${companyId}/reports/vat-return`);
 }
 
 export async function createRecurringAction(companyId: string, input: RecurringScheduleInput) {
@@ -232,6 +235,7 @@ export async function runDueRecurringAction(
       createdDrafts: summary.createdDrafts,
       issued: summary.issued,
       emailed: summary.emailed,
+      emailFailed: summary.emailFailed,
       failed: summary.failed,
       schedules,
     };

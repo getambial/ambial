@@ -8,12 +8,18 @@ import {
 } from "./recurring-invoices";
 
 describe("recurring invoice calendar primitives", () => {
-  it("validates real calendar dates including leap years", () => {
+  it("validates real calendar dates including leap years and rejects out-of-range years", () => {
     expect(isValidIsoDate("2028-02-29")).toBe(true);
     expect(isValidIsoDate("2026-02-29")).toBe(false);
     expect(isValidIsoDate("2026-04-31")).toBe(false);
     expect(isValidIsoDate("2026-13-01")).toBe(false);
+    expect(isValidIsoDate("0000-01-01")).toBe(false);
+    expect(isValidIsoDate("0050-01-01")).toBe(false);
+    expect(isValidIsoDate("1899-12-31")).toBe(false);
     expect(isValidIsoDate("not-a-date")).toBe(false);
+    expect(() => addCalendarDays("0050-01-01", 30)).toThrow("Invalid date");
+    expect(() => addCalendarDays("9999-12-31", 1)).toThrow("out of range");
+    expect(() => computeOccurrenceDate("9999-12-01", "monthly", 1)).toThrow("out of range");
   });
 
   it("clamps month-end anchor dates without drifting across months or leap years", () => {

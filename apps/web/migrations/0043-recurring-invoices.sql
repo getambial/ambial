@@ -19,6 +19,7 @@ CREATE TABLE recurring_invoice_schedule (
   last_run_at timestamptz,
   last_error text CHECK (last_error IS NULL OR length(last_error) <= 1000),
   created_by text NOT NULL REFERENCES "user"(id),
+  authorized_by text NOT NULL REFERENCES "user"(id),
   created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE (company_id, id),

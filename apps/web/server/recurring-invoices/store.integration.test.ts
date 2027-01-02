@@ -175,7 +175,18 @@ describe.skipIf(!databaseUrl)("recurring invoices store (PostgreSQL)", () => {
     expect(run2.run.scheduledDate).toBe("2026-02-28");
     expect(run2.schedule.nextRunDate).toBe("2026-03-31");
 
-    // Re-anchoring anchorDate/cadence after existing runs does not collide on occurrence_index.
+    // Cadence-only edit (even if caller sends historical anchorDate) MUST NOT rewind nextRunDate to Jan 31.
+    const cadenceOnly = await recurring.updateSchedule(owner, companyId, monthEnd.id, {
+      name: "Harbour month-end retainer",
+      cadence: "quarterly",
+      actionMode: "draft",
+      anchorDate: "2026-01-31",
+      paymentTermsDays: 14,
+      templateTerms: templateTerms("Month-end retainer"),
+    });
+    expect(cadenceOnly.nextRunDate).toBe("2026-03-31");
+
+    // Explicitly re-anchoring to a new future date after existing runs works without colliding on occurrence_index.
     const reanchored = await recurring.updateSchedule(owner, companyId, monthEnd.id, {
       name: "Harbour quarterly retainer",
       cadence: "quarterly",
@@ -191,12 +202,16 @@ describe.skipIf(!databaseUrl)("recurring invoices store (PostgreSQL)", () => {
     expect(run3.schedule.nextRunDate).toBe("2026-09-01");
     expect(await recurring.listRuns(owner, companyId, monthEnd.id)).toHaveLength(3);
 
-    // Pause prevents manual generation; resume restores it.
+    // Pause prevents manual generation without polluting lastError; resume restores it.
     const paused = await recurring.setScheduleStatus(owner, companyId, monthEnd.id, "paused");
     expect(paused.status).toBe("paused");
     await expect(recurring.runSchedule(owner, companyId, monthEnd.id)).rejects.toMatchObject({
       code: "validation",
     });
+    const stillPaused = (await recurring.listSchedules(owner, companyId)).find(
+      (s) => s.id === monthEnd.id,
+    );
+    expect(stillPaused?.lastError).toBeNull();
     await recurring.setScheduleStatus(owner, companyId, monthEnd.id, "active");
 
     // 3. Auto-issue + email schedule with 2 occurrences completes automatically on endDate.
@@ -288,23 +303,28 @@ describe.skipIf(!databaseUrl)("recurring invoices store (PostgreSQL)", () => {
       }),
     ).rejects.toMatchObject({ code: "validation" });
 
-    // 8. Cron runner processes due schedules and rejects schedules whose creator lost permission.
+    // 8. Cron runner prioritises healthy schedules over older errored ones (no starvation),
+    // pauses schedules whose acting member lost permission with a visible error, and recovers
+    // once an authorised member resumes the schedule.
     const cronSched = await recurring.createSchedule(owner, companyId, {
       name: "Cron retainer",
       cadence: "monthly",
       actionMode: "draft",
-      anchorDate: "2026-08-01",
+      anchorDate: "2026-07-15",
       paymentTermsDays: 30,
       templateTerms: templateTerms("Cron retainer"),
     });
-    const cronSummary = await recurring.runAllDueForCron({ asOfDate: "2026-08-01" });
-    expect(
-      cronSummary.results.some(
-        (r) => r.scheduleId === cronSched.id && r.status === "created_draft",
-      ),
-    ).toBe(true);
+    // Even with limit: 1 and lockedSched having an older due date (2026-02-15) with lastError set,
+    // healthy cronSched (2026-07-15, lastError IS NULL) runs first instead of being starved.
+    const cronPrioritised = await recurring.runAllDueForCron({ asOfDate: "2026-07-15", limit: 1 });
+    expect(cronPrioritised.results).toHaveLength(1);
+    expect(cronPrioritised.results[0]).toMatchObject({
+      scheduleId: cronSched.id,
+      status: "created_draft",
+    });
 
-    // Demote a second creator to viewer and verify cron refuses to run their schedule.
+    // Demote a second creator to viewer: cron pauses their schedule with an actionable error,
+    // and owner resuming transfers authorized_by so cron runs it cleanly.
     const tempEditor = randomUUID();
     await database.query(
       `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
@@ -330,6 +350,81 @@ describe.skipIf(!databaseUrl)("recurring invoices store (PostgreSQL)", () => {
     const revokedCron = await recurring.runAllDueForCron({ asOfDate: "2026-08-15" });
     const revokedResult = revokedCron.results.find((r) => r.scheduleId === revokedSched.id);
     expect(revokedResult?.status).toBe("failed");
+    const pausedAfterRevoke = (await recurring.listSchedules(owner, companyId)).find(
+      (s) => s.id === revokedSched.id,
+    );
+    expect(pausedAfterRevoke?.status).toBe("paused");
+    expect(pausedAfterRevoke?.lastError).toContain("no longer has permission");
+
+    // Owner resumes -> transfers authorized_by to owner -> next cron tick succeeds.
+    await recurring.setScheduleStatus(owner, companyId, revokedSched.id, "active");
+    const recoveredCron = await recurring.runAllDueForCron({ asOfDate: "2026-08-15" });
+    expect(
+      recoveredCron.results.some(
+        (r) => r.scheduleId === revokedSched.id && r.status === "created_draft",
+      ),
+    ).toBe(true);
+
+    // 9. Zero-decimal JPY recurring schedule round-trips cleanly.
+    const jpyTerms: InvoiceTerms = {
+      customer: ukBuyer.name,
+      description: "Tokyo support retainer",
+      amount: "150000",
+      currency: "JPY",
+      issueDate: "2026-09-01",
+      dueDate: "2026-10-01",
+      seller: ukSeller,
+      buyer: ukBuyer,
+      sections: [
+        {
+          id: "jpy-sec",
+          title: "Support",
+          lines: [
+            {
+              id: "jpy-line",
+              description: "Monthly support",
+              quantity: "1",
+              unit: "month",
+              rate: "150000",
+            },
+          ],
+        },
+      ],
+    };
+    const jpySched = await recurring.createSchedule(owner, companyId, {
+      name: "JPY retainer",
+      cadence: "monthly",
+      actionMode: "issue",
+      anchorDate: "2026-09-01",
+      paymentTermsDays: 30,
+      templateTerms: jpyTerms,
+    });
+    const jpyRun = await recurring.runSchedule(owner, companyId, jpySched.id);
+    if (jpyRun.skipped) throw new Error("Expected jpyRun");
+    const jpyInvoice = await invoices.loadInvoice(owner, companyId, jpyRun.invoiceId);
+    expect(jpyInvoice?.invoice.currency).toBe("JPY");
+    expect(jpyInvoice?.invoice.amount).toBe("150000");
+
+    // 10. Deregistering VAT after schedule creation blocks running VAT-bearing schedules.
+    const vatSched = await recurring.createSchedule(owner, companyId, {
+      name: "Post-deregistration VAT schedule",
+      cadence: "monthly",
+      actionMode: "draft",
+      anchorDate: "2026-10-01",
+      paymentTermsDays: 30,
+      templateTerms: templateTerms("VAT retainer", true),
+    });
+    await locks.updateLockDate(owner, companyId, {
+      lockDate: null,
+      reason: "Clear lock before deregistering VAT",
+    });
+    await settings.saveCompanySettings(owner, companyId, {
+      vatSettings: { registered: false, effectiveFrom: null },
+      seller: ukSeller,
+    });
+    await expect(recurring.runSchedule(owner, companyId, vatSched.id)).rejects.toMatchObject({
+      code: "validation",
+    });
 
     // Clean delete works for owner, blocked for viewer.
     await expect(recurring.deleteSchedule(viewer, companyId, cronSched.id)).rejects.toBeInstanceOf(

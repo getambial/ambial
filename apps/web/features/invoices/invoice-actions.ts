@@ -26,6 +26,7 @@ export type RunDueRecurringActionResult = {
   createdDrafts: number;
   issued: number;
   emailed: number;
+  emailFailed: number;
   failed: number;
   schedules: RecurringInvoiceSchedule[];
 };

@@ -65,6 +65,7 @@ type ScheduleRow = {
   last_run_at: Date | null;
   last_error: string | null;
   created_by: string;
+  authorized_by: string;
   created_at: Date;
   updated_at: Date;
 };
@@ -85,7 +86,7 @@ type RunRow = {
 const SCHEDULE_COLUMNS = `id, company_id, name, status, cadence, action_mode,
   anchor_date::text, end_date::text, anchor_base_index, next_occurrence_index,
   next_run_date::text, payment_terms_days, recipient_email, email_note,
-  template_terms, last_run_at, last_error, created_by, created_at, updated_at`;
+  template_terms, last_run_at, last_error, created_by, authorized_by, created_at, updated_at`;
 
 function toSchedule(row: ScheduleRow): RecurringInvoiceSchedule {
   return {
@@ -284,6 +285,7 @@ export type RunDueSchedulesSummary = {
   createdDrafts: number;
   issued: number;
   emailed: number;
+  emailFailed: number;
   failed: number;
   results: Array<{
     scheduleId: string;
@@ -312,6 +314,17 @@ export function recurringInvoiceStore(database: Pool) {
     );
   }
 
+  async function pauseScheduleWithError(companyId: string, scheduleId: string, message: string) {
+    await database.query(
+      `UPDATE recurring_invoice_schedule
+       SET status = CASE WHEN status = 'active' THEN 'paused' ELSE status END,
+           last_error = $3,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE company_id = $1 AND id = $2`,
+      [companyId, scheduleId, message.slice(0, 1000)],
+    );
+  }
+
   async function runSchedule(
     userId: string,
     companyId: string,
@@ -331,6 +344,7 @@ export function recurringInvoiceStore(database: Pool) {
     }
     const onlyWhenDue = options?.onlyWhenDue ?? false;
     let authorized = false;
+    let recordErrorOnFailure = false;
 
     let phase1:
       | { skipped: true; schedule: RecurringInvoiceSchedule }
@@ -378,6 +392,10 @@ export function recurringInvoiceStore(database: Pool) {
         if (onlyWhenDue && sched.next_run_date > asOfDate) {
           return { skipped: true as const, schedule: toSchedule(sched) };
         }
+
+        // Only persist last_error for real execution/accounting/validation failures on an active
+        // runnable occurrence, not for manual clicks against already paused/completed schedules.
+        recordErrorOnFailure = true;
 
         const scheduledDate = sched.next_run_date;
         const dueDate = addCalendarDays(scheduledDate, sched.payment_terms_days);
@@ -537,7 +555,12 @@ export function recurringInvoiceStore(database: Pool) {
         };
       });
     } catch (error) {
-      if (authorized && error instanceof RecurringInvoiceError && error.code !== "not-found") {
+      if (
+        authorized &&
+        recordErrorOnFailure &&
+        error instanceof RecurringInvoiceError &&
+        error.code !== "not-found"
+      ) {
         // Persist actionable error on the schedule after authorisation, without advancing next_run_date.
         await recordScheduleError(companyId, scheduleId, error.message).catch(() => {});
       }
@@ -635,6 +658,9 @@ export function recurringInvoiceStore(database: Pool) {
       companyId: string,
       scheduleId: string,
     ): Promise<RecurringInvoiceRun[]> {
+      if (typeof scheduleId !== "string" || !scheduleId.trim()) {
+        throw new RecurringInvoiceError("validation", "Recurring schedule not found.");
+      }
       return readOnly(userId, companyId, async (client) => {
         const result = await client.query<RunRow>(
           `SELECT r.id, r.schedule_id, r.occurrence_index, r.scheduled_date::text,
@@ -693,9 +719,10 @@ export function recurringInvoiceStore(database: Pool) {
           `INSERT INTO recurring_invoice_schedule (
              id, company_id, name, status, cadence, action_mode,
              anchor_date, end_date, anchor_base_index, next_occurrence_index, next_run_date,
-             payment_terms_days, recipient_email, email_note, template_terms, created_by
+             payment_terms_days, recipient_email, email_note, template_terms,
+             created_by, authorized_by
            )
-           VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, 0, 0, $6, $8, $9, $10, $11, $12)
+           VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, 0, 0, $6, $8, $9, $10, $11, $12, $12)
            RETURNING ${SCHEDULE_COLUMNS}`,
           [
             id,
@@ -743,14 +770,44 @@ export function recurringInvoiceStore(database: Pool) {
           throw new RecurringInvoiceError("not-found", "Recurring schedule not found.");
         }
 
-        const anchorOrCadenceChanged =
-          existing.anchor_date !== normalized.anchorDate || existing.cadence !== normalized.cadence;
-        const anchorBaseIndex = anchorOrCadenceChanged
-          ? existing.next_occurrence_index
-          : existing.anchor_base_index;
+        // Preserve existing anchor/month-end cadence when editing a schedule that has already run:
+        // - If the caller submits the existing next_run_date (UI edit of an active schedule) or the
+        //   historical anchor_date with unchanged cadence, keep anchor_date & anchor_base_index as-is.
+        // - If cadence changes on a schedule that has already run without explicitly picking a new
+        //   future date, re-anchor at existing.next_run_date (never rewinding to a past anchor_date).
+        // - If the caller explicitly changes the next/start date, re-anchor to normalized.anchorDate.
+        const hasPriorRuns = existing.next_occurrence_index > 0;
+        const cadenceChanged = existing.cadence !== normalized.cadence;
+        const dateMatchesExistingAnchor = normalized.anchorDate === existing.anchor_date;
+        const dateMatchesExistingNext =
+          existing.next_run_date !== null && normalized.anchorDate === existing.next_run_date;
+
+        let effectiveAnchorDate: string;
+        let anchorBaseIndex: number;
+        if (!hasPriorRuns) {
+          effectiveAnchorDate = normalized.anchorDate;
+          anchorBaseIndex = 0;
+        } else if (!cadenceChanged && (dateMatchesExistingNext || dateMatchesExistingAnchor)) {
+          effectiveAnchorDate = existing.anchor_date;
+          anchorBaseIndex = existing.anchor_base_index;
+        } else if (cadenceChanged && dateMatchesExistingAnchor && existing.next_run_date) {
+          effectiveAnchorDate = existing.next_run_date;
+          anchorBaseIndex = existing.next_occurrence_index;
+        } else {
+          effectiveAnchorDate = normalized.anchorDate;
+          anchorBaseIndex = existing.next_occurrence_index;
+        }
+
+        if (normalized.endDate && normalized.endDate < effectiveAnchorDate) {
+          throw new RecurringInvoiceError(
+            "validation",
+            "End date must be on or after the next invoice date.",
+          );
+        }
+
         const relativeIndex = existing.next_occurrence_index - anchorBaseIndex;
         const nextCalc = computeNextRun(
-          normalized.anchorDate,
+          effectiveAnchorDate,
           normalized.cadence,
           normalized.endDate,
           relativeIndex,
@@ -761,7 +818,7 @@ export function recurringInvoiceStore(database: Pool) {
             ? "paused"
             : "active";
 
-        const nextDateForCheck = nextCalc.nextRunDate ?? normalized.anchorDate;
+        const nextDateForCheck = nextCalc.nextRunDate ?? effectiveAnchorDate;
         const effectiveTerms: InvoiceTerms = {
           ...normalized.templateTerms,
           issueDate: nextDateForCheck,
@@ -805,6 +862,7 @@ export function recurringInvoiceStore(database: Pool) {
                recipient_email = $12,
                email_note = $13,
                template_terms = $14,
+               authorized_by = $15,
                last_error = NULL,
                updated_at = CURRENT_TIMESTAMP
            WHERE company_id = $1 AND id = $2
@@ -816,7 +874,7 @@ export function recurringInvoiceStore(database: Pool) {
             nextStatus,
             normalized.cadence,
             normalized.actionMode,
-            normalized.anchorDate,
+            effectiveAnchorDate,
             normalized.endDate,
             anchorBaseIndex,
             nextCalc.nextRunDate,
@@ -824,6 +882,7 @@ export function recurringInvoiceStore(database: Pool) {
             normalized.recipientEmail,
             normalized.emailNote,
             JSON.stringify(effectiveTerms),
+            userId,
           ],
         );
         const updated = result.rows[0];
@@ -838,6 +897,9 @@ export function recurringInvoiceStore(database: Pool) {
       scheduleId: string,
       status: "active" | "paused",
     ): Promise<RecurringInvoiceSchedule> {
+      if (typeof scheduleId !== "string" || !scheduleId.trim()) {
+        throw new RecurringInvoiceError("validation", "Recurring schedule not found.");
+      }
       if (status !== "active" && status !== "paused") {
         throw new RecurringInvoiceError("validation", "Choose a valid schedule status.");
       }
@@ -862,11 +924,12 @@ export function recurringInvoiceStore(database: Pool) {
         const result = await client.query<ScheduleRow>(
           `UPDATE recurring_invoice_schedule
            SET status = $3,
+               authorized_by = CASE WHEN $3 = 'active' THEN $4 ELSE authorized_by END,
                last_error = CASE WHEN $3 = 'active' THEN NULL ELSE last_error END,
                updated_at = CURRENT_TIMESTAMP
            WHERE company_id = $1 AND id = $2
            RETURNING ${SCHEDULE_COLUMNS}`,
-          [companyId, scheduleId, status],
+          [companyId, scheduleId, status, userId],
         );
         const updated = result.rows[0];
         if (!updated) throw new Error("Failed to update schedule status.");
@@ -875,6 +938,9 @@ export function recurringInvoiceStore(database: Pool) {
     },
 
     async deleteSchedule(userId: string, companyId: string, scheduleId: string): Promise<void> {
+      if (typeof scheduleId !== "string" || !scheduleId.trim()) {
+        throw new RecurringInvoiceError("validation", "Recurring schedule not found.");
+      }
       await write(userId, companyId, "invoices.write", async (client) => {
         const result = await client.query(
           "DELETE FROM recurring_invoice_schedule WHERE company_id = $1 AND id = $2",
@@ -897,14 +963,15 @@ export function recurringInvoiceStore(database: Pool) {
       if (!isValidIsoDate(asOfDate)) {
         throw new RecurringInvoiceError("validation", "Enter a valid run date.");
       }
-      // Verify write permission up front and select currently due schedule IDs.
+      // Verify write permission up front and select currently due schedule IDs, prioritising
+      // healthy schedules (last_error IS NULL) so failing ones cannot starve healthy schedules.
       const dueRows = await write(userId, companyId, "invoices.write", async (client) => {
         const result = await client.query<{ id: string; name: string }>(
           `SELECT id, name
            FROM recurring_invoice_schedule
            WHERE company_id = $1 AND status = 'active'
              AND next_run_date IS NOT NULL AND next_run_date <= $2
-           ORDER BY next_run_date ASC, id ASC
+           ORDER BY (last_error IS NOT NULL) ASC, next_run_date ASC, id ASC
            LIMIT 50`,
           [companyId, asOfDate],
         );
@@ -916,6 +983,7 @@ export function recurringInvoiceStore(database: Pool) {
         createdDrafts: 0,
         issued: 0,
         emailed: 0,
+        emailFailed: 0,
         failed: 0,
         results: [],
       };
@@ -932,6 +1000,7 @@ export function recurringInvoiceStore(database: Pool) {
           if (outcome.run.status === "created_draft") summary.createdDrafts += 1;
           else if (outcome.run.status === "emailed") summary.emailed += 1;
           else if (outcome.run.status === "issued") summary.issued += 1;
+          if (outcome.emailError) summary.emailFailed += 1;
           summary.results.push({
             scheduleId: row.id,
             scheduleName: row.name,
@@ -959,8 +1028,9 @@ export function recurringInvoiceStore(database: Pool) {
 
     /**
      * Headless cron entry point: runs at most one due occurrence per active schedule across
-     * companies, verifying each schedule's creator still holds `invoices.write` permission inside
-     * the company transaction (never relying on an implicit owner default).
+     * companies, prioritising healthy schedules so failing ones cannot starve other tenants, and
+     * verifying each schedule's `authorized_by` member still holds `invoices.write` permission
+     * inside the company transaction (never relying on an implicit owner default).
      */
     async runAllDueForCron(options?: {
       asOfDate?: string;
@@ -976,14 +1046,14 @@ export function recurringInvoiceStore(database: Pool) {
         id: string;
         company_id: string;
         name: string;
-        created_by: string;
+        authorized_by: string;
       }>(
-        `SELECT id, company_id, name, created_by
+        `SELECT id, company_id, name, authorized_by
          FROM recurring_invoice_schedule
          WHERE status = 'active'
            AND next_run_date IS NOT NULL
            AND next_run_date <= $1
-         ORDER BY next_run_date ASC, id ASC
+         ORDER BY (last_error IS NOT NULL) ASC, next_run_date ASC, id ASC
          LIMIT $2`,
         [asOfDate, limit],
       );
@@ -993,13 +1063,14 @@ export function recurringInvoiceStore(database: Pool) {
         createdDrafts: 0,
         issued: 0,
         emailed: 0,
+        emailFailed: 0,
         failed: 0,
         results: [],
       };
 
       for (const row of dueRows.rows) {
         try {
-          const outcome = await runSchedule(row.created_by, row.company_id, row.id, {
+          const outcome = await runSchedule(row.authorized_by, row.company_id, row.id, {
             onlyWhenDue: true,
             asOfDate,
             emailOptions: options?.emailOptions,
@@ -1009,6 +1080,7 @@ export function recurringInvoiceStore(database: Pool) {
           if (outcome.run.status === "created_draft") summary.createdDrafts += 1;
           else if (outcome.run.status === "emailed") summary.emailed += 1;
           else if (outcome.run.status === "issued") summary.issued += 1;
+          if (outcome.emailError) summary.emailFailed += 1;
           summary.results.push({
             scheduleId: row.id,
             scheduleName: row.name,
@@ -1020,14 +1092,25 @@ export function recurringInvoiceStore(database: Pool) {
         } catch (error) {
           summary.processed += 1;
           summary.failed += 1;
+          let message =
+            error instanceof RecurringInvoiceError
+              ? error.message
+              : "Could not generate recurring invoice.";
+          // If the acting member lost membership or write permission, pause the schedule with a
+          // clear error so an authorised member can edit or resume it to take ownership.
+          if (
+            error instanceof RecurringInvoiceError &&
+            (error.code === "not-found" || error.message === t("server.insufficientPermission"))
+          ) {
+            message =
+              "The member who last updated this schedule no longer has permission to issue invoices. Resume or edit the schedule to reactivate it.";
+            await pauseScheduleWithError(row.company_id, row.id, message).catch(() => {});
+          }
           summary.results.push({
             scheduleId: row.id,
             scheduleName: row.name,
             status: "failed",
-            error:
-              error instanceof RecurringInvoiceError
-                ? error.message
-                : "Could not generate recurring invoice.",
+            error: message,
           });
         }
       }
