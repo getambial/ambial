@@ -21,15 +21,11 @@ const config: NextConfig = {
     ];
   },
   async redirects() {
-    return [
-      ...["/companies/:path*", "/login", "/signup", "/api/auth/:path*"].map((source) => ({
-        source,
-        destination: `/app${source}`,
-        permanent: true,
-      })),
-      { source: "/i/:token", destination: "/invoice/:token", permanent: true },
-      { source: "/cn/:token", destination: "/credit-note/:token", permanent: true },
-    ];
+    return ["/companies/:path*", "/login", "/signup", "/api/auth/:path*"].map((source) => ({
+      source,
+      destination: `/app${source}`,
+      permanent: true,
+    }));
   },
 };
 
