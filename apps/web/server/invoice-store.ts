@@ -99,7 +99,7 @@ const creditNoteProjection = `CASE WHEN cn.id IS NOT NULL THEN
 const creditNoteJoin =
   'LEFT JOIN invoice_credit_note cn ON cn.company_id = i.company_id AND cn.invoice_id = i.id LEFT JOIN "user" cnu ON cnu.id = cn.issued_by';
 
-function invoiceMonetaryColumns(terms: InvoiceTerms) {
+export function invoiceMonetaryColumns(terms: InvoiceTerms) {
   const currency = invoiceCurrency(terms);
   const gross = parseMoney(terms.amount, currency);
   const net = invoiceNetAmount(terms);
@@ -153,7 +153,7 @@ type CompanyVatContext = {
   vat_effective_from: string | null;
 };
 
-async function readCompanyVatContext(
+export async function readCompanyVatContext(
   client: Pick<PoolClient, "query">,
   companyId: string,
 ): Promise<CompanyVatContext | null> {
@@ -167,7 +167,7 @@ async function readCompanyVatContext(
   return companyResult.rows[0] ?? null;
 }
 
-async function assertCompanyInvoiceTaxRates(
+export async function assertCompanyInvoiceTaxRates(
   client: Pick<PoolClient, "query">,
   companyId: string,
   draft: InvoiceTerms,
