@@ -2277,6 +2277,16 @@ describe("readGenericBankCsv", () => {
       "Amount After Settlement D/C (GBP) VAT 20%",
       "Amount After Settlement D/C (in GBP) VAT inc.",
       "Amount After Settlement D/C (in Sterling) VAT paid",
+      "Amount After Settlement D/C (Code) VAT paid",
+      "Amount After Settlement D/C (Type) VAT paid",
+      "Amount After Settlement D/C (Status) VAT paid",
+      "Amount After Settlement D/C (Column) VAT paid",
+      "Amount After Settlement D/C (Card Type) VAT paid",
+      "Amount After Settlement D/C (including VAT) VAT paid",
+      "Amount After Settlement Debit/Credit (Code) VAT paid",
+      "Amount After Settlement Debit/Credit (Type) VAT paid",
+      "Amount After Settlement Debit/Credit (Status) VAT paid",
+      "Amount After Settlement Debit/Credit (Column) VAT paid",
       "Amount After Settlement D/C in Sterling VAT paid",
       "Amount After Settlement D/C in £ VAT inclusive",
       "Amount After Settlement D/C in € VAT inclusive",
@@ -2383,25 +2393,33 @@ describe("readGenericBankCsv", () => {
       }
     }
 
-    // Standalone "Amount After Settlement D/C in Sterling VAT paid" with flag "1" must not auto-select
-    const sterlingFlagCsv = [
-      "Date,Description,Amount After Settlement D/C in Sterling VAT paid",
-      "2026-03-01,Purchase,1",
-    ].join("\n");
-    expect(inspectBankCsv(sterlingFlagCsv).suggested.amountColumn).toBeUndefined();
-    expect(() =>
-      readGenericBankCsv(sterlingFlagCsv, {
-        accountName: "Sterling Flag",
-        currency: "GBP",
-        delimiter: ",",
-        numberFormat: "dot",
-        dateColumn: "Date",
-        dateFormat: "iso",
-        descriptionColumn: "Description",
-        amountMode: "signed",
-        amountColumn: "Amount After Settlement D/C in Sterling VAT paid",
-      }),
-    ).toThrow();
+    // Standalone direction-flag headers with flag "1" must never auto-select or parse as money
+    for (const flagHdr of [
+      "Amount After Settlement D/C in Sterling VAT paid",
+      "Amount After Settlement D/C (Code) VAT paid",
+      "Amount After Settlement D/C (Type) VAT paid",
+      "Amount After Settlement D/C (Status) VAT paid",
+      "Amount After Settlement D/C (Column) VAT paid",
+      "Amount After Settlement Debit/Credit (Code) VAT paid",
+      "Amount After Settlement Debit/Credit (Type) VAT paid",
+      "Amount After Settlement Debit/Credit (Status) VAT paid",
+    ]) {
+      const flagCsv = [`Date,Description,${flagHdr}`, "2026-03-01,Purchase,1"].join("\n");
+      expect(inspectBankCsv(flagCsv).suggested.amountColumn).toBeUndefined();
+      expect(() =>
+        readGenericBankCsv(flagCsv, {
+          accountName: "Direction Flag",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: flagHdr,
+        }),
+      ).toThrow();
+    }
 
     for (const moneyCell of ["£1", "£1.00", "£0", "£0.00", "97"]) {
       const placeholderMoneyCsv = [

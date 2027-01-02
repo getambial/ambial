@@ -884,6 +884,35 @@ const TAX_TREATMENT_QUALIFIERS = new Set([
   "excluded",
   "exempt",
   "free",
+  "paid",
+]);
+
+const STANDALONE_PAREN_DIRECTION_QUALIFIERS = new Set([
+  ...DIRECTION_INDICATOR_STANDALONE_TOKENS,
+  ...DIRECTION_INDICATOR_NOUN_TOKENS,
+  "code",
+  "type",
+  "status",
+  "value",
+  "val",
+  "col",
+  "column",
+  "field",
+  "label",
+  "id",
+  "ref",
+]);
+
+// Only natural-language payment/flow pairs can legitimately modify a following fee/adjustment noun
+// (e.g. "Debit/Credit Card Fees", "Cash-In/Out Fees"). Abbreviated accounting direction codes
+// ("D/C", "DR/CR", "S/H", "Af/Bij", "Soll/Haben", "DBIT/CRDT") are unconditionally direction markers.
+const FEE_MODIFIER_CAPABLE_DIRECTION_PAIRS = new Set([
+  "debit:credit",
+  "credit:debit",
+  "débit:crédit",
+  "crédit:débit",
+  "in:out",
+  "out:in",
 ]);
 
 function isAdjustmentHeadToken(token: string): boolean {
@@ -986,8 +1015,9 @@ function effectiveAmountTokens(header: string): string[] {
       if (!TRAILING_DIRECTION_PAIR_KEYS.has(pairKey)) continue;
       const sameContext =
         firstItem.segment === secondItem.segment && firstItem.depth === secondItem.depth;
+      const canModifyFeeNoun = FEE_MODIFIER_CAPABLE_DIRECTION_PAIRS.has(pairKey);
       let hadAdjustmentInCurrentClause = false;
-      if (sameContext && !firstItem.afterCoordinator) {
+      if (canModifyFeeNoun && sameContext && !firstItem.afterCoordinator) {
         for (let b = j - 1; b >= 0; b -= 1) {
           const prevItem = trailingItems[b];
           if (!prevItem) break;
@@ -1002,23 +1032,28 @@ function effectiveAmountTokens(header: string): string[] {
         }
       }
       let modifiesAdjustmentNoun = false;
-      if (sameContext && !hadAdjustmentInCurrentClause) {
+      if (canModifyFeeNoun && sameContext && !hadAdjustmentInCurrentClause) {
         const pairSegment = firstItem.segment;
         const pairDepth = firstItem.depth;
         for (let k = j + 2; k < trailingItems.length; k += 1) {
           const item = trailingItems[k];
           if (!item || item.segment !== pairSegment || item.depth < pairDepth) break;
           const afterTok = item.token;
-          // Inside parentheses, stop only on genuine currency boundaries (e.g. "D/C (GBP) VAT 20%",
-          // "D/C (in GBP) VAT inc.", "D/C (in Sterling) VAT paid", "D/C (local currency) VAT 20%")
-          // while skipping benign parenthetical fee modifiers ("(Card)", "(Card Type)", "(including VAT)").
+          // Inside parentheses, stop on currency boundaries ("(GBP)", "(in GBP)", "(in Sterling)",
+          // "(local currency)") and on standalone parenthesised direction qualifiers ("(Code)",
+          // "(Type)", "(Status)", "(Column)") while skipping benign multi-word or fee modifiers
+          // such as "(Card)", "(Card Type)", or "(including VAT)".
           if (item.depth > pairDepth) {
+            const isStandaloneParenToken =
+              (trailingItems[k - 1]?.depth ?? 0) < item.depth &&
+              (trailingItems[k + 1]?.depth ?? 0) < item.depth;
             if (
               (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) ||
               afterTok === "currency" ||
               afterTok === "curr" ||
               afterTok === "ccy" ||
-              (afterTok === "in" && !isFeeModifierIn(trailingItems, k, pairSegment))
+              (afterTok === "in" && !isFeeModifierIn(trailingItems, k, pairSegment)) ||
+              (isStandaloneParenToken && STANDALONE_PAREN_DIRECTION_QUALIFIERS.has(afterTok))
             ) {
               break;
             }
