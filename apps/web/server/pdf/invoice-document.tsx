@@ -52,12 +52,13 @@ export function formatPdfMoney(value: Money): string {
     .replace(/[\u00a0\u202f]/g, " ")
     .replace(/\u2212/g, "-");
   if (WIN_ANSI_SAFE_PATTERN.test(narrow)) {
-    return narrow;
+    return narrow.includes(value.currency) ? narrow : `${narrow} ${value.currency}`;
   }
-  return getFormatter(value.currency, "code")
+  const byCode = getFormatter(value.currency, "code")
     .format(decimal)
     .replace(/[\u00a0\u202f]/g, " ")
     .replace(/\u2212/g, "-");
+  return byCode.includes(value.currency) ? byCode : `${byCode} ${value.currency}`;
 }
 
 export function safePdfLogoDataUrl(logoDataUrl?: string): string | null {

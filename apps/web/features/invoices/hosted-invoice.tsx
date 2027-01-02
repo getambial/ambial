@@ -3,10 +3,11 @@ import { Download } from "lucide-react";
 import Image from "next/image";
 
 import { AmbialLogo } from "@/components/brand/ambial-logo";
-import { ButtonLink } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import { publicInvoicePdfPath } from "@/lib/invoices";
+import { cn } from "@/lib/utils";
 import { bankDetailFields } from "./bank-detail-fields";
 import { billingAddressLines, PartyDetails } from "./billing-party-details";
 import { InvoiceLinesSummary, InvoiceTotalsBreakdown } from "./invoice-lines-summary";
@@ -76,13 +77,14 @@ export function HostedInvoice({
           <AmbialLogo width={100} />
           <div className="flex flex-wrap items-center gap-2">
             {shareToken ? (
-              <ButtonLink
+              <a
                 href={publicInvoicePdfPath(shareToken)}
-                variant="primary"
-                leadingIcon={<Download />}
+                download
+                className={cn(buttonVariants({ variant: "primary" }), "no-underline")}
               >
-                {t("invoices.downloadPdf")}
-              </ButtonLink>
+                <Download aria-hidden="true" />
+                <span>{t("invoices.downloadPdf")}</span>
+              </a>
             ) : null}
             <InvoicePrintButton />
           </div>

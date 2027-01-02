@@ -22,7 +22,7 @@ import { Ban, Copy, Download, ExternalLink, FileMinus, Pencil, Send } from "luci
 import { type MouseEvent, useEffect, useId, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
-import { Button, ButtonLink } from "@/components/ui/button";
+import { Button, ButtonLink, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Feedback } from "@/components/ui/feedback";
@@ -43,6 +43,7 @@ import {
   publicInvoicePdfPath,
 } from "@/lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";
+import { cn } from "@/lib/utils";
 import { toInvoiceLineTax } from "@/lib/vat";
 import { BuyerPicker, PartyDetails, SellerEditor } from "./billing-parties";
 import { InvoicePaymentInstructions, SellerDetails } from "./billing-party-details";
@@ -386,13 +387,14 @@ export function InvoiceDetail({
             >
               {t("invoices.openCreditNote")}
             </ButtonLink>
-            <ButtonLink
+            <a
               href={publicCreditNotePdfPath(creditNote.shareToken)}
-              size="sm"
-              leadingIcon={<Download />}
+              download
+              className={cn(buttonVariants({ size: "sm" }), "no-underline")}
             >
-              {t("invoices.downloadPdf")}
-            </ButtonLink>
+              <Download aria-hidden="true" />
+              <span>{t("invoices.downloadPdf")}</span>
+            </a>
             <Button
               size="sm"
               leadingIcon={<Copy />}
@@ -616,9 +618,14 @@ export function InvoiceDetail({
                   >
                     {t("invoices.openInvoice")}
                   </ButtonLink>
-                  <ButtonLink href={publicInvoicePdfPath(shareToken)} leadingIcon={<Download />}>
-                    {t("invoices.downloadPdf")}
-                  </ButtonLink>
+                  <a
+                    href={publicInvoicePdfPath(shareToken)}
+                    download
+                    className={cn(buttonVariants(), "no-underline")}
+                  >
+                    <Download aria-hidden="true" />
+                    <span>{t("invoices.downloadPdf")}</span>
+                  </a>
                   <Button
                     leadingIcon={<Copy />}
                     onClick={async () => {

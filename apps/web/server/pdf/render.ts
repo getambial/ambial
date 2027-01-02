@@ -55,12 +55,13 @@ export function pdfDownloadResponse(
   pdf: RenderedPdf,
   disposition: "attachment" | "inline" = "attachment",
 ): Response {
+  const safeName = safePdfFilename("document", pdf.filename.replace(/\.pdf$/i, ""));
   return new Response(new Uint8Array(pdf.buffer), {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
       "Content-Length": String(pdf.buffer.byteLength),
-      "Content-Disposition": `${disposition}; filename="${pdf.filename}"`,
+      "Content-Disposition": `${disposition}; filename="${safeName}"`,
       "Cache-Control": "private, no-store",
       "Referrer-Policy": "no-referrer",
       "X-Robots-Tag": "noindex, nofollow",

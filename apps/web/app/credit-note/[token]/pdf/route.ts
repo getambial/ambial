@@ -16,6 +16,7 @@ export async function GET(request: Request, { params }: RouteContext): Promise<R
         "Cache-Control": "private, no-store",
         "Referrer-Policy": "no-referrer",
         "X-Robots-Tag": "noindex, nofollow",
+        "X-Content-Type-Options": "nosniff",
       },
     });
   }
