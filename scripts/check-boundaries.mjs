@@ -160,34 +160,125 @@ function isUseClientModule(file) {
   return false;
 }
 
+function isComponentName(name) {
+  return /^[A-Z]/.test(name) && !/^[A-Z0-9_]+$/.test(name);
+}
+
+const localExportsCache = new Map();
+function getLocalDeclaredExports(file) {
+  let cached = localExportsCache.get(file);
+  if (cached) return cached;
+  cached = new Set();
+  const source = getRscSource(file);
+  for (const statement of source.statements) {
+    const hasExportModifier =
+      ts.canHaveModifiers(statement) &&
+      ts.getModifiers(statement)?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword);
+    if (hasExportModifier) {
+      if (
+        (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) &&
+        statement.name
+      ) {
+        cached.add(statement.name.text);
+      } else if (ts.isVariableStatement(statement)) {
+        for (const decl of statement.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name)) cached.add(decl.name.text);
+        }
+      }
+      if (ts.getModifiers(statement)?.some((mod) => mod.kind === ts.SyntaxKind.DefaultKeyword)) {
+        cached.add("default");
+      }
+    } else if (ts.isExportAssignment(statement)) {
+      cached.add("default");
+    } else if (
+      ts.isExportDeclaration(statement) &&
+      !statement.isTypeOnly &&
+      !statement.moduleSpecifier &&
+      statement.exportClause &&
+      ts.isNamedExports(statement.exportClause)
+    ) {
+      for (const el of statement.exportClause.elements) {
+        if (!el.isTypeOnly) cached.add(el.name.text);
+      }
+    }
+  }
+  localExportsCache.set(file, cached);
+  return cached;
+}
+
+function moduleExportsName(file, exportName, visited = new Set()) {
+  const key = `${file}::${exportName}`;
+  if (visited.has(key)) return false;
+  visited.add(key);
+  if (getLocalDeclaredExports(file).has(exportName)) return true;
+  const source = getRscSource(file);
+  for (const statement of source.statements) {
+    if (
+      !ts.isExportDeclaration(statement) ||
+      statement.isTypeOnly ||
+      !statement.moduleSpecifier ||
+      !ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      continue;
+    }
+    const next = resolveWebModule(file, statement.moduleSpecifier.text);
+    if (!next) continue;
+    if (!statement.exportClause) {
+      if (exportName !== "default" && moduleExportsName(next, exportName, visited)) return true;
+    } else if (ts.isNamedExports(statement.exportClause)) {
+      for (const el of statement.exportClause.elements) {
+        if (el.isTypeOnly) continue;
+        if (el.name.text === exportName) {
+          return moduleExportsName(next, (el.propertyName ?? el.name).text, visited);
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function findClientOriginForExport(targetFile, exportName, visited = new Set()) {
   const key = `${targetFile}::${exportName}`;
   if (visited.has(key)) return null;
   visited.add(key);
-  if (isUseClientModule(targetFile)) return targetFile;
+  if (isUseClientModule(targetFile)) {
+    return moduleExportsName(targetFile, exportName) ? targetFile : null;
+  }
+  if (getLocalDeclaredExports(targetFile).has(exportName)) return null;
   const source = getRscSource(targetFile);
+  // Check explicit named re-exports first so they take precedence over star re-exports.
   for (const statement of source.statements) {
     if (
       ts.isExportDeclaration(statement) &&
       !statement.isTypeOnly &&
       statement.moduleSpecifier &&
-      ts.isStringLiteral(statement.moduleSpecifier)
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      statement.exportClause &&
+      ts.isNamedExports(statement.exportClause)
     ) {
       const next = resolveWebModule(targetFile, statement.moduleSpecifier.text);
       if (!next) continue;
-      if (!statement.exportClause) {
-        const hit = findClientOriginForExport(next, exportName, visited);
-        if (hit) return hit;
-      } else if (ts.isNamedExports(statement.exportClause)) {
-        for (const el of statement.exportClause.elements) {
-          if (el.isTypeOnly) continue;
-          const exported = el.name.text;
-          const original = (el.propertyName ?? el.name).text;
-          if (exported === exportName) {
-            return findClientOriginForExport(next, original, visited);
-          }
+      for (const el of statement.exportClause.elements) {
+        if (el.isTypeOnly) continue;
+        if (el.name.text === exportName) {
+          return findClientOriginForExport(next, (el.propertyName ?? el.name).text, visited);
         }
       }
+    }
+  }
+  if (exportName === "default") return null;
+  for (const statement of source.statements) {
+    if (
+      ts.isExportDeclaration(statement) &&
+      !statement.isTypeOnly &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier) &&
+      !statement.exportClause
+    ) {
+      const next = resolveWebModule(targetFile, statement.moduleSpecifier.text);
+      if (!next) continue;
+      const hit = findClientOriginForExport(next, exportName, visited);
+      if (hit) return hit;
     }
   }
   return null;
@@ -216,6 +307,16 @@ function checkServerClientBoundaries() {
     const source = getRscSource(file);
     for (const statement of source.statements) {
       if (
+        ts.isExportDeclaration(statement) &&
+        !statement.isTypeOnly &&
+        statement.moduleSpecifier &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const target = resolveWebModule(file, statement.moduleSpecifier.text);
+        if (target && !isUseClientModule(target)) queue.push(target);
+        continue;
+      }
+      if (
         !ts.isImportDeclaration(statement) ||
         !statement.importClause ||
         statement.importClause.isTypeOnly ||
@@ -226,13 +327,22 @@ function checkServerClientBoundaries() {
       const target = resolveWebModule(file, statement.moduleSpecifier.text);
       if (!target) continue;
       if (!isUseClientModule(target)) queue.push(target);
+      if (statement.importClause.name) {
+        const defaultName = statement.importClause.name.text;
+        const clientOrigin = findClientOriginForExport(target, "default");
+        if (clientOrigin && !isComponentName(defaultName)) {
+          failures.push(
+            `${path.relative(root, file)}: Server module cannot import non-component default "${defaultName}" from client module ${path.relative(root, clientOrigin)}`,
+          );
+        }
+      }
       const bindings = statement.importClause.namedBindings;
       if (bindings && ts.isNamedImports(bindings)) {
         for (const el of bindings.elements) {
           if (el.isTypeOnly) continue;
           const importedName = (el.propertyName ?? el.name).text;
           const clientOrigin = findClientOriginForExport(target, importedName);
-          if (clientOrigin && !/^[A-Z]/.test(importedName)) {
+          if (clientOrigin && !isComponentName(importedName)) {
             failures.push(
               `${path.relative(root, file)}: Server module cannot import non-component "${importedName}" from client module ${path.relative(root, clientOrigin)}`,
             );

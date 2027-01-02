@@ -165,14 +165,14 @@ export function HostedCreditNote({
           </div>
 
           <div className="mt-6 flex justify-end border-t border-border pt-4 print:mt-4 print:break-inside-avoid print:border-0 print:pt-2">
-            <dl className="m-0 grid min-w-[260px] gap-1.5 text-body tabular-nums">
+            <dl className="m-0 grid min-w-[min(100%,260px)] max-w-full gap-1.5 text-body tabular-nums">
               {taxSummary && netCredit && taxCredit ? (
                 <>
                   <div className="flex justify-between gap-6">
                     <dt className="text-muted-foreground">
                       {t("invoices.creditNoteSubtotalExVat")}
                     </dt>
-                    <dd className="m-0">
+                    <dd className="m-0 shrink-0">
                       <MoneyAmount value={netCredit} />
                     </dd>
                   </div>
@@ -182,7 +182,7 @@ export function HostedCreditNote({
                         <dt className="text-muted-foreground">
                           {t("invoices.creditNoteVatTotal")} · {group.rate.name}
                         </dt>
-                        <dd className="m-0">
+                        <dd className="m-0 shrink-0">
                           <MoneyAmount value={negateMoney(group.tax)} />
                         </dd>
                       </div>
@@ -190,7 +190,7 @@ export function HostedCreditNote({
                   ) : (
                     <div className="flex justify-between gap-6">
                       <dt className="text-muted-foreground">{t("invoices.creditNoteVatTotal")}</dt>
-                      <dd className="m-0">
+                      <dd className="m-0 shrink-0">
                         <MoneyAmount value={taxCredit} />
                       </dd>
                     </div>
@@ -199,7 +199,7 @@ export function HostedCreditNote({
               ) : null}
               <div className="flex justify-between gap-6 border-t border-border pt-2 font-medium text-foreground">
                 <dt>{t("invoices.creditNoteTotal")}</dt>
-                <dd className="m-0 text-section">
+                <dd className="m-0 shrink-0 text-section">
                   <MoneyAmount value={grossCredit} />
                 </dd>
               </div>

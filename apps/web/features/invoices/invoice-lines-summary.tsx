@@ -72,9 +72,9 @@ export function InvoiceTotalsBreakdown({ terms }: { terms: InvoiceTerms }) {
   }
   if (!taxSummary) {
     return (
-      <div className="flex items-baseline justify-end gap-4">
-        <span className="text-body font-medium text-muted-foreground">{t("invoices.total")}</span>
-        <strong className="text-title font-medium tracking-[-0.02em] tabular-nums">
+      <div className="flex min-w-[min(100%,260px)] max-w-full items-baseline justify-between gap-6 print:border-t print:border-border/70 print:pt-2">
+        <span className="text-body font-medium text-foreground">{t("invoices.total")}</span>
+        <strong className="shrink-0 text-title font-medium tracking-[-0.02em] tabular-nums">
           <MoneyAmount value={amount} />
         </strong>
       </div>
@@ -82,10 +82,10 @@ export function InvoiceTotalsBreakdown({ terms }: { terms: InvoiceTerms }) {
   }
   const nonZeroGroups = taxSummary.byRate.filter((group) => group.tax.minorUnits > 0n);
   return (
-    <dl className="m-0 grid min-w-[260px] gap-1.5 text-body tabular-nums">
+    <dl className="m-0 grid min-w-[min(100%,260px)] max-w-full gap-1.5 text-body tabular-nums">
       <div className="flex items-baseline justify-between gap-6 text-muted-foreground">
         <dt>{t("invoices.subtotalExVat")}</dt>
-        <dd className="m-0 font-medium text-foreground">
+        <dd className="m-0 shrink-0 font-medium text-foreground">
           <MoneyAmount value={taxSummary.totalNet} />
         </dd>
       </div>
@@ -98,7 +98,7 @@ export function InvoiceTotalsBreakdown({ terms }: { terms: InvoiceTerms }) {
             <dt>
               {t("invoices.vatTotal")} · {group.rate.name}
             </dt>
-            <dd className="m-0 font-medium text-foreground">
+            <dd className="m-0 shrink-0 font-medium text-foreground">
               <MoneyAmount value={group.tax} />
             </dd>
           </div>
@@ -106,14 +106,14 @@ export function InvoiceTotalsBreakdown({ terms }: { terms: InvoiceTerms }) {
       ) : (
         <div className="flex items-baseline justify-between gap-6 text-muted-foreground">
           <dt>{t("invoices.vatTotal")}</dt>
-          <dd className="m-0 font-medium text-foreground">
+          <dd className="m-0 shrink-0 font-medium text-foreground">
             <MoneyAmount value={taxSummary.totalTax} />
           </dd>
         </div>
       )}
       <div className="mt-1 flex items-baseline justify-between gap-6 border-t border-border/70 pt-2">
         <dt className="font-medium text-foreground">{t("invoices.totalIncVat")}</dt>
-        <dd className="m-0 text-title font-medium tracking-[-0.02em] text-foreground">
+        <dd className="m-0 shrink-0 text-title font-medium tracking-[-0.02em] text-foreground">
           <MoneyAmount value={amount} />
         </dd>
       </div>
