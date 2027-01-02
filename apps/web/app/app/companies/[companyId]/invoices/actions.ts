@@ -4,7 +4,12 @@ import { t } from "@/i18n";
 
 import type { BillingCustomer, InvoiceTerms } from "@ambial/core/invoices";
 import { revalidatePath } from "next/cache";
-import type { InvoiceActionResult } from "@/features/invoices/invoice-actions";
+import type {
+  InvoiceActionResult,
+  SendInvoiceEmailResult,
+} from "@/features/invoices/invoice-actions";
+import type { InvoiceEmailDocumentKind } from "@/lib/invoices";
+import { InvoiceEmailError, sendInvoiceDocumentEmail } from "@/server/email";
 import { InvoiceStoreError } from "@/server/invoice-store";
 import {
   createDraft,
@@ -93,4 +98,30 @@ export async function issueCreditNoteAction(
     revalidatePath(`/app/companies/${companyId}/reports/vat-return`);
     return record;
   });
+}
+
+export async function sendInvoiceEmailAction(
+  companyId: string,
+  input: {
+    invoiceId: string;
+    documentKind: InvoiceEmailDocumentKind;
+    recipientEmail: string;
+    note?: string;
+  },
+): Promise<SendInvoiceEmailResult> {
+  const user = await getUser();
+  if (!user) return { error: t("invoices.sessionEnded") };
+  try {
+    const outcome = await sendInvoiceDocumentEmail(user.id, companyId, input);
+    revalidatePath(`/app/companies/${companyId}/invoices`);
+    if (outcome.error) {
+      return { error: outcome.error, delivery: outcome.delivery };
+    }
+    return { data: outcome.delivery };
+  } catch (error) {
+    if (error instanceof InvoiceEmailError) {
+      return { error: error.message };
+    }
+    return { error: t("invoices.emailSendFailed") };
+  }
 }

@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { listInvoiceEmailDeliveries } from "@/server/email";
 import { listInvoices, loadEditorDefaults, loadInvoice } from "@/server/invoices";
 import InvoicesPage from "./page";
 
@@ -9,10 +10,15 @@ vi.mock("./actions", () => ({
   issueInvoiceAction: vi.fn(),
   voidInvoiceAction: vi.fn(),
   issueCreditNoteAction: vi.fn(),
+  sendInvoiceEmailAction: vi.fn(),
 }));
 vi.mock("@/server/session", () => ({ getUser: async () => ({ id: "founder" }) }));
 vi.mock("@/server/companies", () => ({
   getCompany: async () => ({ id: "studio", name: "Studio" }),
+}));
+vi.mock("@/server/email", () => ({
+  getEmailAvailability: () => ({ configured: true, provider: "resend" }),
+  listInvoiceEmailDeliveries: vi.fn(async () => []),
 }));
 vi.mock("@/server/invoices", () => ({
   listInvoices: vi.fn(async () => []),
@@ -26,12 +32,19 @@ it("loads summaries for the list, billing defaults for a new draft and only the 
   expect(listInvoices).toHaveBeenCalledExactlyOnceWith("founder", "studio");
   expect(loadEditorDefaults).not.toHaveBeenCalled();
   expect(loadInvoice).not.toHaveBeenCalled();
+  expect(listInvoiceEmailDeliveries).not.toHaveBeenCalled();
 
   await InvoicesPage({ params, searchParams: Promise.resolve({ invoice: "new" }) });
   expect(loadEditorDefaults).toHaveBeenCalledExactlyOnceWith("founder", "studio");
   expect(loadInvoice).not.toHaveBeenCalled();
+  expect(listInvoiceEmailDeliveries).not.toHaveBeenCalled();
 
   await InvoicesPage({ params, searchParams: Promise.resolve({ invoice: "draft-id" }) });
   expect(loadInvoice).toHaveBeenCalledExactlyOnceWith("founder", "studio", "draft-id");
+  expect(listInvoiceEmailDeliveries).toHaveBeenCalledExactlyOnceWith(
+    "founder",
+    "studio",
+    "draft-id",
+  );
   expect(listInvoices).toHaveBeenCalledTimes(1);
 });
