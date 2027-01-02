@@ -651,15 +651,24 @@ function isPrepositionalCurrencyIn(
   tokens: readonly string[],
   inIdx: number,
 ): boolean {
-  const nextTok = tokens[inIdx + 1];
-  if (nextTok?.length !== 3 || !isIsoCurrencyCode(nextTok.toUpperCase())) {
-    return false;
+  if (tokens[inIdx] !== "in") return false;
+  let occurrence = 0;
+  for (let i = 0; i < inIdx; i += 1) {
+    if (tokens[i] === "in") occurrence += 1;
   }
-  const normalized = stripHeaderCurrencySymbols(header);
-  for (const match of normalized.matchAll(/(?:^|[\s(])in\s+([A-Za-z]{3})(?=$|[^A-Za-z0-9])/gi)) {
-    if ((match[1] ?? "").toLowerCase() === nextTok) return true;
-  }
-  return false;
+  const normalized = header
+    .normalize("NFKC")
+    .replace(/([a-z\u00e0-\u00ff])([A-Z\u00c0-\u00de])/g, "$1 $2");
+  const matches = [...normalized.matchAll(/(?<![\p{L}\p{N}])in(?![\p{L}\p{N}])/giu)];
+  const match = matches[occurrence];
+  if (!match || match.index === undefined) return false;
+  const before = normalized.slice(0, match.index);
+  // Never treat slash direction pairs like "Out / In GBP" or "Out/In £" as currency prepositions.
+  if (/\bout\s*\/\s*$/i.test(before)) return false;
+  const after = normalized.slice(match.index + match[0].length);
+  const isoMatch = /^[\s_]+([A-Za-z]{3})(?=$|[^A-Za-z0-9])/.exec(after);
+  if (isoMatch?.[1] && isIsoCurrencyCode(isoMatch[1].toUpperCase())) return true;
+  return /^\s+(?:[\p{L}\p{M}]+)?\p{Sc}/u.test(after);
 }
 
 const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
@@ -684,6 +693,7 @@ const CONVERSION_HEAD_NOUNS = new Set([
 const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
 
 const UNCONDITIONAL_DIRECTION_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ["db", "cr"],
   ["dr", "cr"],
   ["af", "bij"],
   ["soll", "haben"],
@@ -785,13 +795,17 @@ function hasAncillaryNonAmountToken(header: string): boolean {
   );
 }
 
-function endsWithNaturalDirectionPair(tokens: readonly string[]): boolean {
+function endsWithNaturalDirectionPair(header: string, tokens: readonly string[]): boolean {
   let end = tokens.length - 1;
   while (end >= 0) {
     const tok = tokens[end] ?? "";
+    if (tok.length === 3 && isIsoCurrencyCode(tok.toUpperCase())) {
+      end -= 1;
+      continue;
+    }
     if (
-      (tok.length === 3 && isIsoCurrencyCode(tok.toUpperCase())) ||
-      CURRENCY_CLAUSE_PREPOSITIONS.has(tok)
+      CURRENCY_CLAUSE_PREPOSITIONS.has(tok) &&
+      (tok !== "in" || isPrepositionalCurrencyIn(header, tokens, end))
     ) {
       end -= 1;
       continue;
@@ -836,7 +850,7 @@ function isDirectionIndicatorColumn(header: string, rows: string[][], colIdx: nu
   const hasAbbrevPair = UNCONDITIONAL_DIRECTION_PAIRS.some(
     ([a, b]) => rawSet.has(a) && rawSet.has(b),
   );
-  if (hasDAndC || hasSAndH || hasAbbrevPair || endsWithNaturalDirectionPair(rawTokens)) {
+  if (hasDAndC || hasSAndH || hasAbbrevPair || endsWithNaturalDirectionPair(header, rawTokens)) {
     return true;
   }
   const rawHasDebit =
