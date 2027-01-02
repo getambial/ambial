@@ -27,13 +27,19 @@ import { t } from "@/i18n";
 import { formatDate } from "@/lib/format";
 import {
   type CsvColumnMapping,
+  type CsvDelimiter,
   type CsvHeaderInspection,
   type ImportResult,
   MAX_STATEMENT_BYTES,
   type StatementPreview,
 } from "@/lib/statement-import";
 import { cn } from "@/lib/utils";
-import { CsvColumnMapper, initialCsvMapping, isCsvMappingReady } from "./csv-column-mapper";
+import {
+  applyCsvMappingChange,
+  CsvColumnMapper,
+  initialCsvMapping,
+  isCsvMappingReady,
+} from "./csv-column-mapper";
 
 export type StatementActionResult<T> = { data: T } | { error: string };
 export type StatementImportActions = {
@@ -68,6 +74,8 @@ export function StatementImport({
   const [file, setFile] = useState<File | null>(null);
   const [inspection, setInspection] = useState<CsvHeaderInspection | null>(null);
   const [mapping, setMapping] = useState<CsvColumnMapping | null>(null);
+  const [currencyTouchedByUser, setCurrencyTouchedByUser] = useState(false);
+  const [currencyAmbiguous, setCurrencyAmbiguous] = useState(false);
   const [mode, setMode] = useState<"revolut" | "csv">("revolut");
   const [preview, setPreview] = useState<StatementPreview | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -115,6 +123,8 @@ export function StatementImport({
           setMode("csv");
           setInspection(inspected.data);
           setMapping(initialCsvMapping(targetFile.name, inspected.data, defaultCurrency));
+          setCurrencyTouchedByUser(false);
+          setCurrencyAmbiguous(Boolean(inspected.data.currencyAmbiguous));
           setPreview(null);
         }
       } else {
@@ -140,6 +150,9 @@ export function StatementImport({
     const cleaned: CsvColumnMapping = {
       ...mapping,
       accountName: mapping.accountName.trim(),
+      currencyColumn: mapping.currencyColumn || undefined,
+      delimiter: mapping.delimiter ?? "auto",
+      numberFormat: mapping.numberFormat ?? "auto",
       referenceColumn: mapping.referenceColumn || undefined,
       balanceColumn: mapping.balanceColumn || undefined,
       amountColumn: mapping.amountMode === "signed" ? mapping.amountColumn : undefined,
@@ -208,8 +221,61 @@ export function StatementImport({
   }
 
   function updateMapping<K extends keyof CsvColumnMapping>(key: K, value: CsvColumnMapping[K]) {
-    setMapping((current) => (current ? { ...current, [key]: value } : current));
+    if (!mapping || !inspection) return;
+    const updated = applyCsvMappingChange(
+      mapping,
+      key,
+      value,
+      inspection,
+      currencyTouchedByUser,
+      defaultCurrency,
+      currencyAmbiguous,
+    );
+    setMapping(updated.mapping);
+    setCurrencyTouchedByUser(updated.currencyTouchedByUser);
+    setCurrencyAmbiguous(updated.currencyAmbiguous);
     setError("");
+  }
+
+  async function handleDelimiterChange(nextDelimiter: CsvDelimiter) {
+    if (!file || !actions.inspect) {
+      updateMapping("delimiter", nextDelimiter);
+      return;
+    }
+    const seq = ++requestSeq.current;
+    setError("");
+    setPending("preview");
+    try {
+      const form = new FormData();
+      form.set("file", file);
+      form.set("delimiter", nextDelimiter);
+      const inspected = await actions.inspect(form);
+      if (seq !== requestSeq.current) return;
+      if ("error" in inspected) {
+        // Keep the last successfully inspected delimiter, headers, and mapping intact so the
+        // displayed sample rows and preview request never diverge.
+        setError(inspected.error);
+      } else {
+        setInspection(inspected.data);
+        const nextMapping = initialCsvMapping(file.name, inspected.data, defaultCurrency);
+        setMapping((current) => {
+          const latestAccountName = current?.accountName;
+          return {
+            ...nextMapping,
+            ...(latestAccountName !== undefined ? { accountName: latestAccountName } : {}),
+            delimiter: nextDelimiter,
+          };
+        });
+        setCurrencyTouchedByUser(false);
+        setCurrencyAmbiguous(Boolean(inspected.data.currencyAmbiguous));
+      }
+    } catch {
+      if (seq === requestSeq.current) {
+        setError(t("banking.theStatementCouldNotBeUploadedCheckYour"));
+      }
+    } finally {
+      if (seq === requestSeq.current) setPending(null);
+    }
   }
 
   return (
@@ -480,8 +546,10 @@ export function StatementImport({
             idPrefix={id}
             inspection={inspection}
             mapping={mapping}
+            currencyAmbiguous={currencyAmbiguous}
             pending={pending === "preview"}
             onChange={updateMapping}
+            onDelimiterChange={(next) => void handleDelimiterChange(next)}
             onPreview={() => void runGenericPreview()}
           />
         ) : (

@@ -28,6 +28,8 @@ import type {
   VatReturnUnratedItem,
 } from "../../lib/vat";
 import { readCompanyCapabilitiesInTx } from "../company-capabilities";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { InvoiceStoreError } from "../invoice-store";
 import { loadEcbRates } from "../reporting/fx";
 import { parameters, pendingReviewCount } from "../reporting/queries";
@@ -73,7 +75,9 @@ export function vatReturnStore(
     to: string,
   ) => Promise<readonly FxRateInput[]> = loadEcbRates,
   registry: CountryPackRegistry = countryPackRegistry,
+  connectorRegistry?: BankConnectorRegistryMap,
 ) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   return {
     async loadUkVatReturn(
       userId: string,
@@ -163,7 +167,7 @@ export function vatReturnStore(
           parameters(companyId, period),
         );
 
-        const pendingCount = await pendingReviewCount(client, companyId, period);
+        const pendingCount = await pendingReviewCount(client, companyId, period, syncedProviders);
         await client.query("COMMIT");
         snapshot = {
           countryCode: company.country_code,

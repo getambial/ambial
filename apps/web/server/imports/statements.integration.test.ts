@@ -112,6 +112,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
     expect(await store.listTransactions(user, otherCompanyId)).toEqual([]);
     expect(await store.listWallets(user, companyId)).toEqual([
       {
+        walletId: expect.any(String),
         provider: "revolut",
         account: "GBP wallet",
         currency: "GBP",
@@ -119,6 +120,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
         earliestDate: "2026-11-03",
         latestDate: "2026-11-03",
         latestBalance: { currency: "GBP", minorUnits: "8950" },
+        sources: [{ provider: "revolut", account: "GBP wallet" }],
       },
     ]);
   });
@@ -323,6 +325,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
     await store.confirm(user, projectionCompany, input, preview.fileHash);
     expect(await store.listWallets(user, projectionCompany)).toEqual([
       {
+        walletId: expect.any(String),
         provider: "revolut",
         account: "GBP wallet",
         currency: "GBP",
@@ -330,6 +333,7 @@ describe.skipIf(!databaseUrl)("Persistent statement imports", () => {
         earliestDate: "2026-11-01",
         latestDate: "2026-11-04",
         latestBalance: { currency: "GBP", minorUnits: "9000" },
+        sources: [{ provider: "revolut", account: "GBP wallet" }],
       },
     ]);
     const earlierInput = csv([row("older-file", "2026-11-02", "105.00")]);

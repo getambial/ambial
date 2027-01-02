@@ -200,4 +200,61 @@ describe("cash valuation at the balance sheet cutoff", () => {
       "missing-balance",
     );
   });
+
+  it("withholds cash valuation when a dormant or transaction-bearing wallet has an unresolved boundary after the selected balance", async () => {
+    const dormantUnresolved = await cashValuation([], "2026-03-03", async () => [], "GBP", [
+      {
+        wallet_id: "wal_dormant",
+        provider: "starling",
+        account: "Dormant",
+        currency: "GBP",
+        minor_units: "5000",
+        observed_date: "2026-03-01",
+        observed_at: new Date("2026-03-01T12:00:00Z"),
+        unresolved_from_date: "2026-03-02",
+      },
+    ]);
+    expect(dormantUnresolved.total).toBeNull();
+    expect(dormantUnresolved.missingCount).toBe(1);
+    expect(dormantUnresolved.wallets[0]?.issue).toBe("missing-balance");
+
+    // Multiple linked boundaries: an earlier unresolved_from_date (15 Jan) must not hide a later
+    // boundary (2 Mar) strictly after the 1 Mar balance observation on dormant or active wallets.
+    const multiBoundaryDormant = await cashValuation([], "2026-03-03", async () => [], "GBP", [
+      {
+        wallet_id: "wal_multi_dormant",
+        provider: "enable-banking",
+        account: "Linked Dormant",
+        currency: "GBP",
+        minor_units: "5000",
+        observed_date: "2026-03-01",
+        observed_at: new Date("2026-03-01T12:00:00Z"),
+        unresolved_from_date: "2026-01-15",
+        latest_unresolved_from_date: "2026-03-02",
+      },
+    ]);
+    expect(multiBoundaryDormant.total).toBeNull();
+    expect(multiBoundaryDormant.missingCount).toBe(1);
+    expect(multiBoundaryDormant.wallets[0]?.issue).toBe("missing-balance");
+
+    const txRow = row("GBP", "5000", "2026-02-20", "Operating");
+    txRow.wallet_id = "wal_multi_tx";
+    txRow.wallet_name = "Operating";
+    const multiBoundaryTx = await cashValuation([txRow], "2026-03-03", async () => [], "GBP", [
+      {
+        wallet_id: "wal_multi_tx",
+        provider: "enable-banking",
+        account: "Operating",
+        currency: "GBP",
+        minor_units: "5000",
+        observed_date: "2026-03-01",
+        observed_at: new Date("2026-03-01T12:00:00Z"),
+        unresolved_from_date: "2026-01-15",
+        latest_unresolved_from_date: "2026-03-02",
+      },
+    ]);
+    expect(multiBoundaryTx.total).toBeNull();
+    expect(multiBoundaryTx.missingCount).toBe(1);
+    expect(multiBoundaryTx.wallets[0]?.issue).toBe("missing-balance");
+  });
 });

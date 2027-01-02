@@ -12,6 +12,8 @@ import type { ReportPeriod } from "../../lib/reports";
 import type { ImportedStatementRow } from "../../lib/statement-import";
 import { cashValuation } from "../balance-sheet/cash-valuation";
 import { queryBalanceSheetSnapshot } from "../balance-sheet/store";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { readCompanyCapabilitiesInTx } from "../company-capabilities";
 import { companyReadOnly } from "../company-transaction";
 import { readLoanReport } from "../director-loans/report";
@@ -134,7 +136,9 @@ export function accountantPackStore(
   database: Pool,
   readRates = loadEcbRates,
   blobStore: ReceiptBlobStore | null = null,
+  connectorRegistry?: BankConnectorRegistryMap,
 ) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const readOnly = companyReadOnly(
     database,
     () => new AccountantPackError("not-found", t("server.companyUnavailable")),
@@ -168,8 +172,18 @@ export function accountantPackStore(
           throw new AccountantPackError("not-found", t("server.companyUnavailable"));
         }
 
-        const pnlBase = await queryProfitAndLossSnapshot(client, companyId, period);
-        const balanceSnapshot = await queryBalanceSheetSnapshot(client, companyId, period.to);
+        const pnlBase = await queryProfitAndLossSnapshot(
+          client,
+          companyId,
+          period,
+          syncedProviders,
+        );
+        const balanceSnapshot = await queryBalanceSheetSnapshot(
+          client,
+          companyId,
+          period.to,
+          syncedProviders,
+        );
         const directorLoans = await readLoanReport(client, companyId, period.to, true);
         const bankStatements = await queryStatementReport(
           client,
@@ -177,7 +191,12 @@ export function accountantPackStore(
           period.from,
           period.to,
         );
-        const periodTransactions = await queryTransactions(client, companyId, period);
+        const periodTransactions = await queryTransactions(
+          client,
+          companyId,
+          period,
+          syncedProviders,
+        );
 
         const invoiceResult = await client.query<PeriodInvoiceRow>(
           `SELECT i.id, i.number,
@@ -287,6 +306,7 @@ export function accountantPackStore(
                 (from, to) => readRates(database, from, to),
                 reportingCurrency,
                 balanceSnapshot.syncedBalances,
+                syncedProviders,
               ),
             }
           : {}),

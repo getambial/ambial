@@ -133,8 +133,9 @@ export async function insertExpenseRecord(
   ruleAttribution: ExpenseRuleAttribution | undefined,
   role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
+  syncedProviders?: readonly string[],
 ): Promise<{ expense: ApprovedExpense; approvalGeneration: number }> {
-  const amount = statementExpenseAmount(row.provider, row.evidence);
+  const amount = statementExpenseAmount(row.provider, row.evidence, syncedProviders);
   if (!amount) throw new ExpenseStoreError("validation", t("server.expensePaymentIneligible"));
   const vat = await resolveExpenseVat(
     client,
@@ -296,6 +297,7 @@ export async function insertExpense(
   ruleAttribution: ExpenseRuleAttribution | undefined,
   role: CompanyRole,
   registry: CountryPackRegistry = countryPackRegistry,
+  syncedProviders?: readonly string[],
 ): Promise<ApprovedExpense> {
   const { expense } = await insertExpenseRecord(
     client,
@@ -308,6 +310,7 @@ export async function insertExpense(
     ruleAttribution,
     role,
     registry,
+    syncedProviders,
   );
   return expense;
 }

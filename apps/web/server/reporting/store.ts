@@ -8,6 +8,8 @@ import { isAppCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { ApprovedExpense } from "../../lib/expenses";
 import type { ProfitAndLossReport, ReportOverview, ReportPeriod } from "../../lib/reports";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { InvoiceStoreError } from "../invoice-store";
 import { loadEcbRates } from "./fx";
 import { overview, spendingByCategory } from "./overview";
@@ -27,6 +29,7 @@ export async function queryProfitAndLossSnapshot(
   client: PoolClient,
   companyId: string,
   period: ReportPeriod,
+  syncedProviders?: readonly string[],
 ): Promise<Omit<ProfitAndLossReport, "valuation">> {
   const invoices = await client.query<InvoiceSource>(
     `SELECT i.id, i.number, i.terms->>'issueDate' AS date, i.currency,
@@ -127,11 +130,16 @@ export async function queryProfitAndLossSnapshot(
         amount: row.amount,
       })),
     ),
-    pendingReviewCount: await pendingReviewCount(client, companyId, period),
+    pendingReviewCount: await pendingReviewCount(client, companyId, period, syncedProviders),
   };
 }
 
-export function reportingStore(database: Pool, readRates = loadEcbRates) {
+export function reportingStore(
+  database: Pool,
+  readRates = loadEcbRates,
+  connectorRegistry?: BankConnectorRegistryMap,
+) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   async function scoped<T>(
     userId: string,
     companyId: string,
@@ -169,7 +177,7 @@ export function reportingStore(database: Pool, readRates = loadEcbRates) {
         const sales = await monthlySales(client, companyId, period);
         const expenses = await monthlyExpenses(client, companyId, period);
         const observations = await walletObservations(client, companyId, period);
-        const pendingCount = await pendingReviewCount(client, companyId, period);
+        const pendingCount = await pendingReviewCount(client, companyId, period, syncedProviders);
         return overview(period, sales, expenses, observations, pendingCount);
       });
     },
@@ -184,7 +192,7 @@ export function reportingStore(database: Pool, readRates = loadEcbRates) {
         period,
         async (client, reportingCurrency) => ({
           reportingCurrency,
-          ...(await queryProfitAndLossSnapshot(client, companyId, period)),
+          ...(await queryProfitAndLossSnapshot(client, companyId, period, syncedProviders)),
         }),
       );
       const valuation = isAppCurrency(reportingCurrency)

@@ -77,7 +77,40 @@ describe.skipIf(!databaseUrl)("Company business profile persistence", () => {
       "INSERT INTO company_member(company_id,user_id,role) VALUES($1,$2,'owner')",
       [legacyCompany, user],
     );
-    legacyTransaction = await payment(legacyCompany);
+    const legacyTxId = randomUUID();
+    const legacySourceId = randomUUID();
+    const legacyEvidenceObj = {
+      account: "GBP wallet",
+      transactionId: legacySourceId,
+      type: "TOPUP",
+      completedDate: "2026-11-03",
+      description: "Synthetic advance",
+      reference: "",
+      amount: { currency: "GBP", minorUnits: "10000" },
+      paymentAmount: { currency: "GBP", minorUnits: "10000" },
+      originalAmount: { currency: "GBP", minorUnits: "10000" },
+      fee: { currency: "GBP", minorUnits: "0" },
+      balance: { currency: "GBP", minorUnits: "10000" },
+      exchangeRate: null,
+    };
+    const legacyEvidenceHash = createHash("sha256")
+      .update(JSON.stringify(legacyEvidenceObj))
+      .digest("hex");
+    await database.query(
+      `INSERT INTO statement_transaction (
+         id, company_id, provider, account, currency, source_id, completed_date,
+         row_number, evidence, evidence_hash, source_file_hash, imported_by
+       ) VALUES ($1,$2,'revolut','GBP wallet','GBP',$3,'2026-11-03'::date,2,$4::jsonb,$5,'legacy-file',$6)`,
+      [
+        legacyTxId,
+        legacyCompany,
+        legacySourceId,
+        JSON.stringify({ rowNumber: 2, ...legacyEvidenceObj }),
+        legacyEvidenceHash,
+        user,
+      ],
+    );
+    legacyTransaction = { id: legacyTxId, evidenceHash: legacyEvidenceHash };
     await database.query(
       "INSERT INTO director_loan_advance(company_id,transaction_id,evidence_hash,currency,minor_units,lender_user_id,approved_by) VALUES($1,$2,$3,'GBP',10000,$4,$4)",
       [legacyCompany, legacyTransaction.id, legacyTransaction.evidenceHash, user],

@@ -14,7 +14,9 @@ import { formatDate } from "@/lib/format";
 import { statementProviderLabel } from "@/lib/provider-label";
 import { encodeWalletKey, type ImportedWallet } from "@/lib/statement-import";
 
-export function walletKey(wallet: Pick<ImportedWallet, "account" | "currency" | "provider">) {
+export function walletKey(
+  wallet: Pick<ImportedWallet, "walletId" | "account" | "currency" | "provider">,
+) {
   return encodeWalletKey(wallet);
 }
 
@@ -31,6 +33,11 @@ export function WalletTable({
   companyId?: string;
   selectedWalletKey?: string;
 }) {
+  const nameCurrencyCounts = new Map<string, number>();
+  for (const wallet of wallets) {
+    const k = `${wallet.account}\0${wallet.currency}`;
+    nameCurrencyCounts.set(k, (nameCurrencyCounts.get(k) ?? 0) + 1);
+  }
   return (
     <Table aria-label={t("banking.importedWallets")}>
       <TableHeader>
@@ -44,44 +51,53 @@ export function WalletTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {wallets.map((wallet) => (
-          <TableRow
-            key={walletKey(wallet)}
-            interactive={Boolean(companyId)}
-            selected={selectedWalletKey === walletKey(wallet)}
-          >
-            <TableCell>
-              {companyId ? (
-                <TableRowLink
-                  href={walletHref(companyId, wallet)}
-                  current={selectedWalletKey === walletKey(wallet)}
-                  scroll={false}
-                  replace
-                >
-                  {wallet.account}
-                </TableRowLink>
-              ) : (
-                <p className="font-medium">{wallet.account}</p>
-              )}
-              <p className="text-caption text-muted-foreground">
-                {statementProviderLabel(wallet.provider)} · {wallet.currency}
-              </p>
-            </TableCell>
-            <TableCell align="end">
-              {wallet.latestBalance ? (
-                <MoneyAmount value={deserializeMoney(wallet.latestBalance)} />
-              ) : (
-                t("banking.unavailable")
-              )}
-            </TableCell>
-            <TableCell className="text-muted-foreground max-sm:hidden">
-              {wallet.latestDate ? formatDate(wallet.latestDate) : t("banking.noTransactionsYet")}
-            </TableCell>
-            <TableCell align="end" className="max-md:hidden">
-              {wallet.rowCount}
-            </TableCell>
-          </TableRow>
-        ))}
+        {wallets.map((wallet) => {
+          const isDuplicate =
+            (nameCurrencyCounts.get(`${wallet.account}\0${wallet.currency}`) ?? 0) > 1;
+          const sources = wallet.sources ?? [];
+          const subtitle =
+            sources.length > 1
+              ? `${sources.map((src) => `${statementProviderLabel(src.provider)}: ${src.account}`).join(", ")} · ${wallet.currency}`
+              : isDuplicate && sources[0]
+                ? `${statementProviderLabel(sources[0].provider)} · ${sources[0].account} · ${wallet.currency}`
+                : `${statementProviderLabel(wallet.provider)} · ${wallet.currency}`;
+          return (
+            <TableRow
+              key={walletKey(wallet)}
+              interactive={Boolean(companyId)}
+              selected={selectedWalletKey === walletKey(wallet)}
+            >
+              <TableCell>
+                {companyId ? (
+                  <TableRowLink
+                    href={walletHref(companyId, wallet)}
+                    current={selectedWalletKey === walletKey(wallet)}
+                    scroll={false}
+                    replace
+                  >
+                    {wallet.account}
+                  </TableRowLink>
+                ) : (
+                  <p className="font-medium">{wallet.account}</p>
+                )}
+                <p className="text-caption text-muted-foreground">{subtitle}</p>
+              </TableCell>
+              <TableCell align="end">
+                {wallet.latestBalance ? (
+                  <MoneyAmount value={deserializeMoney(wallet.latestBalance)} />
+                ) : (
+                  t("banking.unavailable")
+                )}
+              </TableCell>
+              <TableCell className="text-muted-foreground max-sm:hidden">
+                {wallet.latestDate ? formatDate(wallet.latestDate) : t("banking.noTransactionsYet")}
+              </TableCell>
+              <TableCell align="end" className="max-md:hidden">
+                {wallet.rowCount}
+              </TableCell>
+            </TableRow>
+          );
+        })}
       </TableBody>
     </Table>
   );

@@ -8,10 +8,14 @@ import { type Currency, type SerializedMoney, serializeMoney } from "@ambial/cor
 import type { Pool, PoolClient } from "pg";
 import { formatDate } from "../../lib/format";
 import { applyAutoApproveBankRules } from "../bank-rules/store";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { companyReadOnly, companyWrite } from "../company-transaction";
 import { readCompanyLockDate } from "../period-locks/store";
+import { ensureWalletSource } from "../wallets/store";
 import type {
   CsvColumnMapping,
+  CsvDelimiter,
   CsvHeaderInspection,
   ExpenseCategoryChange,
   ImportedStatementRow,
@@ -106,6 +110,8 @@ function genericFileHash(input: string, mapping: CsvColumnMapping) {
 
 type StoredRow = {
   id: string;
+  wallet_id: string | null;
+  wallet_name: string | null;
   evidence: SerializedStatementRow;
   imported_at: Date;
   evidence_hash: string;
@@ -133,6 +139,7 @@ export async function queryTransactions(
   client: PoolClient,
   companyId: string,
   period?: { from: string; to: string },
+  syncedProviders: readonly string[] = syncedBankProvidersFromRegistry(),
 ): Promise<ImportedStatementRow[]> {
   const params = period ? [companyId, period.from, period.to] : [companyId];
   const dateFilter = period ? " AND t.completed_date BETWEEN $2::date AND $3::date" : "";
@@ -202,7 +209,7 @@ export async function queryTransactions(
        ) combined
        GROUP BY transaction_id
      )
-     SELECT t.id, t.evidence, t.imported_at, t.evidence_hash, t.provider, e.category AS expense_category,
+     SELECT t.id, ws.wallet_id, w.name AS wallet_name, t.evidence, t.imported_at, t.evidence_hash, t.provider, e.category AS expense_category,
             c.name AS expense_category_name, e.expense_description, e.approval_generation AS expense_approval_generation,
             e.bank_rule_id, e.bank_rule_name,
             e.auto_approved, e.category_revision,
@@ -228,6 +235,12 @@ export async function queryTransactions(
             ) END AS treatment,
             rh.history AS reversal_history
      FROM statement_transaction t
+     LEFT JOIN wallet_source ws
+       ON ws.company_id = t.company_id
+      AND ws.provider = t.provider
+      AND ws.account_name = t.account
+      AND ws.currency = t.currency
+     LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
      LEFT JOIN current_statement_expense e ON e.transaction_id = t.id AND e.company_id = t.company_id
      LEFT JOIN company_expense_category c ON c.company_id = e.company_id AND c.id = e.category
      LEFT JOIN category_histories ch ON ch.transaction_id = t.id
@@ -253,7 +266,7 @@ export async function queryTransactions(
   return rows.rows.map((row): ImportedStatementRow => {
     const counterpartId = pairs.get(row.id);
     const counterpart = counterpartId ? rowsById.get(counterpartId) : undefined;
-    const expense = statementExpenseAmount(row.provider, row.evidence);
+    const expense = statementExpenseAmount(row.provider, row.evidence, syncedProviders);
     const hasTreatment = Boolean(row.treatment) || Boolean(row.matched_stripe_payout);
     const unclassified =
       row.expense_category === null &&
@@ -262,11 +275,13 @@ export async function queryTransactions(
       !row.matched_invoice &&
       !hasTreatment;
     const eligibleTreatments = unclassified
-      ? eligibleBankTreatments(row.provider, row.evidence)
+      ? eligibleBankTreatments(row.provider, row.evidence, syncedProviders)
       : [];
     return {
       ...row.evidence,
       id: row.id,
+      ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
+      ...(row.wallet_name ? { walletName: row.wallet_name } : {}),
       provider: row.provider as StatementProvider,
       importedAt: row.imported_at.toISOString(),
       evidenceHash: row.evidence_hash,
@@ -285,12 +300,12 @@ export async function queryTransactions(
         !row.director_loan_repayment &&
         !hasTreatment &&
         row.expense_category === null &&
-        isStatementLoanRepayment(row.provider, row.evidence),
+        isStatementLoanRepayment(row.provider, row.evidence, syncedProviders),
       paymentEligible:
         !row.director_loan &&
         !row.matched_invoice &&
         !hasTreatment &&
-        isStatementPayment(row.provider, row.evidence.type, row.evidence.amount),
+        isStatementPayment(row.provider, row.evidence.type, row.evidence.amount, syncedProviders),
       expenseCategory: row.expense_category,
       expenseCategoryName: row.expense_category_name,
       expenseDescription: row.expense_description,
@@ -386,7 +401,8 @@ export async function queryStatementReport(
   }));
 }
 
-export function statementStore(database: Pool) {
+export function statementStore(database: Pool, registry?: BankConnectorRegistryMap) {
+  const syncedProviders = syncedBankProvidersFromRegistry(registry);
   const unavailable = () => new StatementImportError("not-found", t("server.companyUnavailable"));
   const forbidden = () =>
     new StatementImportError("validation", t("server.insufficientPermission"));
@@ -468,6 +484,91 @@ export function statementStore(database: Pool) {
         evidence: row,
         evidence_hash: evidenceHash(row),
       }));
+      const distinctSources = new Map<string, { accountName: string; currency: Currency }>();
+      for (const item of inserts) {
+        const key = JSON.stringify([item.account, item.currency]);
+        if (!distinctSources.has(key)) {
+          distinctSources.set(key, { accountName: item.account, currency: item.currency });
+        }
+      }
+      const incomingByWallet = new Map<
+        string,
+        Array<{ accountName: string; minDate: string; maxDate: string }>
+      >();
+      for (const source of distinctSources.values()) {
+        const walletId = await ensureWalletSource(client, companyId, {
+          provider,
+          accountName: source.accountName,
+          currency: source.currency,
+        });
+        const sourceInserts = inserts.filter(
+          (item) => item.account === source.accountName && item.currency === source.currency,
+        );
+        const sourceDates = sourceInserts.map((item) => item.completed_date).sort();
+        const incomingMin = sourceDates[0] ?? "";
+        const incomingMax = sourceDates.at(-1) ?? "";
+        // Compute this source's full projected range (existing + incoming) so incremental imports
+        // cannot interleave with a sibling source linked to the same durable wallet.
+        const ownRangeRes = await client.query<{
+          min_date: string | null;
+          max_date: string | null;
+        }>(
+          `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
+           FROM statement_transaction
+           WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
+          [companyId, provider, source.accountName, source.currency],
+        );
+        const ownMin = ownRangeRes.rows[0]?.min_date;
+        const ownMax = ownRangeRes.rows[0]?.max_date;
+        const minNewDate = ownMin && ownMin < incomingMin ? ownMin : incomingMin;
+        const maxNewDate = ownMax && ownMax > incomingMax ? ownMax : incomingMax;
+        const siblingIncoming = incomingByWallet.get(walletId) ?? [];
+        for (const prior of siblingIncoming) {
+          if (prior.minDate <= maxNewDate && minNewDate <= prior.maxDate) {
+            throw new StatementImportError(
+              "conflict",
+              `This statement creates overlapping date ranges (${minNewDate} to ${maxNewDate}) across accounts linked to the same wallet.`,
+            );
+          }
+        }
+        siblingIncoming.push({
+          accountName: source.accountName,
+          minDate: minNewDate,
+          maxDate: maxNewDate,
+        });
+        incomingByWallet.set(walletId, siblingIncoming);
+        const overlapRes = await client.query<{ min_date: string; max_date: string }>(
+          `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
+           FROM statement_transaction t
+           JOIN wallet_source ws
+             ON ws.company_id = t.company_id
+            AND ws.provider = t.provider
+            AND ws.account_name = t.account
+            AND ws.currency = t.currency
+           WHERE t.company_id = $1
+             AND ws.wallet_id = $2
+             AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)
+           GROUP BY t.provider, t.account, t.currency
+           HAVING min(t.completed_date) <= $7::date AND $6::date <= max(t.completed_date)
+           LIMIT 1`,
+          [
+            companyId,
+            walletId,
+            provider,
+            source.accountName,
+            source.currency,
+            minNewDate,
+            maxNewDate,
+          ],
+        );
+        const siblingOverlap = overlapRes.rows[0];
+        if (siblingOverlap) {
+          throw new StatementImportError(
+            "conflict",
+            `This statement (${minNewDate} to ${maxNewDate}) overlaps another source linked to this wallet (${siblingOverlap.min_date} to ${siblingOverlap.max_date}).`,
+          );
+        }
+      }
       await client.query(
         `INSERT INTO statement_transaction (id, company_id, provider, account, currency, source_id, completed_date, row_number, evidence, evidence_hash, source_file_hash, imported_by)
          SELECT i.id, $1, $2, i.account, i.currency, i.source_id, i.completed_date, i.row_number, i.evidence, i.evidence_hash, $3, $4
@@ -480,6 +581,7 @@ export function statementStore(database: Pool) {
         role,
         provider,
         insertedTransactions: inserts,
+        syncedProviders,
       });
       return {
         importedCount: newRows.length,
@@ -495,11 +597,12 @@ export function statementStore(database: Pool) {
       userId: string,
       companyId: string,
       input: string,
+      delimiter?: CsvDelimiter,
     ): Promise<CsvHeaderInspection> {
       return readOnly(userId, companyId, async () => {
         checkInputSize(input);
         try {
-          return inspectBankCsv(input);
+          return inspectBankCsv(input, delimiter);
         } catch (error) {
           throw new StatementImportError(
             "validation",
@@ -560,11 +663,14 @@ export function statementStore(database: Pool) {
       });
     },
     async listTransactions(userId: string, companyId: string): Promise<ImportedStatementRow[]> {
-      return readOnly(userId, companyId, (client) => queryTransactions(client, companyId));
+      return readOnly(userId, companyId, (client) =>
+        queryTransactions(client, companyId, undefined, syncedProviders),
+      );
     },
     async listWallets(userId: string, companyId: string): Promise<ImportedWallet[]> {
       return readOnly(userId, companyId, async (client) => {
         const rows = await client.query<{
+          wallet_id: string | null;
           provider: StatementProvider;
           account: string;
           currency: Currency;
@@ -574,46 +680,91 @@ export function statementStore(database: Pool) {
           latest_balance: SerializedMoney | null;
           latest_balance_source: "statement" | "api" | null;
           latest_balance_observed_at: Date | null;
+          sources: Array<{ provider: StatementProvider; account: string }> | null;
         }>(
           `WITH wallet_rows AS (
-             SELECT *, max(completed_date) OVER (PARTITION BY provider, account, currency) AS latest_date
-             FROM statement_transaction WHERE company_id = $1
+             SELECT t.*,
+               coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency) AS wallet_key,
+               ws.wallet_id,
+               w.name AS wallet_name,
+               max(t.completed_date) OVER (
+                 PARTITION BY coalesce(ws.wallet_id, 'raw:' || t.provider || ':' || t.account || ':' || t.currency)
+               ) AS latest_date
+             FROM statement_transaction t
+             LEFT JOIN wallet_source ws
+               ON ws.company_id = t.company_id
+              AND ws.provider = t.provider
+              AND ws.account_name = t.account
+              AND ws.currency = t.currency
+             LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
+             WHERE t.company_id = $1
            ),
            grouped AS (
-             SELECT provider, account, currency, count(*)::integer AS row_count,
+             SELECT wallet_key,
+               max(wallet_id) AS wallet_id,
+               (array_agg(provider ORDER BY completed_date DESC, row_number, id))[1] AS provider,
+               coalesce(max(wallet_name), (array_agg(account ORDER BY completed_date DESC, row_number, id))[1]) AS account,
+               currency,
+               count(*)::integer AS row_count,
                min(completed_date)::text AS earliest_date,
                max(completed_date)::text AS latest_date,
-               max(imported_at) AS latest_imported_at,
+               max(imported_at) FILTER (WHERE completed_date = latest_date) AS latest_date_imported_at,
+               max(imported_at) FILTER (WHERE coalesce((evidence->>'balanceMissing')::boolean, false)) AS latest_missing_imported_at,
                CASE WHEN count(DISTINCT source_file_hash) FILTER (WHERE completed_date = latest_date) = 1
                  AND bool_and(NOT coalesce((evidence->>'balanceMissing')::boolean, false)) FILTER (WHERE completed_date = latest_date)
                  THEN (array_agg(evidence->'balance' ORDER BY completed_date DESC, row_number, id))[1]
                  ELSE NULL END AS latest_balance
-             FROM wallet_rows GROUP BY provider, account, currency
+             FROM wallet_rows
+             GROUP BY wallet_key, currency
            ),
            synced_obs AS (
-             SELECT DISTINCT ON (provider, account_name, currency)
-               provider,
-               account_name AS account,
-               currency,
-               jsonb_build_object('currency', currency, 'minorUnits', balance_minor_units::text) AS latest_balance,
-               observed_date::text AS observed_date,
-               observed_at
-             FROM bank_account_balance_observation
-             WHERE company_id = $1
-               AND provider IN ('starling', 'enable-banking')
-             ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC
+             SELECT DISTINCT ON (coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency))
+               coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency) AS wallet_key,
+               ws.wallet_id,
+               o.provider,
+               coalesce(w.name, o.account_name) AS account,
+               o.currency,
+               jsonb_build_object('currency', o.currency, 'minorUnits', o.balance_minor_units::text) AS latest_balance,
+               o.observed_date::text AS observed_date,
+               o.observed_at
+             FROM bank_account_balance_observation o
+             LEFT JOIN wallet_source ws
+               ON ws.company_id = o.company_id
+              AND ws.provider = o.provider
+              AND ws.account_name = o.account_name
+              AND ws.currency = o.currency
+             LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
+             WHERE o.company_id = $1
+               AND o.provider = ANY($2::text[])
+             ORDER BY coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency),
+                      o.observed_date DESC, o.observed_at DESC
            ),
            active_synced_accounts AS (
-             SELECT DISTINCT c.connector_id AS provider, a.account_name AS account, a.currency
+             SELECT DISTINCT ON (coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency))
+               coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
+               ws.wallet_id,
+               c.connector_id AS provider,
+               coalesce(w.name, a.account_name) AS account,
+               a.currency
              FROM bank_connection_account a
              JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+             LEFT JOIN wallet_source ws
+               ON ws.company_id = a.company_id
+              AND ws.provider = c.connector_id
+              AND ws.account_name = a.account_name
+              AND ws.currency = a.currency
+             LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
              WHERE a.company_id = $1
-               AND c.connector_id IN ('starling', 'enable-banking')
+               AND c.connector_id = ANY($2::text[])
                AND c.status <> 'disconnected'
                AND a.removed_at IS NULL
+             ORDER BY coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency),
+                      a.created_at DESC, a.id DESC
            ),
            synced_balances AS (
-             SELECT coalesce(o.provider, a.provider) AS provider,
+             SELECT coalesce(o.wallet_key, a.wallet_key) AS wallet_key,
+                    coalesce(o.wallet_id, a.wallet_id) AS wallet_id,
+                    coalesce(o.provider, a.provider) AS provider,
                     coalesce(o.account, a.account) AS account,
                     coalesce(o.currency, a.currency) AS currency,
                     o.latest_balance,
@@ -621,48 +772,92 @@ export function statementStore(database: Pool) {
                     o.observed_at
              FROM synced_obs o
              FULL OUTER JOIN active_synced_accounts a
-               ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
+               ON a.wallet_key = o.wallet_key AND a.currency = o.currency
+           ),
+           wallet_sources AS (
+             SELECT wallet_id,
+               jsonb_agg(
+                 jsonb_build_object('provider', provider, 'account', account_name)
+                 ORDER BY created_at, provider, account_name
+               ) AS sources
+             FROM wallet_source
+             WHERE company_id = $1
+             GROUP BY wallet_id
            )
-           SELECT coalesce(g.provider, s.provider) AS provider,
+           SELECT coalesce(g.wallet_id, s.wallet_id) AS wallet_id,
+                  coalesce(s.provider, g.provider) AS provider,
                   coalesce(g.account, s.account) AS account,
                   coalesce(g.currency, s.currency) AS currency,
                   coalesce(g.row_count, 0) AS row_count,
                   g.earliest_date,
                   g.latest_date,
                   CASE
-                    WHEN g.latest_balance IS NOT NULL THEN g.latest_balance
-                    WHEN g.row_count IS NULL THEN s.latest_balance
                     WHEN s.latest_balance IS NOT NULL
-                      AND s.observed_date >= g.latest_date
-                      AND s.observed_at >= g.latest_imported_at
+                      AND (
+                        g.row_count IS NULL
+                        OR (
+                          s.observed_at >= coalesce(g.latest_missing_imported_at, '-infinity'::timestamptz)
+                          AND (
+                            s.observed_date > g.latest_date
+                            OR (
+                              s.observed_date = g.latest_date
+                              AND s.observed_at >= g.latest_date_imported_at
+                            )
+                          )
+                        )
+                      )
                     THEN s.latest_balance
+                    WHEN g.latest_balance IS NOT NULL THEN g.latest_balance
                     ELSE NULL
                   END AS latest_balance,
                   CASE
-                    WHEN g.latest_balance IS NOT NULL THEN 'statement'
-                    WHEN g.row_count IS NULL AND s.latest_balance IS NOT NULL THEN 'api'
                     WHEN s.latest_balance IS NOT NULL
-                      AND s.observed_date >= g.latest_date
-                      AND s.observed_at >= g.latest_imported_at
+                      AND (
+                        g.row_count IS NULL
+                        OR (
+                          s.observed_at >= coalesce(g.latest_missing_imported_at, '-infinity'::timestamptz)
+                          AND (
+                            s.observed_date > g.latest_date
+                            OR (
+                              s.observed_date = g.latest_date
+                              AND s.observed_at >= g.latest_date_imported_at
+                            )
+                          )
+                        )
+                      )
                     THEN 'api'
+                    WHEN g.latest_balance IS NOT NULL THEN 'statement'
                     ELSE NULL
                   END AS latest_balance_source,
                   CASE
-                    WHEN g.latest_balance IS NOT NULL THEN NULL
-                    WHEN g.row_count IS NULL THEN s.observed_at
                     WHEN s.latest_balance IS NOT NULL
-                      AND s.observed_date >= g.latest_date
-                      AND s.observed_at >= g.latest_imported_at
+                      AND (
+                        g.row_count IS NULL
+                        OR (
+                          s.observed_at >= coalesce(g.latest_missing_imported_at, '-infinity'::timestamptz)
+                          AND (
+                            s.observed_date > g.latest_date
+                            OR (
+                              s.observed_date = g.latest_date
+                              AND s.observed_at >= g.latest_date_imported_at
+                            )
+                          )
+                        )
+                      )
                     THEN s.observed_at
                     ELSE NULL
-                  END AS latest_balance_observed_at
+                  END AS latest_balance_observed_at,
+                  ws.sources
            FROM grouped g
            FULL OUTER JOIN synced_balances s
-             ON s.provider = g.provider AND s.account = g.account AND s.currency = g.currency
-           ORDER BY coalesce(g.account, s.account), coalesce(g.currency, s.currency), coalesce(g.provider, s.provider)`,
-          [companyId],
+             ON s.wallet_key = g.wallet_key AND s.currency = g.currency
+           LEFT JOIN wallet_sources ws
+             ON ws.wallet_id = coalesce(g.wallet_id, s.wallet_id)
+           ORDER BY coalesce(g.account, s.account), coalesce(g.currency, s.currency), coalesce(s.provider, g.provider)`,
+          [companyId, syncedProviders],
         );
         return rows.rows.map((row) => ({
+          ...(row.wallet_id ? { walletId: row.wallet_id } : {}),
           provider: row.provider,
           account: row.account,
           currency: row.currency,
@@ -676,6 +871,7 @@ export function statementStore(database: Pool) {
           ...(row.latest_balance_observed_at
             ? { latestBalanceObservedAt: row.latest_balance_observed_at.toISOString() }
             : {}),
+          ...(row.sources && row.sources.length > 0 ? { sources: row.sources } : {}),
         }));
       });
     },

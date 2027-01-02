@@ -14,6 +14,8 @@ import type {
 } from "../../lib/expenses";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { findActiveClassification } from "../imports/classification-guard";
 import { MAX_NEW_RECEIPT_KEY_LENGTH, normalizeTrimmedIdempotencyKey } from "../idempotency-key";
 import { assertDatesAfterLock, readCompanyLockDate } from "../period-locks/store";
@@ -65,7 +67,12 @@ function validDate(value: string) {
     date.toISOString().slice(0, 10) === value
   );
 }
-export function expenseStore(database: Pool, registry: CountryPackRegistry = countryPackRegistry) {
+export function expenseStore(
+  database: Pool,
+  registry: CountryPackRegistry = countryPackRegistry,
+  connectorRegistry?: BankConnectorRegistryMap,
+) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const unavailable = () => new ExpenseStoreError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new ExpenseStoreError("validation", t("server.insufficientPermission"));
   const write = companyWrite(database, unavailable, forbidden);
@@ -177,6 +184,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
           undefined,
           role,
           registry,
+          syncedProviders,
         );
         await client.query(
           `UPDATE statement_expense_approval
@@ -193,7 +201,7 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
       input: RecordExpensesInput,
     ): Promise<void> {
       return write(userId, companyId, "bookkeeping.write", (client, role) =>
-        recordExpenses(client, userId, companyId, input, role, registry),
+        recordExpenses(client, userId, companyId, input, role, registry, syncedProviders),
       );
     },
     async changeExpenseCategories(
@@ -244,9 +252,9 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
             exchangeRate: row.exchange_rate,
           };
           if (
-            statementExpenseAmount(row.provider, movement) ||
-            isStatementPayment(row.provider, movement.type, movement.amount) ||
-            isIncomingCreditMovement(row.provider, movement)
+            statementExpenseAmount(row.provider, movement, syncedProviders) ||
+            isStatementPayment(row.provider, movement.type, movement.amount, syncedProviders) ||
+            isIncomingCreditMovement(row.provider, movement, syncedProviders)
           )
             count += 1;
         }
@@ -283,9 +291,14 @@ export function expenseStore(database: Pool, registry: CountryPackRegistry = cou
         for (const row of rows.rows) {
           if (row.expense) report.approved.push(approved(row.expense));
           else if (
-            statementExpenseAmount(row.provider, row.evidence) ||
-            isStatementPayment(row.provider, row.evidence.type, row.evidence.amount) ||
-            isIncomingCreditMovement(row.provider, row.evidence)
+            statementExpenseAmount(row.provider, row.evidence, syncedProviders) ||
+            isStatementPayment(
+              row.provider,
+              row.evidence.type,
+              row.evidence.amount,
+              syncedProviders,
+            ) ||
+            isIncomingCreditMovement(row.provider, row.evidence, syncedProviders)
           )
             report.pendingCount += 1;
         }

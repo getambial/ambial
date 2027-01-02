@@ -88,6 +88,7 @@ export type ReportOverview = Pick<
   }[];
   spending: { categoryId: string; categoryName: string; amount: SerializedMoney }[];
   wallets: {
+    walletId?: string;
     account: string;
     currency: Currency;
     points: { date: string; balance: SerializedMoney | null; observedDate: string | null }[];

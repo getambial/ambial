@@ -1,9 +1,8 @@
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
-import { serializeMoney } from "@ambial/core/money";
+import { type Currency, serializeMoney } from "@ambial/core/money";
 import type { PoolClient } from "pg";
-import type { AppCurrency } from "../../lib/currencies";
 import type { SerializedStatementRow, StatementProvider } from "../../lib/statement-import";
 import {
   canonicalStripeBatchHash,
@@ -12,6 +11,7 @@ import {
 import { applyAutoApproveBankRules } from "../bank-rules/store";
 import { type CompanyRole, parsePersistedCompanyRole } from "../../lib/company-capabilities";
 import { readCompanyLockDate } from "../period-locks/store";
+import { ensureWalletSource } from "../wallets/store";
 import { BankSyncError, type NormalizedBankTransaction } from "./types";
 
 export type IngestCounts = {
@@ -105,7 +105,7 @@ export async function ingestBankTransactions(
     actorRole?: CompanyRole;
     provider: StatementProvider;
     accountName: string;
-    currency: AppCurrency;
+    currency: Currency;
     syncBatchKey: string;
     importedAt: Date;
     transactions: readonly NormalizedBankTransaction[];
@@ -115,6 +115,7 @@ export async function ingestBankTransactions(
      * with the same signed amount appeared nearby, preventing silent duplication on reference re-generation.
      */
     reconcileCoverageWindow?: { fromDate: string; toDate: string } | null;
+    syncedProviders?: readonly string[];
   },
 ): Promise<IngestCounts> {
   if (!params.transactions.length) {
@@ -331,6 +332,56 @@ export async function ingestBankTransactions(
 
   let autoApprovedCount = 0;
   if (toInsert.length) {
+    const walletId = await ensureWalletSource(client, params.companyId, {
+      provider: params.provider,
+      accountName: params.accountName,
+      currency: params.currency,
+    });
+    const insertDates = toInsert.map((item) => item.completed_date).sort();
+    const incomingMin = insertDates[0] ?? "";
+    const incomingMax = insertDates.at(-1) ?? "";
+    const ownRangeRes = await client.query<{ min_date: string | null; max_date: string | null }>(
+      `SELECT min(completed_date)::text AS min_date, max(completed_date)::text AS max_date
+       FROM statement_transaction
+       WHERE company_id = $1 AND provider = $2 AND account = $3 AND currency = $4`,
+      [params.companyId, params.provider, params.accountName, params.currency],
+    );
+    const ownMin = ownRangeRes.rows[0]?.min_date;
+    const ownMax = ownRangeRes.rows[0]?.max_date;
+    const minNewDate = ownMin && ownMin < incomingMin ? ownMin : incomingMin;
+    const maxNewDate = ownMax && ownMax > incomingMax ? ownMax : incomingMax;
+    const overlapRes = await client.query<{ min_date: string; max_date: string }>(
+      `SELECT min(t.completed_date)::text AS min_date, max(t.completed_date)::text AS max_date
+       FROM statement_transaction t
+       JOIN wallet_source ws
+         ON ws.company_id = t.company_id
+        AND ws.provider = t.provider
+        AND ws.account_name = t.account
+        AND ws.currency = t.currency
+       WHERE t.company_id = $1
+         AND ws.wallet_id = $2
+         AND NOT (t.provider = $3 AND t.account = $4 AND t.currency = $5)
+       GROUP BY t.provider, t.account, t.currency
+       HAVING min(t.completed_date) <= $7::date AND $6::date <= max(t.completed_date)
+       LIMIT 1`,
+      [
+        params.companyId,
+        walletId,
+        params.provider,
+        params.accountName,
+        params.currency,
+        minNewDate,
+        maxNewDate,
+      ],
+    );
+    const siblingOverlap = overlapRes.rows[0];
+    if (siblingOverlap) {
+      throw new BankSyncError(
+        "conflict",
+        `Synced transactions (${minNewDate} to ${maxNewDate}) overlap another source linked to this wallet (${siblingOverlap.min_date} to ${siblingOverlap.max_date}).`,
+      );
+    }
+
     await client.query(
       `INSERT INTO statement_transaction (
          id, company_id, provider, account, currency, source_id,
@@ -365,6 +416,7 @@ export async function ingestBankTransactions(
       role: actorRole,
       provider: params.provider,
       insertedTransactions: toInsert,
+      syncedProviders: params.syncedProviders,
     });
   }
 
@@ -434,7 +486,7 @@ export async function ingestStripePayoutBatches(
   const existing = await client.query<{
     payout_id: string;
     payout_date: string;
-    currency: AppCurrency;
+    currency: Currency;
     gross_sales_minor_units: string;
     refunds_minor_units: string;
     fees_minor_units: string;

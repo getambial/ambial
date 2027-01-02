@@ -6,7 +6,7 @@ import {
 } from "@ambial/core/reporting";
 import { type ReportingCurrency, isEcbBackedCurrency } from "../../lib/currencies";
 import type { CashValuation } from "../../lib/reports";
-import { isSyncedBankProvider } from "../../lib/statement-import";
+import { isSyncedBankProvider, syncedBankProviders } from "../../lib/statement-import";
 import { balanceObservationCoversWallet, syncedWalletId, walletId } from "./evidence";
 import type { BankRow, SyncedWalletBalanceRow } from "./queries";
 
@@ -18,10 +18,11 @@ export async function cashValuation(
   readRates: (from: string, to: string) => Promise<readonly ValuationRateInput[]>,
   reportingCurrency: ReportingCurrency = "GBP",
   syncedBalances: readonly SyncedWalletBalanceRow[] = [],
+  syncedProviders: readonly string[] = syncedBankProviders,
 ): Promise<CashValuation> {
   const syncedByWallet = new Map<string, SyncedWalletBalanceRow>();
   for (const row of syncedBalances) {
-    if (!isSyncedBankProvider(row.provider)) continue;
+    if (!isSyncedBankProvider(row.provider, syncedProviders)) continue;
     if (row.observed_date && row.observed_date > asOf) continue;
     syncedByWallet.set(syncedWalletId(row), row);
   }
@@ -36,9 +37,9 @@ export async function cashValuation(
   const wallets = [...grouped].map(([id, history]): CashValuation["wallets"][number] => {
     const latest = history.at(-1);
     if (!latest) throw new Error("Wallet evidence unavailable.");
-    const candidateSynced = isSyncedBankProvider(latest.provider)
-      ? syncedByWallet.get(id)
-      : undefined;
+    // Look up any linked live-feed observation by durable wallet identity regardless of whether
+    // the latest transaction row came from CSV or the live connector.
+    const candidateSynced = syncedByWallet.get(id);
     // Reject missing or stale API balance observations that predate ANY imported movement in the wallet.
     const synced =
       candidateSynced &&
@@ -51,23 +52,36 @@ export async function cashValuation(
       Boolean(latest.evidence.balance) &&
       latest.evidence.balance.currency === latest.evidence.amount.currency &&
       /^-?\d+$/.test(latest.evidence.balance.minorUnits);
-    const amount = rowHasBalance
-      ? latest.evidence.balance
-      : synced && synced.minor_units !== null
+    const preferSynced = Boolean(
+      synced &&
+        synced.minor_units !== null &&
+        (!rowHasBalance ||
+          (synced.observed_date !== null && synced.observed_date >= latest.evidence.completedDate)),
+    );
+    const amount =
+      preferSynced && synced && synced.minor_units !== null
         ? { currency: synced.currency, minorUnits: synced.minor_units }
-        : latest.evidence.balance;
-    const date = rowHasBalance
-      ? latest.evidence.completedDate
-      : synced?.observed_date
-        ? synced.observed_date
-        : latest.evidence.completedDate;
+        : rowHasBalance
+          ? latest.evidence.balance
+          : latest.evidence.balance;
+    const date =
+      preferSynced && synced?.observed_date ? synced.observed_date : latest.evidence.completedDate;
     const day = history.filter(
       (row) => row.evidence.completedDate === latest.evidence.completedDate,
     );
     let issue: CashValuation["wallets"][number]["issue"] = null;
     const isZeroBalance =
       Boolean(amount) && /^-?\d+$/.test(amount.minorUnits) && BigInt(amount.minorUnits) === 0n;
-    if (!rowHasBalance && !synced) {
+    const linkedNeverObserved = Boolean(
+      candidateSynced &&
+        (candidateSynced.minor_units === null || candidateSynced.has_unobserved_active_account),
+    );
+    const latestUnresolvedDate =
+      candidateSynced?.latest_unresolved_from_date ?? candidateSynced?.unresolved_from_date;
+    const unresolvedAfterBalance = Boolean(
+      latestUnresolvedDate && (!date || latestUnresolvedDate > date),
+    );
+    if ((!rowHasBalance && !synced) || linkedNeverObserved || unresolvedAfterBalance) {
       issue = "missing-balance";
     } else if (
       !amount ||
@@ -76,6 +90,7 @@ export async function cashValuation(
     ) {
       issue = "unsupported-currency";
     } else if (
+      !preferSynced &&
       rowHasBalance &&
       (new Set(day.map((row) => row.source_file_hash)).size > 1 ||
         day.some((row, index) => {
@@ -93,7 +108,7 @@ export async function cashValuation(
     return {
       id,
       provider: latest.provider,
-      account: latest.account,
+      account: latest.wallet_name ?? latest.account,
       amount: issue === "missing-balance" || issue === "ambiguous-balance" ? null : amount,
       observedDate: issue === "missing-balance" ? null : date,
       converted: null,
@@ -105,7 +120,16 @@ export async function cashValuation(
   // Include dormant connected bank accounts (both observed and never-observed) with zero transactions up to asOf.
   for (const [id, synced] of syncedByWallet) {
     if (grouped.has(id)) continue;
-    const hasObservation = synced.minor_units !== null && Boolean(synced.observed_date);
+    const latestUnresolvedDate = synced.latest_unresolved_from_date ?? synced.unresolved_from_date;
+    const unresolvedAfterBalance = Boolean(
+      latestUnresolvedDate &&
+        (!synced.observed_date || latestUnresolvedDate > synced.observed_date),
+    );
+    const hasObservation =
+      synced.minor_units !== null &&
+      Boolean(synced.observed_date) &&
+      !synced.has_unobserved_active_account &&
+      !unresolvedAfterBalance;
     const isZero = synced.minor_units !== null && BigInt(synced.minor_units) === 0n;
     const supported =
       isCurrency(synced.currency) && (isZero || isEcbBackedCurrency(synced.currency));

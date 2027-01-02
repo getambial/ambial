@@ -20,6 +20,8 @@ import {
   type ReverseBankTreatmentInput,
 } from "../../lib/treatments";
 import { companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { activeExpenseCategory, ExpenseStoreError } from "../expenses/approval";
 import { findActiveClassification } from "../imports/classification-guard";
 import { eligibleBankTreatments } from "../imports/statement-treatment";
@@ -87,7 +89,9 @@ function assertTreatmentCapability(
 export function bankTreatmentStore(
   database: Pool,
   registry: CountryPackRegistry = countryPackRegistry,
+  connectorRegistry?: BankConnectorRegistryMap,
 ) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const write = companyWrite(
     database,
     () => new BankTreatmentError("not-found", t("server.companyUnavailable")),
@@ -195,7 +199,7 @@ export function bankTreatmentStore(
           (message) => new BankTreatmentError("conflict", message),
         );
 
-        const allowed = eligibleBankTreatments(tx.provider, tx.evidence);
+        const allowed = eligibleBankTreatments(tx.provider, tx.evidence, syncedProviders);
         if (!allowed.includes(input.kind)) {
           throw new BankTreatmentError("validation", t("server.treatmentIneligible"));
         }

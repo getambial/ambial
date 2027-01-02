@@ -280,6 +280,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     const result = await overview(companyId, { from: "2026-11-02", to: "2026-11-06" });
     expect(result.wallets).toEqual([
       {
+        walletId: expect.any(String),
         account: "wallet",
         currency: "GBP",
         points: [
@@ -325,6 +326,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
     const result = await overview(companyId, { from: "2026-11-01", to: "2026-11-01" });
     expect(result.wallets).toEqual([
       {
+        walletId: expect.any(String),
         account: "second",
         currency: "EUR",
         points: [
@@ -336,6 +338,7 @@ describe.skipIf(!databaseUrl)("Independent company reporting queries", () => {
         ],
       },
       {
+        walletId: expect.any(String),
         account: "wallet",
         currency: "GBP",
         points: [{ date: "2026-11-01", balance: money("800"), observedDate: "2026-11-01" }],

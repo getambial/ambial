@@ -10,8 +10,9 @@ import { useOptionalShell } from "@/features/shell/shell-context";
 import type { BankConnectionView, BankConnectorDescriptor } from "@/lib/bank-sync";
 import { hasCompanyPermission } from "@/lib/company-capabilities";
 import { formatDate } from "@/lib/format";
-import type { ImportedWallet } from "@/lib/statement-import";
+import { findMatchingWallets, type ImportedWallet } from "@/lib/statement-import";
 import { ConnectedFeeds, type FeedNotice } from "./connected-feeds";
+import { WalletManagementControls } from "./wallet-management-controls";
 import { WalletTable, walletKey } from "./wallet-table";
 
 export function BankAccountsScreen({
@@ -37,8 +38,13 @@ export function BankAccountsScreen({
   const canWriteBooks = shell
     ? hasCompanyPermission(shell.capabilities.role, "bookkeeping.write")
     : true;
+  const canManageSettings = shell
+    ? hasCompanyPermission(shell.capabilities.role, "settings.manage")
+    : false;
   const base = `/app/companies/${companyId}`;
-  const selected = wallets.find((wallet) => walletKey(wallet) === selectedWalletKey) ?? wallets[0];
+  const selected =
+    (selectedWalletKey ? findMatchingWallets(selectedWalletKey, wallets)[0] : undefined) ??
+    wallets[0];
   return (
     <CompanyPage>
       <PageHeader
@@ -131,6 +137,13 @@ export function BankAccountsScreen({
                   : t("banking.theStatementBalanceComesFromTheLatestImported")}
               </p>
             </div>
+            <WalletManagementControls
+              key={`${selected.walletId ?? walletKey(selected)}:${selected.account}`}
+              companyId={companyId}
+              selected={selected}
+              wallets={wallets}
+              canManageSettings={canManageSettings}
+            />
           </Panel>
         </div>
       ) : (

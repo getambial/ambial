@@ -75,10 +75,25 @@ export default {
   editColumnMapping: "Edit mapping",
   walletName: "Account / wallet name",
   walletNamePlaceholder: "e.g. Starling GBP, Monzo Business",
+  csvDelimiter: "Column delimiter",
+  csvDelimiterAuto: "Auto-detect ({delimiter})",
+  csvDelimiterComma: "Comma (,)",
+  csvDelimiterSemicolon: "Semicolon (;)",
+  csvDelimiterTab: "Tab",
+  csvNumberFormat: "Number format",
+  csvNumberFormatAuto: "Auto-detect",
+  csvNumberFormatDot: "1,234.56 (decimal dot)",
+  csvNumberFormatComma: "1.234,56 (decimal comma)",
+  currencyColumnOptional: "Currency column (optional)",
+  currencyFromColumnHelp: "Using the currency from each row in the mapped currency column.",
+  csvChooseCurrency: "Choose currency",
+  csvCurrencyAmbiguousHelp:
+    "This file contains an ambiguous or mixed currency indicator. Select the currency or map a currency column before previewing.",
   dateColumn: "Date column",
   dateFormat: "Date format",
   dateFormatAuto: "Auto-detect",
   dateFormatUk: "DD/MM/YYYY (UK)",
+  dateFormatEuDot: "DD.MM.YYYY (European)",
   dateFormatIso: "YYYY-MM-DD (ISO)",
   dateFormatUs: "MM/DD/YYYY (US)",
   descriptionColumn: "Description column",
@@ -170,8 +185,7 @@ export default {
     "Your bank rejected the Open Banking session. Check account permissions and try again.",
   oauthErrorInsufficientPermission:
     "You do not have permission to connect or renew bank feeds for this company.",
-  oauthErrorUnsupportedAccounts:
-    "No supported GBP, EUR or USD accounts were authorised on that bank.",
+  oauthErrorUnsupportedAccounts: "No supported accounts were authorised on that bank.",
   oauthErrorConfig:
     "Open Banking encryption or server configuration is incomplete. Check server environment variables.",
   oauthErrorUnexpected: "Bank connection could not be completed. Please try again.",
@@ -222,4 +236,15 @@ export default {
     "{count, plural, one {# auto-approved by bank rules.} other {# auto-approved by bank rules.}}",
   importAutoApprovedFootnote:
     "Auto-approved expenses are already recorded in your books and can be reversed or recategorised at any time. Any remaining transactions need review first.",
+  walletRename: "Rename wallet",
+  walletNameSave: "Save name",
+  walletRenamed: "Wallet name updated.",
+  walletSources: "Linked sources",
+  linkSourceTitle: "Link another account source",
+  linkSourceHelp:
+    "Combine a historical CSV statement and a live bank feed in the same currency so balances and transaction history stay continuous.",
+  linkSourceSelect: "Account to link into {wallet}",
+  linkSourceChoose: "Choose an account",
+  linkSourceSubmit: "Link source",
+  linkSourceSuccess: "Account source linked into {wallet}.",
 } as const;

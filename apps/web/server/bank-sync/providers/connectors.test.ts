@@ -492,17 +492,84 @@ describe("Stripe API connector", () => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("excludes unverified connector currencies (ISK, HUF, TWD, CHF, JPY) from Stripe discovery and payout sync", async () => {
+  it("applies verified Stripe currency scaling (ISK 2->0, JPY 0, KWD 3, HUF/TWD/CHF 2) and excludes unsupported or fractional ISK entries", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
+      if (url.includes("/balance_transactions?payout=po_isk")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "txn_isk_1",
+              type: "charge",
+              currency: "isk",
+              amount: 100000,
+              fee: 5000,
+              net: 95000,
+              created: Math.floor(Date.parse("2026-04-07T10:00:00Z") / 1000),
+              description: "Icelandic invoice",
+              reporting_category: "charge",
+            },
+            {
+              id: "txn_isk_payout",
+              type: "payout",
+              currency: "isk",
+              amount: -95000,
+              fee: 0,
+              net: -95000,
+              created: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              reporting_category: "payout",
+            },
+          ],
+          has_more: false,
+        });
+      }
+      if (url.includes("/balance_transactions?payout=po_jpy")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "txn_jpy_1",
+              type: "charge",
+              currency: "jpy",
+              amount: 15000,
+              fee: 540,
+              net: 14460,
+              created: Math.floor(Date.parse("2026-04-07T10:00:00Z") / 1000),
+              description: "Tokyo client",
+              reporting_category: "charge",
+            },
+          ],
+          has_more: false,
+        });
+      }
+      if (url.includes("/balance_transactions?payout=po_kwd")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "txn_kwd_1",
+              type: "charge",
+              currency: "kwd",
+              amount: 12345,
+              fee: 345,
+              net: 12000,
+              created: Math.floor(Date.parse("2026-04-07T10:00:00Z") / 1000),
+              description: "Kuwait client",
+              reporting_category: "charge",
+            },
+          ],
+          has_more: false,
+        });
+      }
       if (url.includes("/balance")) {
         return jsonResponse({
           available: [
             { currency: "gbp", amount: 5000 },
-            { currency: "isk", amount: 100000 },
-            { currency: "huf", amount: 250000 },
-            { currency: "twd", amount: 30000 },
-            { currency: "chf", amount: 4000 },
+            { currency: "isk", amount: 100000 }, // 1000 ISK (Stripe sends 2-decimal scale)
+            { currency: "jpy", amount: 15000 }, // 15000 JPY (0-decimal)
+            { currency: "kwd", amount: 12345 }, // 12.345 KWD (3-decimal)
+            { currency: "huf", amount: 250000 }, // 2500.00 HUF (2-decimal)
+            { currency: "twd", amount: 30000 }, // 300.00 TWD (2-decimal)
+            { currency: "chf", amount: 4000 }, // 40.00 CHF (2-decimal)
+            { currency: "ugx", amount: 50000 }, // Non-kernel currency -> excluded
           ],
           pending: [],
         });
@@ -512,24 +579,32 @@ describe("Stripe API connector", () => {
           data: [
             {
               id: "po_isk",
-              amount: 100000,
+              amount: 95000,
               currency: "isk",
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
               reconciliation_status: "completed",
             },
             {
-              id: "po_huf",
-              amount: 250000,
-              currency: "huf",
+              id: "po_jpy",
+              amount: 14460,
+              currency: "jpy",
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
               reconciliation_status: "completed",
             },
             {
-              id: "po_twd",
-              amount: 30000,
-              currency: "twd",
+              id: "po_kwd",
+              amount: 12000,
+              currency: "kwd",
+              arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              status: "paid",
+              reconciliation_status: "completed",
+            },
+            {
+              id: "po_ugx",
+              amount: 50000,
+              currency: "ugx",
               arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
               status: "paid",
               reconciliation_status: "completed",
@@ -546,43 +621,227 @@ describe("Stripe API connector", () => {
       fetcher,
       "GBP",
     );
-    expect(discovered.accounts.map((a) => a.currency)).toEqual(["GBP"]);
+    expect(discovered.accounts.map((a) => [a.currency, a.latestBalanceMinorUnits])).toEqual([
+      ["GBP", 5000n],
+      ["ISK", 1000n],
+      ["JPY", 15000n],
+      ["KWD", 12345n],
+      ["HUF", 250000n],
+      ["TWD", 30000n],
+      ["CHF", 4000n],
+    ]);
 
     const synced = await stripeConnector.syncPayoutBatches(
       { token: "rk_live_testkey" },
       { fromDate: "2026-04-01", toDate: "2026-04-10" },
       fetcher,
     );
-    expect(synced.batches).toEqual([]);
+    expect(synced.batches).toHaveLength(3);
+    expect(synced.batches[0]).toMatchObject({
+      payoutId: "po_isk",
+      currency: "ISK",
+      grossSalesMinorUnits: 1000n,
+      feesMinorUnits: 50n,
+      netMinorUnits: 950n,
+    });
+    expect(synced.batches[1]).toMatchObject({
+      payoutId: "po_jpy",
+      currency: "JPY",
+      grossSalesMinorUnits: 15000n,
+      feesMinorUnits: 540n,
+      netMinorUnits: 14460n,
+    });
+    expect(synced.batches[2]).toMatchObject({
+      payoutId: "po_kwd",
+      currency: "KWD",
+      grossSalesMinorUnits: 12345n,
+      feesMinorUnits: 345n,
+      netMinorUnits: 12000n,
+    });
 
-    // ISK-only Stripe account must not fabricate a timestamped zero GBP balance observation
-    const iskOnlyFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    // Fractional ISK subunits fail closed during payout sync rather than silently rounding
+    const fractionalIskFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/payouts")) {
+        return jsonResponse({
+          data: [
+            {
+              id: "po_isk_frac",
+              amount: 95050, // 950.50 ISK -> not exact integer ISK
+              currency: "isk",
+              arrival_date: Math.floor(Date.parse("2026-04-08T00:00:00Z") / 1000),
+              status: "paid",
+              reconciliation_status: "completed",
+            },
+          ],
+          has_more: false,
+        });
+      }
+      return jsonResponse({ id: "acct_isk_frac" });
+    });
+    const fractionalSynced = await stripeConnector.syncPayoutBatches(
+      { token: "rk_live_testkey" },
+      { fromDate: "2026-04-01", toDate: "2026-04-10" },
+      fractionalIskFetcher,
+    );
+    expect(fractionalSynced.batches).toEqual([]);
+    expect(fractionalSynced.skippedWarnings).toEqual([
+      expect.stringMatching(/po_isk_frac.*fractional subunit/i),
+    ]);
+
+    // Non-kernel-only Stripe account must not fabricate a timestamped zero GBP balance observation
+    const unsupportedOnlyFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/balance")) {
         return jsonResponse({
-          available: [{ currency: "isk", amount: 100000 }],
+          available: [{ currency: "ugx", amount: 100000 }],
           pending: [],
         });
       }
-      return jsonResponse({ id: "acct_isk" });
+      return jsonResponse({ id: "acct_ugx" });
     });
-    const iskDiscovered = await stripeConnector.validateAndDiscover(
+    const unsupportedDiscovered = await stripeConnector.validateAndDiscover(
       { token: "rk_live_testkey" },
-      iskOnlyFetcher,
+      unsupportedOnlyFetcher,
       "GBP",
     );
-    expect(iskDiscovered.accounts).toEqual([
+    expect(unsupportedDiscovered.accounts).toEqual([
       expect.objectContaining({
         currency: "GBP",
         latestBalanceMinorUnits: null,
         latestBalanceAt: null,
       }),
     ]);
+
+    // Fractional ISK in available MUST NOT be overwritten with fabricated 0n from pending
+    const fractionalBalanceFetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          available: [{ currency: "isk", amount: 10050 }],
+          pending: [{ currency: "isk", amount: 0 }],
+        });
+      }
+      return jsonResponse({ id: "acct_isk_pending" });
+    });
+    const fractionalDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      fractionalBalanceFetcher,
+      "GBP",
+    );
+    expect(fractionalDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "ISK",
+        latestBalanceMinorUnits: null,
+        latestBalanceAt: null,
+      }),
+    ]);
+  });
+
+  it("fails closed on malformed Stripe balance responses and invalid currency codes without fabricating zero balances", async () => {
+    for (const balancePayload of [
+      {},
+      { pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: {}, pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: [{ amount: 5500 }], pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: [null], pending: [{ currency: "gbp", amount: 1234 }] },
+      { available: [{ currency: "gbp", amount: 1000 }, { amount: 5500 }], pending: [] },
+      {
+        available: [{ currency: "gpb", amount: 5500 }],
+        pending: [{ currency: "gbp", amount: 1234 }],
+      },
+      {
+        available: [{ currency: "zzz", amount: 5500 }],
+        pending: [{ currency: "gbp", amount: 1234 }],
+      },
+      {
+        available: [
+          { currency: "gbp", amount: 1000 },
+          { currency: "gpb", amount: 5500 },
+        ],
+        pending: [],
+      },
+    ]) {
+      const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/balance")) return jsonResponse(balancePayload);
+        return jsonResponse({ id: "acct_malformed" });
+      });
+      const discovered = await stripeConnector.validateAndDiscover(
+        { token: "rk_live_testkey" },
+        fetcher,
+        "GBP",
+      );
+      expect(discovered.accounts).toEqual([
+        expect.objectContaining({
+          currency: "GBP",
+          latestBalanceMinorUnits: null,
+          latestBalanceAt: null,
+        }),
+      ]);
+    }
+
+    // Valid available GBP balance is preserved even if `pending` contains a null element
+    const validWithNullPending = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/balance")) {
+        return jsonResponse({
+          available: [{ currency: "gbp", amount: 2500 }],
+          pending: [null],
+        });
+      }
+      return jsonResponse({ id: "acct_valid_available" });
+    });
+    const validDiscovered = await stripeConnector.validateAndDiscover(
+      { token: "rk_live_testkey" },
+      validWithNullPending,
+      "GBP",
+    );
+    expect(validDiscovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: 2500n,
+      }),
+    ]);
+  });
+
+  it("matches Starling cleared balances even when raw account currency is lowercase", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/accounts")) {
+        return jsonResponse({
+          accounts: [
+            {
+              accountUid: "acc-lower",
+              defaultCategory: "cat-lower",
+              currency: "gbp",
+              name: "Lowercase GBP",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/balance")) {
+        return jsonResponse({
+          clearedBalance: { currency: "GBP", minorUnits: 42000 },
+        });
+      }
+      return jsonResponse({});
+    });
+    const discovered = await starlingConnector.validateAndDiscover(
+      { token: "starling-token" },
+      fetcher,
+    );
+    expect(discovered.accounts).toEqual([
+      expect.objectContaining({
+        currency: "GBP",
+        latestBalanceMinorUnits: 42000n,
+      }),
+    ]);
   });
 });
 
 describe("Shared wallet key filter encoding", () => {
-  it("matches canonical 3-part provider keys and legacy 2-part keys", () => {
+  it("matches durable walletId, linked sources, canonical 3-part provider keys, and legacy 2-part keys", () => {
     const key = encodeWalletKey({ provider: "starling", account: "Business", currency: "GBP" });
     expect(
       matchesWalletFilter(key, { provider: "starling", account: "Business", currency: "GBP" }),
@@ -595,6 +854,33 @@ describe("Shared wallet key filter encoding", () => {
         provider: "starling",
         account: "Business",
         currency: "GBP",
+      }),
+    ).toBe(true);
+    const idKey = encodeWalletKey({
+      walletId: "wal_abc123",
+      provider: "starling",
+      account: "Business",
+      currency: "GBP",
+    });
+    expect(idKey).toBe("wal_abc123");
+    expect(
+      matchesWalletFilter("wal_abc123", {
+        walletId: "wal_abc123",
+        provider: "csv",
+        account: "Old CSV",
+        currency: "GBP",
+      }),
+    ).toBe(true);
+    expect(
+      matchesWalletFilter(JSON.stringify(["csv", "Old CSV", "GBP"]), {
+        walletId: "wal_abc123",
+        provider: "starling",
+        account: "Business",
+        currency: "GBP",
+        sources: [
+          { provider: "csv", account: "Old CSV" },
+          { provider: "starling", account: "Business" },
+        ],
       }),
     ).toBe(true);
   });

@@ -3,6 +3,7 @@ import type { Currency, SerializedMoney } from "@ambial/core/money";
 export type OpeningBalance =
   | {
       id: string;
+      walletId?: string;
       accountKind: "wallet";
       provider: string;
       account: string;
@@ -27,11 +28,13 @@ export type OpeningBalance =
     };
 
 export type SuggestedWalletOpening = {
+  walletId?: string;
   provider: string;
   account: string;
   currency: Currency;
   earliestDate: string;
   impliedOpening: SerializedMoney | null;
+  sources?: Array<{ provider: string; account: string }>;
 };
 
 export type OpeningBalancesData = {
@@ -44,6 +47,7 @@ export type OpeningBalancesData = {
 export type SaveOpeningBalanceInput =
   | {
       accountKind: "wallet";
+      walletId?: string;
       provider: string;
       account: string;
       currency: Currency;

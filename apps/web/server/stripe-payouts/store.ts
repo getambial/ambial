@@ -17,6 +17,8 @@ import {
 } from "../../lib/stripe-payouts";
 import { MAX_REVERSAL_REASON_LENGTH } from "../../lib/treatments";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { findActiveClassification } from "../imports/classification-guard";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -71,13 +73,19 @@ function toPreviewBatch(
   };
 }
 
-function isPayoutDepositEligible(provider: string, row: SerializedStatementRow): boolean {
+function isPayoutDepositEligible(
+  provider: string,
+  row: SerializedStatementRow,
+  syncedProviders?: readonly string[],
+): boolean {
   return (
-    isStatementPayment(provider, row.type, row.amount) || isIncomingCreditMovement(provider, row)
+    isStatementPayment(provider, row.type, row.amount, syncedProviders) ||
+    isIncomingCreditMovement(provider, row, syncedProviders)
   );
 }
 
-export function stripePayoutStore(database: Pool) {
+export function stripePayoutStore(database: Pool, connectorRegistry?: BankConnectorRegistryMap) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const unavailable = () => new StripePayoutError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new StripePayoutError("validation", t("server.insufficientPermission"));
   const readOnly = companyReadOnly(database, unavailable);
@@ -260,7 +268,7 @@ export function stripePayoutStore(database: Pool) {
         );
         const tx = txRes.rows[0];
         if (!tx) throw new StripePayoutError("not-found", t("server.transactionUnavailable"));
-        if (!isPayoutDepositEligible(tx.provider, tx.evidence)) return [];
+        if (!isPayoutDepositEligible(tx.provider, tx.evidence, syncedProviders)) return [];
         const movement = deserializeMoney(tx.evidence.amount);
         if (movement.minorUnits <= 0n) return [];
         const rows = await client.query<{
@@ -361,7 +369,7 @@ export function stripePayoutStore(database: Pool) {
           tx.evidence.completedDate,
           (message) => new StripePayoutError("conflict", message),
         );
-        if (!isPayoutDepositEligible(tx.provider, tx.evidence)) {
+        if (!isPayoutDepositEligible(tx.provider, tx.evidence, syncedProviders)) {
           throw new StripePayoutError("validation", t("server.stripeMatchIneligible"));
         }
 

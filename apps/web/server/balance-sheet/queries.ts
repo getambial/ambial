@@ -1,7 +1,7 @@
 import type { Invoice } from "@ambial/core/invoices";
 import type { Currency } from "@ambial/core/money";
 import type { PoolClient } from "pg";
-import type { SerializedStatementRow } from "../../lib/statement-import";
+import { type SerializedStatementRow, syncedBankProviders } from "../../lib/statement-import";
 import type { BankTreatmentKind } from "../../lib/treatments";
 
 type Treatment = {
@@ -13,6 +13,8 @@ type Treatment = {
 };
 export type BankRow = {
   id: string;
+  wallet_id?: string | null;
+  wallet_name?: string | null;
   provider: string;
   account: string;
   source_file_hash: string;
@@ -57,6 +59,7 @@ type PersonalRow = {
 };
 export type OpeningBalanceRow = {
   id: string;
+  wallet_id?: string | null;
   account_kind: "wallet" | "director-loan";
   provider: string | null;
   account: string | null;
@@ -67,6 +70,7 @@ export type OpeningBalanceRow = {
 };
 
 export type SyncedWalletBalanceRow = {
+  wallet_id?: string | null;
   provider: string;
   account: string;
   currency: Currency;
@@ -74,11 +78,18 @@ export type SyncedWalletBalanceRow = {
   observed_date: string | null;
   observed_at: Date | null;
   unresolved_from_date?: string | null;
+  latest_unresolved_from_date?: string | null;
+  has_unobserved_active_account?: boolean;
 };
 
-export async function balanceSheetRecords(client: PoolClient, companyId: string, asOf: string) {
+export async function balanceSheetRecords(
+  client: PoolClient,
+  companyId: string,
+  asOf: string,
+  syncedProviders: readonly string[] = syncedBankProviders,
+) {
   const bank = await client.query<BankRow>(
-    `SELECT t.id, t.provider, t.account, t.source_file_hash, t.evidence_hash, t.imported_at, t.evidence,
+    `SELECT t.id, ws.wallet_id, w.name AS wallet_name, t.provider, t.account, t.source_file_hash, t.evidence_hash, t.imported_at, t.evidence,
        CASE WHEN e.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', e.evidence_hash, 'currency', e.currency, 'minor_units', e.minor_units, 'vat_minor_units', e.vat_minor_units) END AS expense,
        CASE WHEN a.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', a.evidence_hash, 'currency', a.currency, 'minor_units', a.minor_units::text, 'payer_id', a.party_id) END AS advance,
        CASE WHEN r.transaction_id IS NOT NULL THEN jsonb_build_object('evidence_hash', r.evidence_hash, 'currency', r.currency, 'minor_units', r.minor_units::text, 'payer_id', r.party_id) END AS repayment,
@@ -86,6 +97,12 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
        CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('evidence_hash', s.evidence_hash, 'kind', s.kind, 'currency', s.currency, 'minor_units', s.minor_units) END AS treatment,
        CASE WHEN sp.id IS NOT NULL THEN jsonb_build_object('evidence_hash', sp.evidence_hash, 'currency', sp.currency, 'minor_units', sp.net_minor_units::text) END AS "stripePayout"
      FROM statement_transaction t
+     LEFT JOIN wallet_source ws
+       ON ws.company_id = t.company_id
+      AND ws.provider = t.provider
+      AND ws.account_name = t.account
+      AND ws.currency = t.currency
+     LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
      LEFT JOIN current_statement_expense e ON e.company_id = t.company_id AND e.transaction_id = t.id
      LEFT JOIN active_statement_treatment s ON s.company_id = t.company_id AND s.transaction_id = t.id
      LEFT JOIN active_stripe_payout_match sp ON sp.company_id = t.company_id AND sp.transaction_id = t.id
@@ -122,56 +139,140 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
     [companyId, asOf],
   );
   const openingBalances = await client.query<OpeningBalanceRow>(
-    `SELECT id, account_kind, provider, account, party_id, currency, minor_units::text, as_of_date::text
-     FROM company_opening_balance
-     WHERE company_id = $1 AND as_of_date <= $2::date
-     ORDER BY as_of_date, id`,
+    `SELECT o.id, ws.wallet_id, o.account_kind, o.provider, coalesce(w.name, o.account) AS account,
+            o.party_id, o.currency, o.minor_units::text, o.as_of_date::text
+     FROM company_opening_balance o
+     LEFT JOIN wallet_source ws
+       ON o.account_kind = 'wallet'
+      AND ws.company_id = o.company_id
+      AND ws.provider = o.provider
+      AND ws.account_name = o.account
+      AND ws.currency = o.currency
+     LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
+     WHERE o.company_id = $1 AND o.as_of_date <= $2::date
+     ORDER BY o.as_of_date, o.id`,
     [companyId, asOf],
   );
   const syncedBalances = await client.query<SyncedWalletBalanceRow>(
     `WITH latest_obs AS (
-       SELECT DISTINCT ON (provider, account_name, currency)
-         provider,
-         account_name AS account,
-         currency,
-         balance_minor_units::text AS minor_units,
-         observed_date::text AS observed_date,
-         observed_at
-       FROM bank_account_balance_observation
-       WHERE company_id = $1
-         AND provider IN ('starling', 'enable-banking')
-         AND observed_date <= $2::date
-       ORDER BY provider, account_name, currency, observed_date DESC, observed_at DESC
+       SELECT DISTINCT ON (coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency))
+         coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency) AS wallet_key,
+         ws.wallet_id,
+         o.provider,
+         coalesce(w.name, o.account_name) AS account,
+         o.currency,
+         o.balance_minor_units::text AS minor_units,
+         o.observed_date::text AS observed_date,
+         o.observed_at
+       FROM bank_account_balance_observation o
+       LEFT JOIN wallet_source ws
+         ON ws.company_id = o.company_id
+        AND ws.provider = o.provider
+        AND ws.account_name = o.account_name
+        AND ws.currency = o.currency
+       LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
+       WHERE o.company_id = $1
+         AND o.provider = ANY($3::text[])
+         AND o.observed_date <= $2::date
+       ORDER BY coalesce(ws.wallet_id, 'raw:' || o.provider || ':' || o.account_name || ':' || o.currency),
+                o.observed_date DESC, o.observed_at DESC
      ),
      active_accounts AS (
-       SELECT DISTINCT c.connector_id AS provider,
-              a.account_name AS account,
-              a.currency
+       SELECT DISTINCT ON (coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency))
+         coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
+         ws.wallet_id,
+         c.connector_id AS provider,
+         coalesce(w.name, a.account_name) AS account,
+         a.currency
        FROM bank_connection_account a
        JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+       LEFT JOIN wallet_source ws
+         ON ws.company_id = a.company_id
+        AND ws.provider = c.connector_id
+        AND ws.account_name = a.account_name
+        AND ws.currency = a.currency
+       LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
        WHERE a.company_id = $1
-         AND c.connector_id IN ('starling', 'enable-banking')
-         AND c.status <> 'disconnected'
-         AND a.removed_at IS NULL
-         AND (a.created_at AT TIME ZONE 'UTC')::date <= $2::date
+         AND c.connector_id = ANY($3::text[])
+         AND (
+           c.status <> 'disconnected'
+           OR (c.disconnected_at IS NOT NULL AND (c.disconnected_at AT TIME ZONE 'UTC')::date > $2::date)
+         )
+         AND EXISTS (
+           SELECT 1 FROM bank_connection_account_period p
+           WHERE p.company_id = a.company_id
+             AND p.account_id = a.id
+             AND (p.active_from AT TIME ZONE 'UTC')::date <= $2::date
+             AND (p.active_until IS NULL OR (p.active_until AT TIME ZONE 'UTC')::date > $2::date)
+         )
+       ORDER BY coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency),
+                a.created_at DESC, a.id DESC
+     ),
+     -- Per-source observation coverage as of the reporting date: an older observed feed linked to
+     -- the same durable wallet must never conceal a replacement feed that was active on $2 without
+     -- an observation by $2, even if that replacement feed is later disconnected, removed, or rediscovered.
+     unobserved_active_accounts AS (
+       SELECT DISTINCT
+         coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
+         a.currency
+       FROM bank_connection_account a
+       JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+       LEFT JOIN wallet_source ws
+         ON ws.company_id = a.company_id
+        AND ws.provider = c.connector_id
+        AND ws.account_name = a.account_name
+        AND ws.currency = a.currency
+       WHERE a.company_id = $1
+         AND c.connector_id = ANY($3::text[])
+         AND (
+           c.status <> 'disconnected'
+           OR (c.disconnected_at IS NOT NULL AND (c.disconnected_at AT TIME ZONE 'UTC')::date > $2::date)
+         )
+         AND EXISTS (
+           SELECT 1 FROM bank_connection_account_period p
+           WHERE p.company_id = a.company_id
+             AND p.account_id = a.id
+             AND (p.active_from AT TIME ZONE 'UTC')::date <= $2::date
+             AND (p.active_until IS NULL OR (p.active_until AT TIME ZONE 'UTC')::date > $2::date)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM bank_account_balance_observation o
+           WHERE o.company_id = a.company_id
+             AND o.account_id = a.id
+             AND o.observed_date <= $2::date
+         )
      ),
      -- Unresolved history boundaries persist across disconnection/removal so disconnecting a feed
      -- can never conceal known skipped or incomplete transactions on the Balance Sheet.
+     -- Preserve both earliest and latest boundaries so an earlier unresolved source cannot hide a
+     -- later boundary after the selected balance observation date.
      unresolved_accounts AS (
-       SELECT c.connector_id AS provider,
-              a.account_name AS account,
+       SELECT coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency) AS wallet_key,
+              max(ws.wallet_id) AS wallet_id,
+              (array_agg(c.connector_id ORDER BY a.unresolved_from_date ASC, a.id ASC))[1] AS provider,
+              coalesce(max(w.name), (array_agg(a.account_name ORDER BY a.unresolved_from_date ASC, a.id ASC))[1]) AS account,
               a.currency,
-              min(a.unresolved_from_date)::text AS unresolved_from_date
+              min(a.unresolved_from_date)::text AS unresolved_from_date,
+              max(a.unresolved_from_date)::text AS latest_unresolved_from_date
        FROM bank_connection_account a
        JOIN bank_connection c ON c.company_id = a.company_id AND c.id = a.connection_id
+       LEFT JOIN wallet_source ws
+         ON ws.company_id = a.company_id
+        AND ws.provider = c.connector_id
+        AND ws.account_name = a.account_name
+        AND ws.currency = a.currency
+       LEFT JOIN wallet w ON w.company_id = ws.company_id AND w.id = ws.wallet_id
        WHERE a.company_id = $1
-         AND c.connector_id IN ('starling', 'enable-banking')
+         AND c.connector_id = ANY($3::text[])
          AND a.unresolved_from_date IS NOT NULL
          AND a.unresolved_from_date <= $2::date
-       GROUP BY c.connector_id, a.account_name, a.currency
+       GROUP BY coalesce(ws.wallet_id, 'raw:' || c.connector_id || ':' || a.account_name || ':' || a.currency),
+                a.currency
      ),
      wallets AS (
-       SELECT coalesce(o.provider, a.provider) AS provider,
+       SELECT coalesce(o.wallet_key, a.wallet_key) AS wallet_key,
+              coalesce(o.wallet_id, a.wallet_id) AS wallet_id,
+              coalesce(o.provider, a.provider) AS provider,
               coalesce(o.account, a.account) AS account,
               coalesce(o.currency, a.currency) AS currency,
               o.minor_units,
@@ -179,20 +280,26 @@ export async function balanceSheetRecords(client: PoolClient, companyId: string,
               o.observed_at
        FROM latest_obs o
        FULL OUTER JOIN active_accounts a
-         ON a.provider = o.provider AND a.account = o.account AND a.currency = o.currency
+         ON a.wallet_key = o.wallet_key AND a.currency = o.currency
      )
-     SELECT coalesce(w.provider, u.provider) AS provider,
+     SELECT coalesce(w.wallet_id, u.wallet_id) AS wallet_id,
+            coalesce(w.provider, u.provider) AS provider,
             coalesce(w.account, u.account) AS account,
             coalesce(w.currency, u.currency) AS currency,
             w.minor_units,
             w.observed_date,
             w.observed_at,
-            u.unresolved_from_date
+            u.unresolved_from_date,
+            u.latest_unresolved_from_date,
+            (uaa.wallet_key IS NOT NULL) AS has_unobserved_active_account
      FROM wallets w
      FULL OUTER JOIN unresolved_accounts u
-       ON u.provider = w.provider AND u.account = w.account AND u.currency = w.currency
+       ON u.wallet_key = w.wallet_key AND u.currency = w.currency
+     LEFT JOIN unobserved_active_accounts uaa
+       ON uaa.wallet_key = coalesce(w.wallet_key, u.wallet_key)
+      AND uaa.currency = coalesce(w.currency, u.currency)
      ORDER BY coalesce(w.account, u.account), coalesce(w.currency, u.currency), coalesce(w.provider, u.provider)`,
-    [companyId, asOf],
+    [companyId, asOf, syncedProviders],
   );
   return {
     bank: bank.rows,

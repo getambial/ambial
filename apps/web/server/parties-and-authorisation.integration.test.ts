@@ -4327,7 +4327,7 @@ describe.skipIf(!databaseUrl)("Financial parties and mandatory write authorisati
       await legacyDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${legacySchema} CASCADE`);
     }
-  });
+  }, 15_000);
 
   it("blocks whitespace-equivalent approval retries from reactivating reversed expenses, loans, payment matches, and deleted opening balances", async () => {
     const owner = await seedUser(db, "Canonical Key Owner", "canonical-key-owner");

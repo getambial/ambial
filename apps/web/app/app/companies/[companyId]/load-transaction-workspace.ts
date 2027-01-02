@@ -8,6 +8,7 @@ import { listPersonalExpenses, PersonalExpenseError } from "@/server/personal-ex
 import { listReceiptMatchDismissals, listReceipts, ReceiptError } from "@/server/receipts";
 import { loadCachedFxObservations } from "@/server/reporting/fx";
 import { getUser } from "@/server/session";
+import { listCompanyWallets, WalletStoreError } from "@/server/wallets";
 
 function shiftIsoDate(isoDate: string, days: number): string {
   const ms = Date.parse(`${isoDate}T00:00:00Z`);
@@ -19,15 +20,23 @@ export async function loadTransactionWorkspace(companyId: string) {
   const user = await getUser();
   if (!user) redirect("/app/login");
   try {
-    const [transactions, catalog, receipts, personalExpenses, dismissals, bankRules] =
-      await Promise.all([
-        listTransactions(user.id, companyId),
-        loadCategories(user.id, companyId),
-        listReceipts(user.id, companyId),
-        listPersonalExpenses(user.id, companyId),
-        listReceiptMatchDismissals(user.id, companyId),
-        listBankRules(user.id, companyId),
-      ]);
+    const [
+      transactions,
+      companyWallets,
+      catalog,
+      receipts,
+      personalExpenses,
+      dismissals,
+      bankRules,
+    ] = await Promise.all([
+      listTransactions(user.id, companyId),
+      listCompanyWallets(user.id, companyId),
+      loadCategories(user.id, companyId),
+      listReceipts(user.id, companyId),
+      listPersonalExpenses(user.id, companyId),
+      listReceiptMatchDismissals(user.id, companyId),
+      listBankRules(user.id, companyId),
+    ]);
     const categories = catalog.items
       .filter((category) => !category.archived)
       .map(({ id, name }) => ({ id, name }));
@@ -74,14 +83,24 @@ export async function loadTransactionWorkspace(companyId: string) {
       );
     }
 
-    return { transactions, categories, receipts, personalExpenses, dismissals, fxRates, bankRules };
+    return {
+      transactions,
+      companyWallets,
+      categories,
+      receipts,
+      personalExpenses,
+      dismissals,
+      fxRates,
+      bankRules,
+    };
   } catch (error) {
     if (
       (error instanceof BankRuleError ||
         error instanceof CategoryStoreError ||
         error instanceof StatementImportError ||
         error instanceof PersonalExpenseError ||
-        error instanceof ReceiptError) &&
+        error instanceof ReceiptError ||
+        error instanceof WalletStoreError) &&
       error.code === "not-found"
     )
       notFound();

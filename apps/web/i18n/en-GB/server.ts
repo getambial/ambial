@@ -147,11 +147,19 @@ export default {
   genericCsvMalformed: "Malformed bank CSV near line {line}.",
   genericCsvHeaderMissing: "This CSV file needs a header row with at least two columns.",
   genericCsvAccountRequired: "Enter a bank account or wallet name (up to 80 characters).",
-  genericCsvCurrencyRequired: "Choose GBP, EUR or USD for this statement.",
+  genericCsvCurrencyRequired: "Choose a supported currency for this statement.",
+  genericCsvDelimiterInvalid: "Choose a supported CSV delimiter.",
+  genericCsvNumberFormatInvalid: "Choose a supported CSV number format.",
+  genericCsvNumberFormatMixed:
+    "This CSV mixes decimal dot and decimal comma number formats. Choose a number format or check the file before importing.",
+  genericCsvNumberFormatAmbiguous:
+    "This CSV contains amounts where a dot or comma could be a decimal or thousands separator. Choose a number format before previewing.",
   genericCsvColumnMissing: "Mapped CSV column not found: {name}.",
   genericCsvFieldInvalid: "Row {rowNumber}: invalid {field} value.",
   genericCsvSplitConflict:
     "Row {rowNumber}: both money out and money in have values. Check the amount columns.",
+  genericCsvDirectionColumnUnsupported:
+    "Column {column} indicates debit or credit direction separately from the amount column. Export signed amounts or separate debit and credit columns before importing.",
   genericCsvBalanceMismatch:
     "Running balance column does not reconcile with the transaction amounts for {account} ({currency}). Check the balance column or leave it unmapped.",
   paymentMatchNotActive: "This transaction is not currently matched to an invoice.",

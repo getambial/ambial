@@ -16,6 +16,8 @@ import {
 } from "../../lib/period-locks";
 import type { SerializedStatementRow } from "../../lib/statement-import";
 import { companyReadOnly, companyWrite } from "../company-transaction";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { statementExpenseAmount } from "../imports/expense-amount";
 import { isStatementPayment } from "../imports/statement-payment";
 import { isIncomingCreditMovement } from "../imports/statement-treatment";
@@ -111,7 +113,8 @@ async function queryHistory(client: PoolClient, companyId: string): Promise<Peri
   }));
 }
 
-export function periodLockStore(database: Pool) {
+export function periodLockStore(database: Pool, connectorRegistry?: BankConnectorRegistryMap) {
+  const syncedProviders = syncedBankProvidersFromRegistry(connectorRegistry);
   const unavailable = () => new PeriodLockError("not-found", t("server.companyUnavailable"));
   const forbidden = () => new PeriodLockError("validation", t("server.insufficientPermission"));
   const write = companyWrite(database, unavailable, forbidden);
@@ -188,9 +191,9 @@ export function periodLockStore(database: Pool) {
             exchangeRate: row.exchange_rate,
           };
           if (
-            statementExpenseAmount(row.provider, movement) ||
-            isStatementPayment(row.provider, movement.type, movement.amount) ||
-            isIncomingCreditMovement(row.provider, movement)
+            statementExpenseAmount(row.provider, movement, syncedProviders) ||
+            isStatementPayment(row.provider, movement.type, movement.amount, syncedProviders) ||
+            isIncomingCreditMovement(row.provider, movement, syncedProviders)
           ) {
             pendingBankTransactions += 1;
           }

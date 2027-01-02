@@ -3,7 +3,11 @@
 import { revalidatePath } from "next/cache";
 import type { StatementActionResult } from "@/features/bank-accounts/statement-import";
 import { t } from "@/i18n";
-import { type CsvColumnMapping, MAX_STATEMENT_BYTES } from "@/lib/statement-import";
+import {
+  type CsvColumnMapping,
+  type CsvDelimiter,
+  MAX_STATEMENT_BYTES,
+} from "@/lib/statement-import";
 import {
   confirmCsvStatement,
   confirmStatement,
@@ -54,7 +58,12 @@ function revalidateImported(companyId: string) {
 }
 
 export async function inspectStatementCsvAction(companyId: string, form: FormData) {
-  return run(form, (userId, input) => inspectStatementCsv(userId, companyId, input));
+  const rawDelimiter = form.get("delimiter");
+  const delimiter =
+    typeof rawDelimiter === "string" && rawDelimiter.length > 0
+      ? (rawDelimiter as CsvDelimiter)
+      : undefined;
+  return run(form, (userId, input) => inspectStatementCsv(userId, companyId, input, delimiter));
 }
 
 export async function previewStatementAction(companyId: string, form: FormData) {

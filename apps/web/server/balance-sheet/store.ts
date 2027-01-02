@@ -7,6 +7,8 @@ import { t } from "@/i18n/server";
 import { isAppCurrency } from "../../lib/currencies";
 import { isValidDateRange } from "../../lib/date-range";
 import type { BalanceSheetIssue, BalanceSheetResult } from "../../lib/reports";
+import { syncedBankProvidersFromRegistry } from "../bank-sync/registry";
+import type { BankConnectorRegistryMap } from "../bank-sync/types";
 import { InvoiceStoreError } from "../invoice-store";
 import { loadEcbRates } from "../reporting/fx";
 import { cashValuation } from "./cash-valuation";
@@ -17,12 +19,13 @@ export async function queryBalanceSheetSnapshot(
   client: PoolClient,
   companyId: string,
   asOf: string,
+  syncedProviders: readonly string[] = syncedBankProvidersFromRegistry(),
 ): Promise<{
   result: BalanceSheetResult;
   bank: BankRow[];
   syncedBalances: SyncedWalletBalanceRow[];
 }> {
-  const records = await balanceSheetRecords(client, companyId, asOf);
+  const records = await balanceSheetRecords(client, companyId, asOf, syncedProviders);
   const issues = new Set<BalanceSheetIssue>();
   const currencies = new Set<Currency>(records.bank.map((row) => row.evidence.amount.currency));
   const events: BalanceEvent[] = [];
@@ -119,9 +122,15 @@ export async function queryBalanceSheetSnapshot(
       });
     }
   }
-  checkStatementHistory(records.bank, issues, records.openingBalances, records.syncedBalances);
+  checkStatementHistory(
+    records.bank,
+    issues,
+    records.openingBalances,
+    records.syncedBalances,
+    syncedProviders,
+  );
   for (const row of records.bank) {
-    const event = bankEvent(row, invoiceAmounts, issues, invoiceCustomers);
+    const event = bankEvent(row, invoiceAmounts, issues, invoiceCustomers, syncedProviders);
     if (event) events.push(event);
   }
   if (currencies.size > 1) issues.add("multiple-currencies");
@@ -135,7 +144,12 @@ export async function queryBalanceSheetSnapshot(
   return { result, bank: records.bank, syncedBalances: records.syncedBalances };
 }
 
-export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
+export function balanceSheetStore(
+  database: Pool,
+  readRates = loadEcbRates,
+  registry?: BankConnectorRegistryMap,
+) {
+  const syncedProviders = syncedBankProvidersFromRegistry(registry);
   return {
     async loadBalanceSheet(
       userId: string,
@@ -164,7 +178,7 @@ export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
         if (!isValidDateRange({ from: asOf, to: asOf }, "9999-12-31")) {
           throw new InvoiceStoreError("validation", t("server.dateRangeInvalid"));
         }
-        const computed = await queryBalanceSheetSnapshot(client, companyId, asOf);
+        const computed = await queryBalanceSheetSnapshot(client, companyId, asOf, syncedProviders);
         await client.query("COMMIT");
         snapshot = { ...computed, reportingCurrency: company.reporting_currency };
       } catch (error) {
@@ -187,6 +201,7 @@ export function balanceSheetStore(database: Pool, readRates = loadEcbRates) {
                 (from, to) => readRates(database, from, to),
                 reportingCurrency,
                 snapshot.syncedBalances,
+                syncedProviders,
               ),
             }
           : {}),

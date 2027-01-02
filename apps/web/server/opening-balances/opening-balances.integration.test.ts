@@ -142,11 +142,13 @@ describe.skipIf(!databaseUrl)(
       const detected = await openings.loadOpeningBalances(userId, companyId);
       expect(detected.wallets).toEqual([
         {
+          walletId: expect.any(String),
           provider: "revolut",
           account: "Main GBP",
           currency: "GBP",
           earliestDate: "2026-04-05",
           impliedOpening: { currency: "GBP", minorUnits: "450000" },
+          sources: [{ provider: "revolut", account: "Main GBP" }],
         },
       ]);
       const beforeSheet = await balanceSheets.loadBalanceSheet(userId, companyId, "2026-04-30");

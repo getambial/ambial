@@ -24,6 +24,11 @@ import { CompanySettings } from "./company-settings";
 import { LockDateSettings } from "./lock-date-settings";
 import { OpeningBalancesSettings } from "./opening-balances-settings";
 
+vi.mock("@/app/app/companies/[companyId]/bank-accounts/wallet-actions", () => ({
+  renameWalletAction: vi.fn(),
+  linkWalletSourceAction: vi.fn(),
+}));
+
 vi.mock("@/app/app/companies/[companyId]/bank-accounts/sync-actions", () => ({
   connectTokenFeedAction: vi.fn(),
   disconnectBankConnectionAction: vi.fn(),

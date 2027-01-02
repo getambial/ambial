@@ -2,12 +2,9 @@ import "server-only";
 
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { currencyDecimals, type Money, parseMoney } from "@ambial/core/money";
+import { type Currency, currencyDecimals, type Money, parseMoney } from "@ambial/core/money";
 import { isOAuthCountryCode, isOAuthPsuType, type OAuthPsuType } from "../../../lib/bank-sync";
-import {
-  type VerifiedConnectorCurrency,
-  isVerifiedConnectorCurrency,
-} from "../../../lib/currencies";
+import { parseEnableBankingCurrency } from "../currency-adapter";
 import {
   type AccountSyncTarget,
   type BalanceSnapshot,
@@ -419,18 +416,11 @@ function addDaysIso(isoDate: string, deltaDays: number): string {
  * Parses an Enable Banking decimal string amount into exact bigint minor units
  * without ever passing through IEEE-754 floating-point arithmetic.
  */
-function parseEnableBankingAmount(
-  amountObj: EnableBankingAmount | null | undefined,
-): Money<VerifiedConnectorCurrency> | null {
-  if (
-    !amountObj ||
-    typeof amountObj.currency !== "string" ||
-    !isVerifiedConnectorCurrency(amountObj.currency) ||
-    typeof amountObj.amount !== "string"
-  ) {
+function parseEnableBankingAmount(amountObj: EnableBankingAmount | null | undefined): Money | null {
+  const currency = parseEnableBankingCurrency(amountObj?.currency);
+  if (!amountObj || !currency || typeof amountObj.amount !== "string") {
     return null;
   }
-  const currency = amountObj.currency;
   const raw = amountObj.amount.trim();
   const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(raw);
   if (!match) return null;
@@ -596,7 +586,7 @@ function stableExternalAccountId(
 function buildAccountDisplayName(
   account: EnableBankingSessionAccount,
   aspspName: string,
-  currency: VerifiedConnectorCurrency,
+  currency: Currency,
 ): string {
   const details = typeof account.details === "string" ? account.details.trim() : "";
   const product = typeof account.product === "string" ? account.product.trim() : "";
@@ -633,7 +623,7 @@ function isBookedBalanceType(value: string): value is BookedBalanceType {
  */
 function selectBookedBalances(
   balances: readonly EnableBankingBalance[],
-  currency: VerifiedConnectorCurrency,
+  currency: Currency,
   observedAt: Date,
 ): { latest: BalanceSnapshot | null; observations: BalanceSnapshot[]; malformedCount: number } {
   const observedIso = observedAt.toISOString();
@@ -776,6 +766,7 @@ export function createEnableBankingConnector(
     authKind: "oauth",
     dataKind: "bank-transactions",
     statementProvider: "enable-banking",
+    reconcilesReplacedReferences: true,
     descriptor: {
       id: "enable-banking",
       name: "Enable Banking (UK & EU Open Banking)",
@@ -1051,9 +1042,8 @@ export function createEnableBankingConnector(
         const accounts: DiscoveredAccount[] = [];
         for (const rawAccount of session.accounts) {
           const uid = typeof rawAccount.uid === "string" ? rawAccount.uid.trim() : "";
-          const rawCurrency =
-            typeof rawAccount.currency === "string" ? rawAccount.currency.trim().toUpperCase() : "";
-          if (!uid || !isVerifiedConnectorCurrency(rawCurrency)) continue;
+          const rawCurrency = parseEnableBankingCurrency(rawAccount.currency);
+          if (!uid || !rawCurrency) continue;
 
           const externalAccountId = stableExternalAccountId(rawAccount, aspspCountry, aspspName);
           if (!externalAccountId) continue;

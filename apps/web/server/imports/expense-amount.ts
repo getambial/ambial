@@ -7,11 +7,19 @@ import {
   revolutExpenseKind,
 } from "./revolut/movement";
 
-export function statementExpenseAmount(provider: string, row: MovementEvidence): Money | null {
+export function statementExpenseAmount(
+  provider: string,
+  row: MovementEvidence,
+  syncedProviders?: readonly string[],
+): Money | null {
   if (provider === "revolut") {
     return expenseAmount(revolutExpenseKind(row), deserializeMoney(row.amount));
   }
-  if (isStandardBankProvider(provider) && row.type === "DEBIT" && isFeeFreeWalletDebit(row)) {
+  if (
+    isStandardBankProvider(provider, syncedProviders) &&
+    row.type === "DEBIT" &&
+    isFeeFreeWalletDebit(row)
+  ) {
     return expenseAmount("bank-transfer", deserializeMoney(row.amount));
   }
   return null;
