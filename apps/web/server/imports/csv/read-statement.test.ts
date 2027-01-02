@@ -2200,12 +2200,57 @@ describe("readGenericBankCsv", () => {
       ).toEqual({ currency: "GBP", minorUnits: 9700n });
     }
 
-    // Pure FX conversion headers with destination currency prepositions ("to GBP") remain excluded
-    const fxToGbpCsv = [
-      "Date,Description,Original Amount (EUR),Amount After FX Conversion to GBP",
-      "2026-03-01,Purchase,100,84",
+    // Pure FX conversion headers with destination currency prepositions ("to GBP", "to £") remain excluded
+    for (const convHdr of [
+      "Amount After FX Conversion to GBP",
+      "Amount After FX Conversion to £",
+    ]) {
+      const fxToGbpCsv = [
+        `Date,Description,Original Amount (EUR),${convHdr}`,
+        "2026-03-01,Purchase,-100,-84",
+      ].join("\n");
+      expect(inspectBankCsv(fxToGbpCsv).suggested.amountColumn).toBeUndefined();
+    }
+
+    // Genuine direction-indicator suffixes ("Amount After Fees Sign") must still block split and signed contradictions
+    const splitAfterFeesSign = [
+      "Date,Description,Debit (GBP),Credit (GBP),Amount After Fees Sign",
+      "2026-03-01,Purchase,0,12,D",
     ].join("\n");
-    expect(inspectBankCsv(fxToGbpCsv).suggested.amountColumn).toBeUndefined();
+    expect(inspectBankCsv(splitAfterFeesSign).suggested.debitColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(splitAfterFeesSign, {
+        accountName: "Split After Fees Sign",
+        currency: "GBP",
+        delimiter: ",",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "split",
+        debitColumn: "Debit (GBP)",
+        creditColumn: "Credit (GBP)",
+      }),
+    ).toThrow(/Amount After Fees Sign/);
+
+    const signedAfterFeesSign = [
+      "Date,Description,Amount (GBP),Amount After Fees Sign",
+      "2026-03-01,Purchase,12,D",
+    ].join("\n");
+    expect(inspectBankCsv(signedAfterFeesSign).suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(signedAfterFeesSign, {
+        accountName: "Signed After Fees Sign",
+        currency: "GBP",
+        delimiter: ",",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (GBP)",
+      }),
+    ).toThrow(/Amount After Fees Sign/);
 
     // Negative zero (-0.00) must NOT satisfy negative-sign evidence alongside a blank D/C column
     const negZeroDirCsv = [

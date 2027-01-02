@@ -676,6 +676,7 @@ const CONVERSION_HEAD_NOUNS = new Set([
   "exchange",
   "translation",
   "revaluation",
+  "rate",
 ]);
 
 const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", "at"]);
@@ -685,7 +686,8 @@ const CURRENCY_CLAUSE_PREPOSITIONS = new Set(["in", "to", "into", "from", "as", 
  * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Debit/Credit Card Fees (GBP)",
  * "Net Amount After Cash-Out Fees (GBP)", "Net Amount After Discount (GBP)") so adjustment nouns
  * are not misread as standalone ancillary columns, direction phrases, or direction indicators,
- * while preserving pure FX-conversion headers ("Amount After FX Conversion to GBP").
+ * while preserving pure FX-conversion headers ("Amount After FX Conversion to £") and genuine
+ * direction-indicator suffixes ("Amount After Fees Sign").
  */
 function effectiveAmountTokens(header: string): string[] {
   const tokens = tokenizeHeader(header);
@@ -699,13 +701,23 @@ function effectiveAmountTokens(header: string): string[] {
       FEE_QUALIFIER_PREPOSITIONS.has(tok) || (tok === "of" && (prev === "net" || prev === "gross"));
     if (!startsQualifierClause) continue;
     const trailingTokens = tokens.slice(i + 1);
+    // Preserve genuine direction-indicator suffixes (e.g. "Amount After Fees Sign",
+    // "Amount After Fees D/C", "Amount After Fees Flag").
+    const hasTrailingDirectionIndicator =
+      trailingTokens.some(
+        (t) =>
+          DIRECTION_INDICATOR_STANDALONE_TOKENS.has(t) || DIRECTION_INDICATOR_NOUN_TOKENS.has(t),
+      ) ||
+      (trailingTokens.includes("d") && trailingTokens.includes("c")) ||
+      (trailingTokens.includes("s") && trailingTokens.includes("h"));
+    if (hasTrailingDirectionIndicator) continue;
     // Find the last semantic head token in the trailing clause (ignoring trailing currency codes
-    // and currency prepositions like "in GBP", "to GBP", "into EUR").
+    // and currency prepositions like "in GBP", "to GBP", "to £", "into EUR").
     let headTok = "";
     for (let j = trailingTokens.length - 1; j >= 0; j -= 1) {
       const candidate = trailingTokens[j] ?? "";
       if (candidate.length === 3 && isIsoCurrencyCode(candidate.toUpperCase())) continue;
-      if (CURRENCY_CLAUSE_PREPOSITIONS.has(candidate) && j + 1 < trailingTokens.length) continue;
+      if (CURRENCY_CLAUSE_PREPOSITIONS.has(candidate)) continue;
       headTok = candidate;
       break;
     }
