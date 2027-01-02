@@ -158,7 +158,6 @@ const NON_CURRENCY_PARENTHESIZED = new Set([
   "OUT",
   "DEB",
   "CRD",
-  "SOL",
   "HAB",
   "BIJ",
   "AUS",
@@ -562,8 +561,45 @@ const ANCILLARY_NON_AMOUNT_TOKENS = new Set([
 const ANCILLARY_COMPOUND_PATTERN =
   /(?:geb[uü]hr|gebuehr|kosten|steuer|zins|entgelt|spesen|provision|frais)/i;
 
-const PREPOSITIONAL_ANCILLARY_QUALIFIER =
-  /(?:^|[\s([_/-])(?:after|before|less|minus|plus|ex|excl|excluding|inc|incl|including|net\s+of|gross\s+of|without|with)\s+(?:fees?|charges?|commissions?|tax(?:es)?|vat|gst|mwst|btw|tva|frais|geb[uü]hren?|kosten|steuern?)(?=$|[^A-Za-z0-9])/gi;
+const FEE_QUALIFIER_PREPOSITIONS = new Set([
+  "after",
+  "before",
+  "less",
+  "minus",
+  "plus",
+  "ex",
+  "excl",
+  "excluding",
+  "inc",
+  "incl",
+  "including",
+  "without",
+  "with",
+]);
+
+const FEE_OR_TAX_QUALIFIED_NOUNS = new Set([
+  "fee",
+  "fees",
+  "charge",
+  "charges",
+  "commission",
+  "commissions",
+  "tax",
+  "taxes",
+  "vat",
+  "gst",
+  "mwst",
+  "btw",
+  "tva",
+  "frais",
+  "gebühr",
+  "gebühren",
+  "gebuehr",
+  "gebuehren",
+  "kosten",
+  "steuer",
+  "steuern",
+]);
 
 const COMPACT_DIRECTION_INDICATOR_PATTERN =
   /(?:(?:credit|crdt|cdt)(?:debit|dbit|dbt)|(?:debit|dbit|dbt)(?:credit|crdt|cdt)|sollhaben|habensoll|afbij|bijaf|(?:credit|debit|crdt|dbit|cdt|dbt|soll|haben)(?:indicator|ind|flag|sign|direction|dir|marker|kz|kennzeichen))/i;
@@ -672,15 +708,24 @@ function hasCreditQualifier(
 }
 
 function hasAncillaryNonAmountToken(header: string): boolean {
-  // Preserve transaction-amount headers qualified by fee/tax prepositions (e.g. "Net Amount After Fees")
-  // so they still compete with "Amount (Gross)" instead of being discarded as standalone fee columns.
-  const withoutQualifiers = stripHeaderCurrencySymbols(header).replace(
-    PREPOSITIONAL_ANCILLARY_QUALIFIER,
-    " ",
-  );
-  return tokenizeHeader(withoutQualifiers).some(
-    (tok) => ANCILLARY_NON_AMOUNT_TOKENS.has(tok) || ANCILLARY_COMPOUND_PATTERN.test(tok),
-  );
+  // Normalise header tokens first so space, underscore, hyphen, and camelCase fee-qualified
+  // transaction amounts (e.g. "Net Amount After Fees", "Net_Amount_After_Fees",
+  // "NetAmountAfterFees") are treated identically and not discarded as standalone fee columns.
+  const tokens = tokenizeHeader(header);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i] ?? "";
+    const prev = i > 0 ? (tokens[i - 1] ?? "") : "";
+    const prev2 = i > 1 ? (tokens[i - 2] ?? "") : "";
+    const isPrepositionalFeeQualifier =
+      FEE_OR_TAX_QUALIFIED_NOUNS.has(tok) &&
+      (FEE_QUALIFIER_PREPOSITIONS.has(prev) ||
+        (prev === "of" && (prev2 === "net" || prev2 === "gross")));
+    if (isPrepositionalFeeQualifier) continue;
+    if (ANCILLARY_NON_AMOUNT_TOKENS.has(tok) || ANCILLARY_COMPOUND_PATTERN.test(tok)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isDirectionIndicatorHeader(header: string): boolean {
@@ -949,17 +994,19 @@ function headerCurrencySymbols(header: string): string[] {
 function headerCurrencyCodes(header: string): string[] {
   const normalized = stripHeaderCurrencySymbols(header);
   const found: string[] = [];
-  // 1. Explicit parenthesised or bracketed 3-letter currency labels (including non-ISO codes like
-  //    "(BTC)", "(GBX)", "(CNH)", "(CLF)", "(XAU)", "[try]"), excluding only known non-currency
-  //    qualifiers such as "(Out)", "(Net)", "(Tax)".
-  for (const match of normalized.matchAll(/[([]\s*([A-Za-z]{3})\s*[)\]]/g)) {
-    const code = (match[1] ?? "").toUpperCase();
-    if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
-      found.push(code);
+  // 1. Explicit 3-letter currency labels anywhere inside parenthesised or bracketed groups
+  //    regardless of qualifier ordering (e.g. "(SOL)", "(BTC)", "(GBX net)", "[net BTC]",
+  //    "(gross CNH)", "(in try)", "[try]"), excluding only known non-currency qualifiers.
+  for (const group of normalized.matchAll(/\(([^)]+)\)|\[([^\]]+)\]/g)) {
+    const inner = group[1] ?? group[2] ?? "";
+    for (const match of inner.matchAll(/(?:^|[^A-Za-z0-9])([A-Za-z]{3})(?=$|[^A-Za-z0-9])/g)) {
+      const code = (match[1] ?? "").toUpperCase();
+      if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
+        found.push(code);
+      }
     }
   }
-  // 1b. Explicit "in <3-letter code>" contexts (e.g. "Amount (net in GBX)", "Amount [net in BTC]",
-  //     "Amount (gross in CNH)") so qualified unsupported codes never fall back to GBP.
+  // 1b. Explicit "in <3-letter code>" contexts outside brackets (e.g. "Amount in GBX", "Amount in BTC").
   for (const match of normalized.matchAll(
     /(?:^|[\s([_/-])in\s+([A-Za-z]{3})(?=$|[^A-Za-z0-9])/gi,
   )) {
@@ -1540,8 +1587,18 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   // Give a recognised split debit/credit pair precedence over competing weak or unsigned amount
   // columns (such as "Converted amount (CAD)" or an unsigned magnitude column).
   const useSplit = Boolean(debitColumn && creditColumn);
+  const hasUnmatchedDirectionalCandidate =
+    !useSplit && (debitSplitCandidates.length > 0 || creditSplitCandidates.length > 0);
   const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
-  const amountColIdx = !useSplit && amountColumn ? headers.indexOf(amountColumn) : -1;
+  const rawAmountColIdx = !useSplit && amountColumn ? headers.indexOf(amountColumn) : -1;
+  // If an unmatched directional monetary column (e.g. "Debit" without "Credit") coexists with a
+  // candidate signed column (e.g. "Value (GBP)"), only accept automatic signed selection when the
+  // candidate column carries explicit negative signs; unsigned magnitudes must withhold selection.
+  const unsignedWithUnmatchedDirection =
+    hasUnmatchedDirectionalCandidate &&
+    rawAmountColIdx >= 0 &&
+    !dataRows.some((row) => Boolean(stripMoneyDecorators(row[rawAmountColIdx] ?? "")?.negative));
+  const amountColIdx = unsignedWithUnmatchedDirection ? -1 : rawAmountColIdx;
   const debitColIdx = useSplit && debitColumn ? headers.indexOf(debitColumn) : -1;
   const creditColIdx = useSplit && creditColumn ? headers.indexOf(creditColumn) : -1;
   const excludedForDirection = new Set([dateColIdx].filter((idx) => idx >= 0));
@@ -1559,7 +1616,10 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
         { kind: "signed", amountColIdx },
         excludedForDirection,
       ) >= 0;
-  const effectiveAmountColumn = !useSplit && !hasBlockingDirectionColumn ? amountColumn : undefined;
+  const effectiveAmountColumn =
+    !useSplit && !unsignedWithUnmatchedDirection && !hasBlockingDirectionColumn
+      ? amountColumn
+      : undefined;
   const effectiveDebitColumn = useSplit && !hasBlockingDirectionColumn ? debitColumn : undefined;
   const effectiveCreditColumn = useSplit && !hasBlockingDirectionColumn ? creditColumn : undefined;
   const monetaryColumnIndices = [

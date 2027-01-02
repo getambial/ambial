@@ -2017,5 +2017,46 @@ describe("readGenericBankCsv", () => {
         }),
       ).toThrow();
     }
+
+    // Unmatched directional column alongside unsigned Value/Amount must withhold automatic signed selection
+    const unmatchedDebitValue = [
+      "Date,Description,Debit,Value (GBP)",
+      "2026-03-01,Supplier,12,12",
+    ].join("\n");
+    expect(inspectBankCsv(unmatchedDebitValue).suggested.amountColumn).toBeUndefined();
+
+    // Unsupported currency labels regardless of qualifier ordering inside parens/brackets fail closed
+    for (const qualUnsupported of [
+      "Amount (SOL)",
+      "Amount (GBX net)",
+      "Amount [net BTC]",
+      "Amount (gross CNH)",
+    ]) {
+      const qualCsv = [`Date,Description,${qualUnsupported}`, "2026-03-01,Supplier,12"].join("\n");
+      expect(inspectBankCsv(qualCsv).suggested.currency).toBeUndefined();
+      expect(inspectBankCsv(qualCsv).currencyAmbiguous).toBe(true);
+      expect(() =>
+        readGenericBankCsv(qualCsv, {
+          accountName: "Ordered Unsupported",
+          currency: "GBP",
+          delimiter: ",",
+          numberFormat: "dot",
+          dateColumn: "Date",
+          dateFormat: "iso",
+          descriptionColumn: "Description",
+          amountMode: "signed",
+          amountColumn: qualUnsupported,
+        }),
+      ).toThrow(/supported currency/);
+    }
+
+    // Underscore and camelCase fee-qualified net amount headers withhold gross selection identically
+    for (const netHdr of ["Net_Amount_After_Fees", "NetAmountAfterFees"]) {
+      const feeQualCsv = [
+        `Date,Description,Amount (Gross),${netHdr}`,
+        "2026-03-01,Supplier,100,97",
+      ].join("\n");
+      expect(inspectBankCsv(feeQualCsv).suggested.amountColumn).toBeUndefined();
+    }
   });
 });
