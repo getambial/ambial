@@ -2170,6 +2170,11 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Currency Conversion Fees (GBP)",
       "Net Amount After Account Fees (GBP)",
       "Net Amount After Account Maintenance Fees",
+      "Net Amount After Credit Card Fees (GBP)",
+      "Net Amount After Debit Card Fees (GBP)",
+      "Net Amount After Discount (GBP)",
+      "Net Amount After Interest (GBP)",
+      "Net Amount After Rebates (GBP)",
     ]) {
       const descFeeCsv = [
         `Date,Description,Amount (Gross) (GBP),${netHdr}`,

@@ -672,8 +672,63 @@ function hasOutDirectionPhrase(header: string): boolean {
   return tokens[0] === "out" || DEBIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b));
 }
 
-function hasDebitQualifier(header: string): boolean {
+const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
+  "amount",
+  "amt",
+  "value",
+  "betrag",
+  "bedrag",
+  "montant",
+]);
+
+const CONVERSION_HEAD_NOUNS = new Set([
+  "conversion",
+  "converted",
+  "fx",
+  "exchange",
+  "translation",
+  "revaluation",
+]);
+
+/**
+ * Strips trailing prepositional adjustment clauses on a primary transaction-amount header
+ * (e.g. "Net Amount After Credit Card Fees (GBP)", "Net Amount After Discount (GBP)",
+ * "Net Amount After Interest (GBP)", "Net Amount After Currency Conversion Fees (GBP)") so
+ * adjustment nouns ("fees", "discount", "interest", "credit card", "debit card") are not
+ * misread as standalone ancillary columns or transaction direction, while preserving pure
+ * FX-conversion headers ("Amount After FX Conversion (GBP)").
+ */
+function effectiveAmountTokens(header: string): string[] {
   const tokens = tokenizeHeader(header);
+  const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
+  if (amountNounIdx < 0) return tokens;
+
+  for (let i = amountNounIdx + 1; i < tokens.length; i += 1) {
+    const tok = tokens[i] ?? "";
+    const prev = tokens[i - 1] ?? "";
+    const startsQualifierClause =
+      FEE_QUALIFIER_PREPOSITIONS.has(tok) || (tok === "of" && (prev === "net" || prev === "gross"));
+    if (!startsQualifierClause) continue;
+    const trailingTokens = tokens.slice(i + 1);
+    // Find the last semantic head token in the trailing clause (ignoring trailing currency codes
+    // and prepositional currency markers like "in GBP").
+    let headTok = "";
+    for (let j = trailingTokens.length - 1; j >= 0; j -= 1) {
+      const candidate = trailingTokens[j] ?? "";
+      if (candidate.length === 3 && isIsoCurrencyCode(candidate.toUpperCase())) continue;
+      if (candidate === "in" && j + 1 < trailingTokens.length) continue;
+      headTok = candidate;
+      break;
+    }
+    if (headTok && !CONVERSION_HEAD_NOUNS.has(headTok)) {
+      return tokens.slice(0, i);
+    }
+  }
+  return tokens;
+}
+
+function hasDebitQualifier(header: string): boolean {
+  const tokens = effectiveAmountTokens(header);
   return (
     hasOutDirectionPhrase(header) ||
     tokens.some((tok) => DEBIT_QUALIFIER_TOKENS.has(tok)) ||
@@ -685,7 +740,7 @@ function hasCreditQualifier(
   header: string,
   options: { hasPairedOutColumn?: boolean } = {},
 ): boolean {
-  const tokens = tokenizeHeader(header);
+  const tokens = effectiveAmountTokens(header);
   if (tokens[0] === "in") return true;
   if (tokens.some((tok) => CREDIT_QUALIFIER_TOKENS.has(tok))) return true;
   if (CREDIT_PHRASES.some(([a, b]) => hasAdjacentTokenPair(tokens, a, b))) return true;
@@ -701,74 +756,10 @@ function hasCreditQualifier(
   return hasStandaloneLetterQualifier(header, "c");
 }
 
-const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
-  "amount",
-  "amt",
-  "value",
-  "betrag",
-  "bedrag",
-  "montant",
-]);
-
-const FEE_OR_TAX_HEAD_NOUNS = new Set([
-  "fee",
-  "fees",
-  "charge",
-  "charges",
-  "commission",
-  "commissions",
-  "tax",
-  "taxes",
-  "vat",
-  "gst",
-  "mwst",
-  "btw",
-  "tva",
-  "iva",
-  "frais",
-  "gebühr",
-  "gebühren",
-  "gebuehr",
-  "gebuehren",
-  "kosten",
-  "steuer",
-  "steuern",
-  "deduction",
-  "deductions",
-  "withholding",
-]);
-
 function hasAncillaryNonAmountToken(header: string): boolean {
-  // Normalise header tokens first so space, underscore, hyphen, and camelCase fee/tax-qualified
-  // transaction amounts (e.g. "Net Amount After FX Fees (GBP)", "Net Amount After Currency
-  // Conversion Fees (GBP)", "Net Amount After Account Maintenance Fees") truncate trailing
-  // prepositional clauses that describe a fee/tax adjustment, while preserving pure conversion
-  // or original-amount exclusions (e.g. "Amount After FX Conversion (GBP)", "Original Amount (EUR)").
-  const tokens = tokenizeHeader(header);
-  const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
-  let effectiveEnd = tokens.length;
-  if (amountNounIdx >= 0) {
-    for (let i = amountNounIdx + 1; i < tokens.length; i += 1) {
-      const tok = tokens[i] ?? "";
-      const prev = tokens[i - 1] ?? "";
-      const startsQualifierClause =
-        FEE_QUALIFIER_PREPOSITIONS.has(tok) ||
-        (tok === "of" && (prev === "net" || prev === "gross"));
-      if (!startsQualifierClause) continue;
-      const trailingTokens = tokens.slice(i + 1);
-      if (trailingTokens.some((t) => FEE_OR_TAX_HEAD_NOUNS.has(t))) {
-        effectiveEnd = i;
-        break;
-      }
-    }
-  }
-  for (let i = 0; i < effectiveEnd; i += 1) {
-    const tok = tokens[i] ?? "";
-    if (ANCILLARY_NON_AMOUNT_TOKENS.has(tok) || ANCILLARY_COMPOUND_PATTERN.test(tok)) {
-      return true;
-    }
-  }
-  return false;
+  return effectiveAmountTokens(header).some(
+    (tok) => ANCILLARY_NON_AMOUNT_TOKENS.has(tok) || ANCILLARY_COMPOUND_PATTERN.test(tok),
+  );
 }
 
 function isDirectionIndicatorHeader(header: string): boolean {
