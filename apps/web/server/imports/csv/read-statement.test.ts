@@ -2051,12 +2051,53 @@ describe("readGenericBankCsv", () => {
     }
 
     // Underscore and camelCase fee-qualified net amount headers withhold gross selection identically
-    for (const netHdr of ["Net_Amount_After_Fees", "NetAmountAfterFees"]) {
+    for (const netHdr of [
+      "Net_Amount_After_Fees",
+      "NetAmountAfterFees",
+      "Net Amount After Fees and VAT",
+      "Net Amount After Bank Fees",
+      "NetAmountAfterFeesAndTax",
+    ]) {
       const feeQualCsv = [
         `Date,Description,Amount (Gross),${netHdr}`,
         "2026-03-01,Supplier,100,97",
       ].join("\n");
       expect(inspectBankCsv(feeQualCsv).suggested.amountColumn).toBeUndefined();
+    }
+
+    // A single negative row or -0.00 must NOT bypass unmatched-debit row-level consistency
+    const mixedUnmatchedDebit = [
+      "Date,Description,Debit,Value (GBP)",
+      "2026-03-01,Supplier,12,12",
+      "2026-03-02,Other,5,-5",
+    ].join("\n");
+    expect(inspectBankCsv(mixedUnmatchedDebit).suggested.amountColumn).toBeUndefined();
+
+    // Valid statements with prose or regional tax qualifiers in brackets must remain accepted
+    for (const [colHeader, expectedCurrency, colRole] of [
+      ["Balance (GBP end of day)", "GBP", "balance"],
+      ["Amount (AUD incl GST)", "AUD", "amount"],
+      ["Amount (EUR incl BTW)", "EUR", "amount"],
+      ["Amount (EUR incl TVA)", "EUR", "amount"],
+    ] as const) {
+      const validQualCsv =
+        colRole === "balance"
+          ? [`Date,Description,Amount,${colHeader}`, "2026-03-01,Supplier,-10.00,90.00"].join("\n")
+          : [`Date,Description,${colHeader}`, "2026-03-01,Supplier,-10.00"].join("\n");
+      expect(inspectBankCsv(validQualCsv).suggested.currency).toBe(expectedCurrency);
+      const rows = readGenericBankCsv(validQualCsv, {
+        accountName: "Valid Qualified",
+        currency: expectedCurrency,
+        delimiter: ",",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: colRole === "balance" ? "Amount" : colHeader,
+        ...(colRole === "balance" ? { balanceColumn: colHeader } : {}),
+      });
+      expect(rows[0]?.amount).toEqual({ currency: expectedCurrency, minorUnits: -1000n });
     }
   });
 });

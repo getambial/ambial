@@ -141,6 +141,15 @@ const NON_CURRENCY_PARENTHESIZED = new Set([
   "NET",
   "VAT",
   "TAX",
+  "GST",
+  "BTW",
+  "TVA",
+  "IVA",
+  "HST",
+  "QST",
+  "WHT",
+  "TPS",
+  "TVQ",
   "INC",
   "EXC",
   "POS",
@@ -186,6 +195,15 @@ const NON_CURRENCY_PARENTHESIZED = new Set([
   "SRC",
   "DST",
   "LOC",
+  "END",
+  "EOD",
+  "MTD",
+  "QTD",
+  "YTD",
+  "ACT",
+  "TOT",
+  "PRE",
+  "SUB",
   "THE",
   "OUR",
   "FOR",
@@ -577,30 +595,6 @@ const FEE_QUALIFIER_PREPOSITIONS = new Set([
   "with",
 ]);
 
-const FEE_OR_TAX_QUALIFIED_NOUNS = new Set([
-  "fee",
-  "fees",
-  "charge",
-  "charges",
-  "commission",
-  "commissions",
-  "tax",
-  "taxes",
-  "vat",
-  "gst",
-  "mwst",
-  "btw",
-  "tva",
-  "frais",
-  "gebühr",
-  "gebühren",
-  "gebuehr",
-  "gebuehren",
-  "kosten",
-  "steuer",
-  "steuern",
-]);
-
 const COMPACT_DIRECTION_INDICATOR_PATTERN =
   /(?:(?:credit|crdt|cdt)(?:debit|dbit|dbt)|(?:debit|dbit|dbt)(?:credit|crdt|cdt)|sollhaben|habensoll|afbij|bijaf|(?:credit|debit|crdt|dbit|cdt|dbt|soll|haben)(?:indicator|ind|flag|sign|direction|dir|marker|kz|kennzeichen))/i;
 
@@ -707,20 +701,38 @@ function hasCreditQualifier(
   return hasStandaloneLetterQualifier(header, "c");
 }
 
+const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
+  "amount",
+  "amt",
+  "value",
+  "betrag",
+  "bedrag",
+  "montant",
+]);
+
 function hasAncillaryNonAmountToken(header: string): boolean {
-  // Normalise header tokens first so space, underscore, hyphen, and camelCase fee-qualified
-  // transaction amounts (e.g. "Net Amount After Fees", "Net_Amount_After_Fees",
-  // "NetAmountAfterFees") are treated identically and not discarded as standalone fee columns.
+  // Normalise header tokens first so space, underscore, hyphen, and camelCase fee/tax-qualified
+  // transaction amounts (e.g. "Net Amount After Fees and VAT", "Net Amount After Bank Fees",
+  // "NetAmountAfterFeesAndTax") truncate their trailing prepositional modifier clause instead of
+  // being discarded as standalone fee columns.
   const tokens = tokenizeHeader(header);
-  for (let i = 0; i < tokens.length; i += 1) {
+  const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
+  let effectiveEnd = tokens.length;
+  if (amountNounIdx >= 0) {
+    for (let i = amountNounIdx + 1; i < tokens.length; i += 1) {
+      const tok = tokens[i] ?? "";
+      const prev = tokens[i - 1] ?? "";
+      if (
+        FEE_QUALIFIER_PREPOSITIONS.has(tok) ||
+        (tok === "of" && (prev === "net" || prev === "gross"))
+      ) {
+        effectiveEnd = i;
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < effectiveEnd; i += 1) {
     const tok = tokens[i] ?? "";
-    const prev = i > 0 ? (tokens[i - 1] ?? "") : "";
-    const prev2 = i > 1 ? (tokens[i - 2] ?? "") : "";
-    const isPrepositionalFeeQualifier =
-      FEE_OR_TAX_QUALIFIED_NOUNS.has(tok) &&
-      (FEE_QUALIFIER_PREPOSITIONS.has(prev) ||
-        (prev === "of" && (prev2 === "net" || prev2 === "gross")));
-    if (isPrepositionalFeeQualifier) continue;
     if (ANCILLARY_NON_AMOUNT_TOKENS.has(tok) || ANCILLARY_COMPOUND_PATTERN.test(tok)) {
       return true;
     }
@@ -994,15 +1006,19 @@ function headerCurrencySymbols(header: string): string[] {
 function headerCurrencyCodes(header: string): string[] {
   const normalized = stripHeaderCurrencySymbols(header);
   const found: string[] = [];
-  // 1. Explicit 3-letter currency labels anywhere inside parenthesised or bracketed groups
-  //    regardless of qualifier ordering (e.g. "(SOL)", "(BTC)", "(GBX net)", "[net BTC]",
-  //    "(gross CNH)", "(in try)", "[try]"), excluding only known non-currency qualifiers.
+  // 1. Explicit 3-letter currency labels inside parenthesised or bracketed groups regardless of
+  //    qualifier ordering (e.g. "(SOL)", "(BTC)", "(GBX net)", "[net BTC]", "(gross CNH)",
+  //    "(in try)", "[try]"), while preserving lowercase English prose ("Balance (GBP end of day)")
+  //    and known tax/reporting qualifiers ("GST", "BTW", "TVA").
   for (const group of normalized.matchAll(/\(([^)]+)\)|\[([^\]]+)\]/g)) {
-    const inner = group[1] ?? group[2] ?? "";
+    const inner = (group[1] ?? group[2] ?? "").trim();
+    const isSoleThreeLetter = /^[A-Za-z]{3}$/.test(inner);
     for (const match of inner.matchAll(/(?:^|[^A-Za-z0-9])([A-Za-z]{3})(?=$|[^A-Za-z0-9])/g)) {
-      const code = (match[1] ?? "").toUpperCase();
-      if (code && !NON_CURRENCY_PARENTHESIZED.has(code) && !found.includes(code)) {
-        found.push(code);
+      const raw = match[1] ?? "";
+      const code = raw.toUpperCase();
+      if (!code || NON_CURRENCY_PARENTHESIZED.has(code)) continue;
+      if (isIsoCurrencyCode(code) || raw === code || isSoleThreeLetter) {
+        if (!found.includes(code)) found.push(code);
       }
     }
   }
@@ -1592,13 +1608,50 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
   const dateColIdx = dateColumn ? headers.indexOf(dateColumn) : -1;
   const rawAmountColIdx = !useSplit && amountColumn ? headers.indexOf(amountColumn) : -1;
   // If an unmatched directional monetary column (e.g. "Debit" without "Credit") coexists with a
-  // candidate signed column (e.g. "Value (GBP)"), only accept automatic signed selection when the
-  // candidate column carries explicit negative signs; unsigned magnitudes must withhold selection.
-  const unsignedWithUnmatchedDirection =
-    hasUnmatchedDirectionalCandidate &&
-    rawAmountColIdx >= 0 &&
-    !dataRows.some((row) => Boolean(stripMoneyDecorators(row[rawAmountColIdx] ?? "")?.negative));
-  const amountColIdx = unsignedWithUnmatchedDirection ? -1 : rawAmountColIdx;
+  // candidate signed column (e.g. "Value (GBP)"), require row-level sign consistency across every
+  // non-zero directional cell (plus at least one strictly signed corroboration) so a single
+  // negative row or "-0.00" can never mask unsigned debits.
+  const unmatchedDebitIndices = !useSplit
+    ? debitSplitCandidates.map((name) => headers.indexOf(name)).filter((idx) => idx >= 0)
+    : [];
+  const unmatchedCreditIndices = !useSplit
+    ? creditSplitCandidates.map((name) => headers.indexOf(name)).filter((idx) => idx >= 0)
+    : [];
+  let inconsistentWithUnmatchedDirection = false;
+  if (hasUnmatchedDirectionalCandidate && rawAmountColIdx >= 0) {
+    let sawDirectionalEvidence = false;
+    for (const row of dataRows) {
+      const amtRaw = row[rawAmountColIdx] ?? "";
+      const amtStripped = stripMoneyDecorators(amtRaw);
+      const amtNonZero = isNonZeroMonetaryCell(amtRaw);
+      for (const idx of unmatchedDebitIndices) {
+        if (!isNonZeroMonetaryCell(row[idx] ?? "")) continue;
+        sawDirectionalEvidence = true;
+        if (!amtStripped?.negative || !amtNonZero) {
+          inconsistentWithUnmatchedDirection = true;
+          break;
+        }
+      }
+      if (inconsistentWithUnmatchedDirection) break;
+      for (const idx of unmatchedCreditIndices) {
+        if (!isNonZeroMonetaryCell(row[idx] ?? "")) continue;
+        sawDirectionalEvidence = true;
+        if (!amtStripped || amtStripped.negative || !amtNonZero) {
+          inconsistentWithUnmatchedDirection = true;
+          break;
+        }
+      }
+      if (inconsistentWithUnmatchedDirection) break;
+    }
+    if (!sawDirectionalEvidence) {
+      const hasStrictlyNegative = dataRows.some((row) => {
+        const raw = row[rawAmountColIdx] ?? "";
+        return Boolean(stripMoneyDecorators(raw)?.negative) && isNonZeroMonetaryCell(raw);
+      });
+      if (!hasStrictlyNegative) inconsistentWithUnmatchedDirection = true;
+    }
+  }
+  const amountColIdx = inconsistentWithUnmatchedDirection ? -1 : rawAmountColIdx;
   const debitColIdx = useSplit && debitColumn ? headers.indexOf(debitColumn) : -1;
   const creditColIdx = useSplit && creditColumn ? headers.indexOf(creditColumn) : -1;
   const excludedForDirection = new Set([dateColIdx].filter((idx) => idx >= 0));
@@ -1617,7 +1670,7 @@ export function inspectBankCsv(input: string, delimiter?: CsvDelimiter): CsvHead
         excludedForDirection,
       ) >= 0;
   const effectiveAmountColumn =
-    !useSplit && !unsignedWithUnmatchedDirection && !hasBlockingDirectionColumn
+    !useSplit && !inconsistentWithUnmatchedDirection && !hasBlockingDirectionColumn
       ? amountColumn
       : undefined;
   const effectiveDebitColumn = useSplit && !hasBlockingDirectionColumn ? debitColumn : undefined;
