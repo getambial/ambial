@@ -18,11 +18,11 @@ import {
 } from "@ambial/core/invoices";
 import { createMoney, type Currency, moneyDecimal, parseMoney } from "@ambial/core/money";
 import type { TaxRate } from "@ambial/core/tax";
-import { Ban, Copy, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
+import { Ban, Copy, Download, ExternalLink, FileMinus, Pencil, Send } from "lucide-react";
 import { type MouseEvent, useEffect, useId, useState } from "react";
 
 import { MoneyAmount } from "@/components/money/money-amount";
-import { Button, ButtonLink } from "@/components/ui/button";
+import { Button, ButtonLink, buttonVariants } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Feedback } from "@/components/ui/feedback";
@@ -35,8 +35,15 @@ import { nativeCurrencies, rescaleExactDecimalInput } from "@/lib/currencies";
 import { useOptionalShell } from "@/features/shell/shell-context";
 import { formatDate } from "@/lib/format";
 import { isDateLocked } from "@/lib/period-locks";
-import type { InvoiceRecord } from "@/lib/invoices";
+import {
+  type InvoiceRecord,
+  publicCreditNotePath,
+  publicCreditNotePdfPath,
+  publicInvoicePath,
+  publicInvoicePdfPath,
+} from "@/lib/invoices";
 import { MAX_REVERSAL_REASON_LENGTH } from "@/lib/treatments";
+import { cn } from "@/lib/utils";
 import { toInvoiceLineTax } from "@/lib/vat";
 import { BuyerPicker, PartyDetails, SellerEditor } from "./billing-parties";
 import { InvoicePaymentInstructions, SellerDetails } from "./billing-party-details";
@@ -372,7 +379,7 @@ export function InvoiceDetail({
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <ButtonLink
-              href={`/cn/${creditNote.shareToken}`}
+              href={publicCreditNotePath(creditNote.shareToken)}
               target="_blank"
               rel="noopener noreferrer"
               size="sm"
@@ -380,13 +387,21 @@ export function InvoiceDetail({
             >
               {t("invoices.openCreditNote")}
             </ButtonLink>
+            <a
+              href={publicCreditNotePdfPath(creditNote.shareToken)}
+              download
+              className={cn(buttonVariants({ size: "sm" }), "no-underline")}
+            >
+              <Download aria-hidden="true" />
+              <span>{t("invoices.downloadPdf")}</span>
+            </a>
             <Button
               size="sm"
               leadingIcon={<Copy />}
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(
-                    new URL(`/cn/${creditNote.shareToken}`, location.origin).href,
+                    new URL(publicCreditNotePath(creditNote.shareToken), location.origin).href,
                   );
                   setMessage(t("invoices.creditNoteLinkCopied"));
                 } catch {
@@ -596,19 +611,27 @@ export function InvoiceDetail({
                 </CardHeader>
                 <CardBody className="grid gap-3">
                   <ButtonLink
-                    href={`/i/${shareToken}`}
+                    href={publicInvoicePath(shareToken)}
                     target="_blank"
                     rel="noopener noreferrer"
                     leadingIcon={<ExternalLink />}
                   >
                     {t("invoices.openInvoice")}
                   </ButtonLink>
+                  <a
+                    href={publicInvoicePdfPath(shareToken)}
+                    download
+                    className={cn(buttonVariants(), "no-underline")}
+                  >
+                    <Download aria-hidden="true" />
+                    <span>{t("invoices.downloadPdf")}</span>
+                  </a>
                   <Button
                     leadingIcon={<Copy />}
                     onClick={async () => {
                       try {
                         await navigator.clipboard.writeText(
-                          new URL(`/i/${shareToken}`, location.origin).href,
+                          new URL(publicInvoicePath(shareToken), location.origin).href,
                         );
                         setMessage(t("invoices.invoiceLinkCopied"));
                       } catch {

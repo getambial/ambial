@@ -59,3 +59,19 @@ export type PublicCreditNote = {
   invoice: Invoice;
   companyName: string;
 };
+
+export function publicInvoicePath(shareToken: string): string {
+  return `/invoice/${shareToken}`;
+}
+
+export function publicInvoicePdfPath(shareToken: string): string {
+  return `/invoice/${shareToken}/pdf`;
+}
+
+export function publicCreditNotePath(shareToken: string): string {
+  return `/credit-note/${shareToken}`;
+}
+
+export function publicCreditNotePdfPath(shareToken: string): string {
+  return `/credit-note/${shareToken}/pdf`;
+}

@@ -1,4 +1,10 @@
-export * from "./button";
+export {
+  buttonVariants,
+  type ButtonShape,
+  type ButtonSize,
+  type ButtonVariant,
+} from "./button-variants";
+export { Button, ButtonLink, type ButtonLinkProps, type ButtonProps } from "./button";
 export * from "./badge";
 export * from "./card";
 export * from "./panel";

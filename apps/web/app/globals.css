@@ -147,6 +147,32 @@
   }
 }
 
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  :root {
+    --ctx-text-caption: 8pt;
+    --ctx-text-body: 8.75pt;
+    --ctx-text-emphasis: 8.75pt;
+    --ctx-text-section: 10.5pt;
+    --ctx-text-title: 13.5pt;
+    --ctx-text-display: 18pt;
+    --ctx-leading-caption: 11.25pt;
+    --ctx-leading-body: 12.5pt;
+    --ctx-leading-section: 14.25pt;
+    --ctx-leading-title: 17.25pt;
+    --ctx-leading-display: 21pt;
+  }
+  body {
+    background: #ffffff;
+    color: #172128;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
 /* OS accessibility preferences apply across feature compositions. */
 @media (prefers-reduced-motion: reduce) {
   *,
