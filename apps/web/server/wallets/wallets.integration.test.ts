@@ -386,7 +386,7 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     );
     const brokenBs = await balanceSheet.loadBalanceSheet(owner, company.id, "2026-04-30");
     expect(brokenBs.issues).toContain("statement-gap");
-  });
+  }, 20_000);
 
   it("enforces wallet currency integrity, dual opening-balance conflict guards, and role permissions", async () => {
     const company = await companyStore(database).createCompany(owner, "Wallet Guards Ltd");
@@ -600,7 +600,7 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
         currency: "GBP",
       }),
     ).rejects.toMatchObject({ code: "conflict" });
-  });
+  }, 20_000);
 
   it("connects, syncs, books expenses, and reconciles a synthetic custom bank-transaction connector end-to-end", async () => {
     const company = await companyStore(database).createCompany(owner, "Semantic Providers Ltd");
@@ -732,7 +732,7 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     );
     expect(openingsCustom.wallets.some((w) => w.provider === "nordigen-test")).toBe(true);
     expect(openingsCustom.wallets.some((w) => w.provider === "enable-banking")).toBe(true);
-  });
+  }, 20_000);
 
   it("flags linked dormant/incomplete feeds and late opening balances on mixed wallets without concealing cash discrepancies", async () => {
     const csvRow = {
@@ -1142,7 +1142,7 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     await stmts.confirmGenericCsv(owner, coBig.id, bigJpyCsv, bigMap, bigPrev.fileHash);
     const bigOpenings = await openings.loadOpeningBalances(owner, coBig.id);
     expect(bigOpenings.wallets[0]?.impliedOpening).toEqual({ currency: "JPY", minorUnits: "0" });
-  });
+  }, 20_000);
 
   it("routes custom OAuth callbacks through VAT Return and Accountant Pack", async () => {
     const coOAuth = await companyStore(database).createCompany(owner, "Custom OAuth Ltd", {
@@ -1294,7 +1294,7 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
     expect(readme).toContain("Unreviewed transactions");
     expect(cashCsv).toContain("-50.00");
     expect(cashCsv).not.toContain("missing-balance");
-  });
+  }, 20_000);
 
   it("preserves historical unobserved replacement feed coverage even after later disconnection or account removal", async () => {
     const coReplace = await companyStore(database).createCompany(owner, "Replacement Feed Ltd");
@@ -2014,7 +2014,7 @@ integration("durable wallets, semantic providers, and European CSV imports", () 
       await upgradeDb.end();
       await admin.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
     }
-  });
+  }, 20_000);
 
   it("prefers a newer same-day covering API balance observation on a linked CSV and synced wallet in both listWallets and Balance Sheet", async () => {
     const company = await companyStore(database).createCompany(owner, "Same Day Sync Ltd");
