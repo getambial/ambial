@@ -682,16 +682,20 @@ export function invoiceStore(database: Pool) {
     },
     async getPublicInvoice(token: string): Promise<IssuedInvoice | null> {
       if (!/^[a-f0-9]{64}$/.test(token)) return null;
-      const result = await database.query<InvoiceRow & { company_name: string }>(
+      const result = await database.query<
+        InvoiceRow & { company_name: string; currency: Currency }
+      >(
         `SELECT i.*, c.name AS company_name FROM invoice i JOIN company c ON c.id = i.company_id
          WHERE i.share_token = $1 AND i.number IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM invoice_void v WHERE v.company_id = i.company_id AND v.invoice_id = i.id)`,
         [token],
       );
       const row = result.rows[0];
-      return row?.number
-        ? { number: row.number, invoice: row.terms, companyName: row.company_name }
-        : null;
+      if (!row?.number) return null;
+      const hydratedTerms: Invoice = row.terms.currency
+        ? row.terms
+        : { ...row.terms, currency: row.currency };
+      return { number: row.number, invoice: hydratedTerms, companyName: row.company_name };
     },
     async getPublicCreditNote(token: string): Promise<PublicCreditNote | null> {
       if (!/^[a-f0-9]{64}$/.test(token)) return null;

@@ -1,9 +1,9 @@
-import { t } from "@/i18n";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 
 import { HostedInvoice } from "@/features/invoices/hosted-invoice";
+import { t } from "@/i18n";
 import { getPublicInvoice } from "@/server/invoices";
 
 export const dynamic = "force-dynamic";
@@ -24,5 +24,12 @@ export default async function HostedInvoicePage({ params }: PageProps) {
   const { token } = await params;
   const record = await readInvoice(token);
   if (!record) notFound();
-  return <HostedInvoice number={record.number} invoice={record.invoice} />;
+  return (
+    <HostedInvoice
+      number={record.number}
+      invoice={record.invoice}
+      companyName={record.companyName}
+      shareToken={token}
+    />
+  );
 }

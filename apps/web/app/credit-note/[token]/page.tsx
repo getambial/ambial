@@ -26,5 +26,5 @@ export default async function HostedCreditNotePage({ params }: PageProps) {
   const { token } = await params;
   const record = await readCreditNote(token);
   if (!record) notFound();
-  return <HostedCreditNote creditNote={record} />;
+  return <HostedCreditNote creditNote={record} shareToken={token} />;
 }

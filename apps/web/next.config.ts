@@ -6,7 +6,7 @@ const config: NextConfig = {
     ? { output: "standalone", outputFileTracingRoot: path.join(import.meta.dirname, "../..") }
     : {}),
   transpilePackages: ["@ambial/core"],
-  serverExternalPackages: ["unpdf"],
+  serverExternalPackages: ["unpdf", "@react-pdf/renderer"],
   devIndicators: false,
   async headers() {
     return [

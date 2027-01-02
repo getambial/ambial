@@ -147,6 +147,16 @@
   }
 }
 
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  body {
+    background: #ffffff;
+  }
+}
+
 /* OS accessibility preferences apply across feature compositions. */
 @media (prefers-reduced-motion: reduce) {
   *,

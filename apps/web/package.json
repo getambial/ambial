@@ -12,6 +12,7 @@
     "@ambial/core": "workspace:*",
     "@ambial/countries": "workspace:*",
     "@base-ui/react": "1.8.0",
+    "@react-pdf/renderer": "^4.9.2",
     "better-auth": "1.7.29",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
