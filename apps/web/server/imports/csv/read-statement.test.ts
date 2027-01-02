@@ -2177,6 +2177,7 @@ describe("readGenericBankCsv", () => {
       "Net Amount After Debit/Credit (Card) Fees (GBP)",
       "Net Amount After Debit/Credit (Card Type) Fees (GBP)",
       "Net Amount After Debit/Credit (including VAT) Fees (GBP)",
+      "Net Amount After Debit/Credit (Card) (including VAT) Fees (GBP)",
       "Net Amount After Service Charges and Debit/Credit Card Fees (GBP)",
       "Net Amount After Service Charges & Debit/Credit Card Fees (GBP)",
       "Net Amount After Tax and Cash-In/Out Fees (GBP)",
@@ -2283,10 +2284,18 @@ describe("readGenericBankCsv", () => {
       "Amount After Settlement D/C (Column) VAT paid",
       "Amount After Settlement D/C (Card Type) VAT paid",
       "Amount After Settlement D/C (including VAT) VAT paid",
-      "Amount After Settlement Debit/Credit (Code) VAT paid",
-      "Amount After Settlement Debit/Credit (Type) VAT paid",
-      "Amount After Settlement Debit/Credit (Status) VAT paid",
-      "Amount After Settlement Debit/Credit (Column) VAT paid",
+      "Amount After Settlement Debit/Credit (Code) Fees",
+      "Amount After Settlement Debit/Credit (Type) Fees",
+      "Amount After Settlement Debit/Credit (Status) Fees",
+      "Amount After Settlement Debit/Credit (Column) Fees",
+      "Amount After Settlement Debit/Credit (Code) (Card) Fees",
+      "Amount After Settlement Debit/Credit (Card) (Code) Fees",
+      "Amount After Settlement Debit/Credit (Type) (Card) Fees",
+      "Amount After Settlement Debit/Credit (Card) (Type) Fees",
+      "Amount After Settlement Debit/Credit (Status) (including VAT) Fees",
+      "Amount After Settlement Debit/Credit (Column) (Card) Fees",
+      "Amount After Settlement Debit/Credit VAT paid",
+      "Amount After Settlement Debit/Credit (Card) VAT paid",
       "Amount After Settlement D/C in Sterling VAT paid",
       "Amount After Settlement D/C in £ VAT inclusive",
       "Amount After Settlement D/C in € VAT inclusive",
@@ -2394,15 +2403,19 @@ describe("readGenericBankCsv", () => {
     }
 
     // Standalone direction-flag headers with flag "1" must never auto-select or parse as money
+    // (each guard tested independently, including adjacent parenthesised groups in both orders)
     for (const flagHdr of [
       "Amount After Settlement D/C in Sterling VAT paid",
-      "Amount After Settlement D/C (Code) VAT paid",
-      "Amount After Settlement D/C (Type) VAT paid",
-      "Amount After Settlement D/C (Status) VAT paid",
-      "Amount After Settlement D/C (Column) VAT paid",
-      "Amount After Settlement Debit/Credit (Code) VAT paid",
-      "Amount After Settlement Debit/Credit (Type) VAT paid",
-      "Amount After Settlement Debit/Credit (Status) VAT paid",
+      "Amount After Settlement D/C (Code) Fees",
+      "Amount After Settlement Debit/Credit (Code) Fees",
+      "Amount After Settlement Debit/Credit (Type) Fees",
+      "Amount After Settlement Debit/Credit (Status) Fees",
+      "Amount After Settlement Debit/Credit (Column) Fees",
+      "Amount After Settlement Debit/Credit (Code) (Card) Fees",
+      "Amount After Settlement Debit/Credit (Card) (Code) Fees",
+      "Amount After Settlement Debit/Credit (Code) (including VAT) Fees",
+      "Amount After Settlement Debit/Credit VAT paid",
+      "Amount After Settlement Debit/Credit (Card) VAT paid",
     ]) {
       const flagCsv = [`Date,Description,${flagHdr}`, "2026-03-01,Purchase,1"].join("\n");
       expect(inspectBankCsv(flagCsv).suggested.amountColumn).toBeUndefined();

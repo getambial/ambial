@@ -370,6 +370,7 @@ interface StructuredHeaderToken {
   token: string;
   segment: number;
   depth: number;
+  parenGroup: number;
   hyphenated: boolean;
   afterCoordinator: boolean;
 }
@@ -387,6 +388,8 @@ function tokenizeHeaderWithStructure(header: string): StructuredHeaderToken[] {
   const items: StructuredHeaderToken[] = [];
   let segment = 0;
   let depth = 0;
+  let nextParenGroup = 0;
+  const parenGroupStack: number[] = [0];
   let pendingCoordinator = false;
   let pos = 0;
 
@@ -410,6 +413,7 @@ function tokenizeHeaderWithStructure(header: string): StructuredHeaderToken[] {
         token,
         segment,
         depth,
+        parenGroup: parenGroupStack[parenGroupStack.length - 1] ?? 0,
         hyphenated,
         afterCoordinator: pendingCoordinator,
       });
@@ -425,11 +429,14 @@ function tokenizeHeaderWithStructure(header: string): StructuredHeaderToken[] {
     }
     if (ch === "(" || ch === "[") {
       depth += 1;
+      nextParenGroup += 1;
+      parenGroupStack.push(nextParenGroup);
       pos += 1;
       continue;
     }
     if (ch === ")" || ch === "]") {
       depth = Math.max(0, depth - 1);
+      if (parenGroupStack.length > 1) parenGroupStack.pop();
       pos += 1;
       continue;
     }
@@ -1045,8 +1052,8 @@ function effectiveAmountTokens(header: string): string[] {
           // such as "(Card)", "(Card Type)", or "(including VAT)".
           if (item.depth > pairDepth) {
             const isStandaloneParenToken =
-              (trailingItems[k - 1]?.depth ?? 0) < item.depth &&
-              (trailingItems[k + 1]?.depth ?? 0) < item.depth;
+              trailingItems[k - 1]?.parenGroup !== item.parenGroup &&
+              trailingItems[k + 1]?.parenGroup !== item.parenGroup;
             if (
               (afterTok.length === 3 && isIsoCurrencyCode(afterTok.toUpperCase())) ||
               afterTok === "currency" ||
