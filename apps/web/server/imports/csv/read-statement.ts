@@ -710,50 +710,55 @@ const PRIMARY_AMOUNT_NOUN_TOKENS = new Set([
   "montant",
 ]);
 
-const FEE_OR_TAX_TRAILING_MODIFIER_TOKENS = new Set([
-  "fee",
-  "fees",
-  "charge",
-  "charges",
-  "commission",
-  "commissions",
-  "tax",
-  "taxes",
-  "vat",
-  "gst",
-  "mwst",
-  "btw",
-  "tva",
-  "iva",
-  "frais",
-  "gebühr",
-  "gebühren",
-  "gebuehr",
-  "gebuehren",
-  "kosten",
-  "steuer",
-  "steuern",
-  "bank",
-  "card",
-  "and",
-  "or",
-  "all",
-  "the",
-  "any",
-  "other",
-  "related",
-  "applicable",
-  "net",
-  "gross",
-  "of",
-  ...FEE_QUALIFIER_PREPOSITIONS,
+const STRUCTURAL_OR_CONVERSION_ANCILLARY_TOKENS = new Set([
+  "fx",
+  "exchange",
+  "converted",
+  "conversion",
+  "orig",
+  "original",
+  "balance",
+  "saldo",
+  "solde",
+  "eindsaldo",
+  "rate",
+  "count",
+  "cnt",
+  "qty",
+  "quantity",
+  "number",
+  "no",
+  "num",
+  "id",
+  "ref",
+  "reference",
+  "referenz",
+  "referentie",
+  "code",
+  "note",
+  "notes",
+  "memo",
+  "description",
+  "date",
+  "datum",
+  "time",
+  "timestamp",
+  "account",
+  "iban",
+  "bic",
+  "limit",
+  "percent",
+  "percentage",
+  "pct",
+  "ratio",
 ]);
 
 function hasAncillaryNonAmountToken(header: string): boolean {
   // Normalise header tokens first so space, underscore, hyphen, and camelCase fee/tax-qualified
-  // transaction amounts (e.g. "Net Amount After Fees and VAT", "Net Amount After Bank Fees",
-  // "NetAmountAfterFeesAndTax", "Net Amt After Fees") ignore ONLY genuine trailing fee/tax
-  // modifier clauses, while preserving conversion/FX/original exclusions ("Amount After FX Conversion").
+  // transaction amounts (e.g. "Net Amount After Processing Fees (GBP)", "Net Amount After Fees (in GBP)",
+  // "Net Amt After Service Charges", "NetAmountAfterFeesAndTax") truncate their trailing fee/tax
+  // modifier clause while preserving FX, conversion, original, and structural exclusions
+  // (e.g. "Amount After FX Conversion (GBP)").
   const tokens = tokenizeHeader(header);
   const amountNounIdx = tokens.findIndex((tok) => PRIMARY_AMOUNT_NOUN_TOKENS.has(tok));
   let effectiveEnd = tokens.length;
@@ -766,14 +771,10 @@ function hasAncillaryNonAmountToken(header: string): boolean {
         (tok === "of" && (prev === "net" || prev === "gross"));
       if (!startsQualifierClause) continue;
       const trailingTokens = tokens.slice(i + 1);
-      const isPureFeeTaxClause =
-        trailingTokens.length > 0 &&
-        trailingTokens.every(
-          (t) =>
-            FEE_OR_TAX_TRAILING_MODIFIER_TOKENS.has(t) ||
-            (t.length === 3 && isIsoCurrencyCode(t.toUpperCase())),
-        );
-      if (isPureFeeTaxClause) {
+      const hasStructuralOrConversion = trailingTokens.some((t) =>
+        STRUCTURAL_OR_CONVERSION_ANCILLARY_TOKENS.has(t),
+      );
+      if (trailingTokens.length > 0 && !hasStructuralOrConversion) {
         effectiveEnd = i;
         break;
       }
@@ -910,7 +911,7 @@ function findConflictingDirectionColumn(
         const stripped = rawAmt ? stripMoneyDecorators(rawAmt) : null;
         if (stripped) {
           sawAnyAmount = true;
-          if (stripped.negative) sawNegativeAmount = true;
+          if (stripped.negative && /[1-9]/.test(stripped.core)) sawNegativeAmount = true;
         }
         if (!rawDir) continue;
         const dir = classifyDirectionToken(rawDir);

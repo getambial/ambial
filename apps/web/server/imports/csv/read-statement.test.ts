@@ -2156,5 +2156,41 @@ describe("readGenericBankCsv", () => {
         }),
       ).toThrow(/supported currency/);
     }
+
+    // Descriptive fee/tax modifier clauses must still compete with Gross and withhold auto-selection
+    for (const netHdr of [
+      "Net Amount After Processing Fees (GBP)",
+      "Net Amount After Transaction Fees",
+      "Net Amount After Platform Fees",
+      "Net Amount After Fees (in GBP)",
+      "Net Amt After Service Charges",
+    ]) {
+      const descFeeCsv = [
+        `Date,Description,Amount (Gross) (GBP),${netHdr}`,
+        "2026-03-01,Customer payment,100,97",
+      ].join("\n");
+      expect(inspectBankCsv(descFeeCsv).suggested.amountColumn).toBeUndefined();
+    }
+
+    // Negative zero (-0.00) must NOT satisfy negative-sign evidence alongside a blank D/C column
+    const negZeroDirCsv = [
+      "Date,Description,Amount (GBP),D/C",
+      "2026-03-01,Supplier,25,",
+      "2026-03-02,Zero,-0.00,",
+    ].join("\n");
+    expect(inspectBankCsv(negZeroDirCsv).suggested.amountColumn).toBeUndefined();
+    expect(() =>
+      readGenericBankCsv(negZeroDirCsv, {
+        accountName: "Neg Zero Dir",
+        currency: "GBP",
+        delimiter: ",",
+        numberFormat: "dot",
+        dateColumn: "Date",
+        dateFormat: "iso",
+        descriptionColumn: "Description",
+        amountMode: "signed",
+        amountColumn: "Amount (GBP)",
+      }),
+    ).toThrow(/D\/C/);
   });
 });
